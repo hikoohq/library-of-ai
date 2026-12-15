@@ -1,0 +1,176 @@
+import { strict as assert } from 'node:assert';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { isVortexError } from '@hikoo-core/ai-law-contracts';
+import { worktreePath } from '@hikoo-core/ai-scroll-spec';
+import { runProcess, type ProcessResult, type RunProcessOptions } from '@hikoo-core/ai-tide-core';
+import { git, listWorktrees, scanWorktreePaths } from './git.js';
+
+const missingDevDir = 'xcrun: error: missing DEVELOPER_DIR path';
+
+test('git classifies missing Git and macOS tools without changing other results', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'library-git-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const args = ['rev-parse', 'HEAD'];
+  const invoke = (result: Partial<ProcessResult>, options: { cwd?: string; allowMissing?: boolean } = {}) =>
+    git(options.cwd ?? cwd, args, {
+      allowMissing: options.allowMissing,
+      platform: 'linux',
+      run: async () => ({ code: 1, signal: null, stdout: '', stderr: '', timedOut: false, ...result }),
+    });
+  const failure = (reason: string, code?: string) => ({
+    code: 'FAILED_PRECONDITION',
+    details: code ? { args, reason, code } : { args, reason },
+  });
+  const missing = 'GIT_NOT_INSTALLED';
+  const enoent = 'spawn git ENOENT';
+  const xcrun = 'xcrun: error: invalid active developer path (test-developer-tools), missing xcrun';
+
+  await assert.rejects(invoke({ code: null, error: enoent }), {
+    ...failure(enoent, missing),
+    message: /xcode-select --install.*Git for Windows.*Linux/,
+  });
+  await assert.rejects(invoke({ code: null, error: enoent }, { cwd: join(cwd, 'missing') }), failure(enoent));
+  await assert.rejects(invoke({ stderr: xcrun }, { allowMissing: true }), failure(xcrun, missing));
+  for (const stderr of [missingDevDir, 'xcode-select: note: no developer tools were found', 'xcode-select --install']) {
+    await assert.rejects(invoke({ stderr }), failure(stderr, missing));
+  }
+
+  const notRepo = 'fatal: not a git repository';
+  await assert.rejects(invoke({ stderr: notRepo }), failure(notRepo, 'GIT_NOT_REPO'));
+  for (const stderr of ['fatal: a branch named trial already exists', 'fatal: trial is already used by worktree']) {
+    await assert.rejects(invoke({ stderr }), failure(stderr, 'GIT_BRANCH_OR_DIR_CONFLICT'));
+  }
+  for (const stderr of [
+    'fatal: tool reported ENOENT',
+    'fatal: invalid reference',
+    "fatal: 'xcode-select --install' is not a valid branch name",
+  ]) {
+    await assert.rejects(invoke({ stderr }), failure(stderr));
+  }
+  assert.equal(await invoke({ code: 0, stdout: 'ok\n', stderr: xcrun }), 'ok\n');
+  assert.equal(await invoke({}, { allowMissing: true }), '');
+});
+
+async function cltFixture(t: TestContext) {
+  const cwd = await mkdtemp(join(tmpdir(), 'library-git-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const cltDir = join(cwd, 'clt');
+  const cltGit = join(cltDir, 'usr', 'bin', 'git');
+  await mkdir(dirname(cltGit), { recursive: true });
+  await writeFile(cltGit, '', { mode: 0o755 });
+  return { cwd, cltDir, cltGit };
+}
+
+const missingResult: ProcessResult = { code: 1, signal: null, stdout: '', stderr: missingDevDir, timedOut: false };
+
+test('macOS Git retries with the CLT executable and the original process options', async t => {
+  const { cwd, cltDir, cltGit } = await cltFixture(t);
+  const args = ['rev-parse', 'HEAD'];
+  const safeArgs = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args];
+  for (const DEVELOPER_DIR of [undefined, ' ', 'relative', join(cwd, 'missing')]) {
+    const env = { DEVELOPER_DIR, PATH: process.env.PATH, OTHER: 'preserved' };
+    const processOptions = { env, stdin: 'input', maxOutputBytes: 1024 };
+    const calls: { command: string; args?: string[]; options?: RunProcessOptions }[] = [];
+    const stdout = await git(cwd, args, {
+      ...processOptions, platform: 'darwin', cltDir,
+      run: async (command, args, options) => {
+        calls.push({ command, args, options });
+        return command === 'git' ? missingResult : { ...missingResult, code: 0, stderr: '', stdout: 'commit\n' };
+      },
+    });
+    assert.equal(stdout, 'commit\n');
+    assert.deepEqual(calls.map(({ command, args, options }) => ({
+      command, args, cwd: options?.cwd, stdin: options?.stdin, maxOutputBytes: options?.maxOutputBytes, env: options?.env,
+    })), [
+      { command: 'git', args: safeArgs, cwd, ...processOptions },
+      { command: cltGit, args: safeArgs, cwd, ...processOptions, env: { ...env, DEVELOPER_DIR: cltDir } },
+    ]);
+  }
+});
+
+test('host Git ignores repository hooks and fsmonitor during a worktree checkout', async t => {
+  const base = await mkdtemp(join(tmpdir(), 'library-git-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const repo = join(base, 'repo'), worktree = join(base, 'checkout');
+  await git(base, ['init', repo]);
+  await git(repo, ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    'commit', '--allow-empty', '-m', 'Base']);
+  const monitor = join(repo, '.git', 'fsmonitor-fixture');
+  const hooks = join(repo, '.git', 'hooks');
+  await mkdir(hooks, { recursive: true });
+  await writeFile(monitor, '#!/bin/sh\nprintf "fixture fsmonitor ran\\n" >&2\nexit 1\n', { mode: 0o700 });
+  await writeFile(join(hooks, 'post-checkout'), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+  await git(repo, ['config', '--local', 'core.fsmonitor', monitor]);
+  await git(repo, ['config', '--local', 'core.hooksPath', hooks]);
+  await git(repo, ['worktree', 'add', '-b', 'fixture', worktree]);
+  const status = await git(worktree, ['status', '--porcelain'], {
+    run: async (command, args, options) => {
+      const result = await runProcess(command, args, options);
+      assert.doesNotMatch(result.stderr, /fixture fsmonitor ran/);
+      return result;
+    },
+  });
+  assert.equal(status, '');
+});
+
+test('listing worktrees skips bad links in scan order and still reports missing Git', async t => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'library-worktrees-')));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const root = join(base, 'workspace'), repo = join(base, 'repo');
+  const damaged = worktreePath(root, 'broken', 'app');
+  await mkdir(damaged, { recursive: true });
+  await writeFile(join(damaged, '.git'), 'gitdir: ' + join(base, 'missing-gitdir') + '\n');
+  await git(base, ['init', '-q', repo]);
+  await git(repo, ['-c', 'user.name=Tests', '-c', 'user.email=tests@example.invalid', 'commit', '--allow-empty', '-qm', 'Initial']);
+  for (const member of ['first', 'second']) {
+    const path = worktreePath(root, member, 'app');
+    await mkdir(dirname(path), { recursive: true });
+    await git(repo, ['worktree', 'add', '-q', '-b', member, path]);
+  }
+  const expected = (await scanWorktreePaths(root)).filter(tree => tree.path !== damaged).map(tree => tree.path);
+  assert.deepEqual((await listWorktrees(root)).map(tree => tree.path), expected);
+
+  const originalPath = process.env.PATH;
+  try {
+    process.env.PATH = base;
+    await assert.rejects(listWorktrees(root), error =>
+      isVortexError(error) && error.code === 'FAILED_PRECONDITION' && error.details?.code === 'GIT_NOT_INSTALLED');
+  } finally {
+    if (originalPath === undefined) delete process.env.PATH;
+    else process.env.PATH = originalPath;
+  }
+});
+
+test('CLT fallback skips ineligible failures and surfaces the retry error', async t => {
+  const { cwd, cltDir, cltGit } = await cltFixture(t);
+  const notRepo = 'fatal: not a git repository';
+  const spawnError = 'spawn git ENOENT';
+  const scenarios = [
+    { name: 'CLT is missing', options: { cltDir: join(cwd, 'missing-clt') }, code: 'GIT_NOT_INSTALLED' },
+    { name: 'an explicit developer directory is valid', options: { env: { DEVELOPER_DIR: cltDir } }, code: 'GIT_NOT_INSTALLED' },
+    { name: 'the platform is not macOS', options: { platform: 'linux' as const }, code: 'GIT_NOT_INSTALLED' },
+    { name: 'the first process timed out', first: { timedOut: true }, code: 'GIT_NOT_INSTALLED' },
+    { name: 'the first process failed to spawn', first: { code: null, error: spawnError }, code: 'GIT_NOT_INSTALLED' },
+    { name: 'a Git error quotes a CLT diagnostic', first: { code: 128, stderr: "fatal: pathspec '" + missingDevDir + "' did not match any files" } },
+    { name: 'the retry still has no developer tools', retry: {}, code: 'GIT_NOT_INSTALLED' },
+    { name: 'the CLT executable disappears before the retry', retry: { code: null, error: spawnError }, code: 'GIT_NOT_INSTALLED' },
+    { name: 'the retry reaches Git and reports a repository error', retry: { code: 128, stderr: notRepo }, code: 'GIT_NOT_REPO' },
+  ];
+  for (const { name, options, first, retry, code } of scenarios) {
+    await t.test(name, async () => {
+      const commands: string[] = [];
+      const reason = retry?.error ?? retry?.stderr ?? first?.error ?? first?.stderr ?? missingDevDir;
+      await assert.rejects(git(cwd, ['status'], {
+        platform: 'darwin', cltDir, env: {}, ...options,
+        run: async command => {
+          commands.push(command);
+          return { ...missingResult, ...(command === 'git' ? first : retry) };
+        },
+      }), { code: 'FAILED_PRECONDITION', details: { args: ['status'], reason, ...(code && { code }) } });
+      assert.deepEqual(commands, retry ? ['git', cltGit] : ['git']);
+    });
+  }
+});

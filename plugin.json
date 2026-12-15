@@ -1,0 +1,49 @@
+{
+  "manifestVersion": 1,
+  "protocolMajor": 1,
+  "id": "hikoo.library-of-ai",
+  "name": "友AI之馆 · Library of AI",
+  "version": "0.3.23",
+  "kind": "composite",
+  "description": "Manage open workspaces, Git worktrees and safe exports.",
+  "privileges": [
+    "harness",
+    "avatar"
+  ],
+  "capabilities": [
+    {
+      "name": "workspaces",
+      "version": 1,
+      "methods": [
+        "workspaces.list",
+        "workspaces.get",
+        "workspaces.files.list",
+        "workspaces.files.read",
+        "workspaces.files.write",
+        "workspaces.files.trash",
+        "workspaces.files.reveal",
+        "workspaces.cleanup.inspect",
+        "workspaces.create",
+        "workspaces.historian.get",
+        "workspaces.historian.run",
+        "workspaces.historian.listEntries",
+        "workspaces.historian.readEntry",
+        "branches.create",
+        "worktrees.create",
+        "worktrees.list",
+        "worktrees.remove"
+      ]
+    }
+  ],
+  "entry": {
+    "module": "./dist/index.js"
+  },
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "友AI之馆 · Library of AI",
+    "modes": [
+      "embedded",
+      "standalone"
+    ]
+  }
+}
