@@ -90,7 +90,7 @@ function categorySubtitle(id: CleanupCategoryId): string {
     case "tempAndBuild":
       return t(
         "library.cleanup.catSub.tempAndBuild",
-        "worktrees/、artifacts/、.hikoo/tmp 与 runs、失效短链以及 node_modules / dist；克隆仓内项随父仓自动折叠去重。",
+        "worktrees/、artifacts/、.hikoo/tmp 与 runs、失效短链，以及仅位于克隆副本内的 node_modules / dist（非克隆原仓依赖绝不列入）。",
       );
     case "clonedMaterials":
       return t(
@@ -105,7 +105,7 @@ function categorySubtitle(id: CleanupCategoryId): string {
     case "mountedRepos":
       return t(
         "library.cleanup.catSub.mountedRepos",
-        "默认不勾选；工作区外部挂载仓绝不在此清理，工作区内仓须二次确认风险。",
+        "原位置受保护，绝不在此清理，也不可选中。",
       );
     case "otherFiles":
       return t(
@@ -391,8 +391,12 @@ export const WorkspaceCleanupPanel = memo(function WorkspaceCleanupPanel({
     return null;
   }
 
+  const managedReclaimBytes = inspect?.hikooManagedReclaimBytes ?? 0;
   const showCompletedBanner = Boolean(
-    inspect && (inspect.groupCompleted || inspect.archived) && inspect.recommendedReclaimBytes > 0,
+    inspect && (inspect.groupCompleted || inspect.archived) && managedReclaimBytes > 0,
+  );
+  const showProtectedOwnershipNotice = Boolean(
+    inspect && (inspect.ownership === "in-place" || inspect.ownership === "unknown"),
   );
   const activeGuardParts: string[] = [];
   if (inspect) {
@@ -423,7 +427,7 @@ export const WorkspaceCleanupPanel = memo(function WorkspaceCleanupPanel({
         badge={
           inspect ? (
             <SaveBoundaryPill
-              state={inspect.recommendedReclaimBytes > 0 ? "instant" : "locked"}
+              state={managedReclaimBytes > 0 ? "instant" : "locked"}
               label={
                 inspect.totalBytes > 0
                   ? t("library.artifacts.pillTotal", "共占用 {size}", {
@@ -449,8 +453,26 @@ export const WorkspaceCleanupPanel = memo(function WorkspaceCleanupPanel({
               text={t(
                 "library.cleanup.doneBannerText",
                 "默认已预勾可安全回收的 {size}（干净已推克隆仓、临时与构建产物），聊天记录与 .hikoo/ 默认保留。",
-                { size: formatByteSize(inspect.recommendedReclaimBytes) || "0 B" },
+                { size: formatByteSize(managedReclaimBytes) || "0 B" },
               )}
+            />
+          )}
+
+          {showProtectedOwnershipNotice && inspect && (
+            <Notice
+              tone="info"
+              quiet
+              text={
+                inspect.ownership === "in-place"
+                  ? t(
+                      "library.cleanup.inPlaceSafetyNotice",
+                      "当前为原地工作区：您的原始代码仓库、源码、node_modules、dist 与文档均受保护，不会被预勾或误删；此处仅盘点 Hikoo 自建临时产物与可选卸载 .hikoo/。",
+                    )
+                  : t(
+                      "library.cleanup.legacySafetyNotice",
+                      "当前为早期存量工作区：已按保守安全边界自动保护您的原始目录、源码与依赖文件，绝不预勾任何非克隆用户内容。",
+                    )
+              }
             />
           )}
 
@@ -554,10 +576,10 @@ export const WorkspaceCleanupPanel = memo(function WorkspaceCleanupPanel({
                   </div>
                   <div className="library-cleanup-stat">
                     <span className="library-cleanup-stat-label">
-                      {t("library.cleanup.statRecommended", "默认推荐可回收")}
+                      {t("library.cleanup.statRecommended", "Hikoo 托管可安全回收")}
                     </span>
                     <span className="library-cleanup-stat-val sp-mono">
-                      {formatByteSize(inspect.recommendedReclaimBytes) || "0 B"}
+                      {formatByteSize(managedReclaimBytes) || "0 B"}
                     </span>
                   </div>
                   <div className="library-cleanup-stat is-accent">

@@ -1,14 +1,14 @@
 import * as assert from 'node:assert/strict';
-import { readdirSync, renameSync, symlinkSync } from 'node:fs';
-import { lstat, mkdir, mkdtemp, open, readFile, realpath, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
+import { readdirSync, renameSync, symlinkSync, type PathLike } from 'node:fs';
+import { lstat, mkdir, mkdtemp, open, readFile, readlink, realpath, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
 import type { PluginHostBridge, RpcCallContext } from '@hikoo-core/ai-law-contracts';
 import { acquireWorkspaceArtifactLock, createWorkspace, ensureWorkspaceTmpLink, inspectWorkspaceTmpLink, readWorkspaceFile,
-  relayThreadPaths, removeStaleWorkspaceTmpLink, workspacePaths, workspaceQuarantineName, type WorkspaceRepo } from '@hikoo-core/ai-scroll-spec';
+  relayThreadPaths, workspacePaths, workspaceQuarantineName, workspaceTmpLinkBase, writeWorkspaceFile, type WorkspaceOwnership, type WorkspaceRepo } from '@hikoo-core/ai-scroll-spec';
 import { PLUGIN_ID, type ActiveSession, type WorkspaceArtifactsCleanResult, type WorkspaceArtifactsInspect } from './contract.js';
 import { git } from './git.js';
 import { libraryOfAiPlugin } from './plugin.js';
@@ -19,18 +19,11 @@ const selection = { workspaceId };
 const inspect = 'workspaces.artifacts.inspect', clean = 'workspaces.artifacts.clean';
 const missing = (path: string) => assert.rejects(lstat(path), { code: 'ENOENT' });
 
-async function fixture(t: TestContext, activity: () => Promise<ActiveSession[]> = async () => []) {
+async function fixture(t: TestContext, activity: (_capability?: string, _method?: string) => Promise<ActiveSession[]> = async () => []) {
   const base = await realpath(await mkdtemp(join(tmpdir(), 'library-artifacts-')));
   const root = join(base, 'workspace'), home = join(base, 'home');
   await Promise.all([root, home].map(path => mkdir(path)));
-  t.after(async () => {
-    if (process.platform === 'darwin') {
-      const { tmp } = workspacePaths(root);
-      await rm(tmp, { recursive: true, force: true });
-      await removeStaleWorkspaceTmpLink(root);
-    }
-    await rm(base, { recursive: true, force: true });
-  });
+  t.after(() => rm(base, { recursive: true, force: true }));
   const host = { callCapability: activity } as unknown as PluginHostBridge;
   const plugin = await libraryOfAiPlugin.activate({
     pluginId: PLUGIN_ID, homeDir: home, dataDir: home, cacheDir: home, configDir: home, host, logger: console,
@@ -38,7 +31,8 @@ async function fixture(t: TestContext, activity: () => Promise<ActiveSession[]> 
   t.after(() => plugin.dispose?.());
   return {
     base, root, home, paths: workspacePaths(root),
-    register: (repos: WorkspaceRepo[] = []) => createWorkspace(home, { id: workspaceId, name: 'Artifact workspace', rootPath: root, repos }),
+    register: (repos: WorkspaceRepo[] = [], ownership: WorkspaceOwnership = 'managed') =>
+      createWorkspace(home, { id: workspaceId, name: 'Artifact workspace', rootPath: root, repos, ownership }),
     call: async <T>(method: string, params: Record<string, unknown> = selection, context = caller) =>
       await plugin.methods![method](params, context) as T,
   };
@@ -90,6 +84,58 @@ test('artifact RPCs return logical totals and reclaim only explicitly selected l
   assert.equal((await lstat(alias)).isSymbolicLink(), true);
   assert.deepEqual(await Promise.all([lock, run, artifact, docs, outside].map(path => readFile(path, 'utf8'))),
     ['lock', 'run!', 'report', 'draft', 'outside']);
+});
+
+test('artifact cleanup preserves a build-named directory in an in-place workspace', async t => {
+  const f = await fixture(t);
+  await f.register([], 'in-place');
+  const source = join(f.root, 'artifacts', 'docs', 'original.md');
+  await write(source, 'original');
+  const plan = await f.call<WorkspaceArtifactsInspect>(inspect);
+  assert.equal(plan.categories.find(category => category.id === 'buildArtifacts')?.reclaimable, false);
+  const result = await f.call<WorkspaceArtifactsCleanResult>(clean, { ...selection, itemIds: ['artifacts'] });
+  assert.deepEqual(result.removed, []);
+  assert.equal(await readFile(source, 'utf8'), 'original');
+});
+
+test('old cleanup endpoints protect manual worktrees in in-place and legacy workspaces', async t => {
+  let trashCalls = 0;
+  const f = await fixture(t, async (_capability, method) => {
+    if (method === 'locations.trashItem') trashCalls++;
+    return [];
+  });
+  const repo = join(f.base, 'repo'), tree = join(f.paths.worktrees, 'alice', 'repo');
+  await initRepo(repo);
+  await git(repo, ['worktree', 'add', '-b', 'manual', tree]);
+  await f.register([{ id: 'repo', path: repo }], 'in-place');
+  const document = (await readWorkspaceFile(f.root))!;
+  const item = 'worktrees:alice/repo';
+  for (const ownership of ['in-place', undefined] as const) {
+    await writeWorkspaceFile(f.root, { ...document, ownership });
+    const view = await f.call<WorkspaceArtifactsInspect>(inspect);
+    assert.equal(view.categories.find(category => category.id === 'worktrees')?.items.find(row => row.id === item)?.reclaimable, false);
+    const result = await f.call<WorkspaceArtifactsCleanResult>(clean, { ...selection, itemIds: [item] });
+    assert.deepEqual(result.removed, []);
+    assert.equal(result.skipped[0]?.kind, 'protected');
+    await assert.rejects(f.call('workspaces.cleanup'), { code: 'FORBIDDEN' });
+    assert.equal(await readFile(join(tree, 'source.txt'), 'utf8'), 'source');
+    assert.ok((await git(repo, ['worktree', 'list', '--porcelain'])).includes(tree));
+  }
+  assert.equal(trashCalls, 0);
+});
+
+test('old build cleanup preserves a tracked artifact-named target copy', async t => {
+  const f = await fixture(t);
+  await f.register();
+  const source = join(f.base, 'materials'), content = join(f.root, 'artifacts', 'notes.txt');
+  await mkdir(source);
+  await write(content, 'private copy');
+  await writeWorkspaceFile(f.root, { ...(await readWorkspaceFile(f.root))!,
+    clonedPaths: [{ path: 'artifacts', clonedFrom: source, clonedAt: new Date().toISOString() }] });
+  const view = await f.call<WorkspaceArtifactsInspect>(inspect);
+  assert.equal(view.categories.find(category => category.id === 'buildArtifacts')?.reclaimable, false);
+  assert.deepEqual((await f.call<WorkspaceArtifactsCleanResult>(clean, { ...selection, categories: ['buildArtifacts'] })).removed, []);
+  assert.equal(await readFile(content, 'utf8'), 'private copy');
 });
 
 test('clean rechecks live sessions and relay, preserves event locks and protects a directory swapped for a symlink', async t => {
@@ -191,20 +237,41 @@ test('workspace policy is persisted with canonical, unique existing write paths'
 test('clean keeps a valid short link and removes its own dangling link only', { skip: process.platform !== 'darwin' }, async t => {
   const f = await fixture(t);
   await f.register();
-  await ensureWorkspaceTmpLink(f.root, 'member');
-  await write(join(f.paths.tmp, 'member', 'use.tmp'), 'temporary');
-  const selection = { workspaceId, itemIds: ['tmp'] };
-  assert.equal((await f.call<WorkspaceArtifactsCleanResult>(clean, selection)).tmpLinkRemoved, false);
-  assert.equal((await inspectWorkspaceTmpLink(f.root)).valid, true);
-  await rm(f.paths.tmp, { recursive: true });
-  const inspection = await f.call<WorkspaceArtifactsInspect>(inspect, { workspaceId });
-  const sandboxTmp = inspection.categories.find(category => category.id === 'sandboxTmp');
-  assert.equal(sandboxTmp?.items.find(item => item.id === 'shortLink')?.reclaimable, true);
-  const result = await f.call<WorkspaceArtifactsCleanResult>(clean, { workspaceId, itemIds: ['shortLink'] });
-  assert.equal(result.tmpLinkRemoved, true);
-  assert.deepEqual(result.removed, ['shortLink']);
-  assert.deepEqual(result.skipped, []);
-  assert.equal((await inspectWorkspaceTmpLink(f.root)).exists, false);
+  const canonical = join(await realpath(dirname(workspaceTmpLinkBase)), basename(workspaceTmpLinkBase));
+  const isolated = join(f.base, 'links');
+  const translate = (path: PathLike) => {
+    if (typeof path !== 'string') return path;
+    const base = [canonical, workspaceTmpLinkBase].find(root => path === root || path.startsWith(root + '/'));
+    return base ? isolated + path.slice(base.length) : path;
+  };
+  const fs = createRequire(import.meta.url)('node:fs/promises') as typeof import('node:fs/promises');
+  const native = { mkdir, lstat, symlink, readlink, realpath, unlink };
+  const pathMethods = ['mkdir', 'lstat', 'realpath', 'readlink', 'unlink'] as const;
+  const mocks = [
+    ...pathMethods.map(name => t.mock.method(fs, name, (path: PathLike, ...args: unknown[]) =>
+      Reflect.apply(native[name], fs, [translate(path), ...args]))),
+    t.mock.method(fs, 'symlink', (target: PathLike, path: PathLike, type?: string) => native.symlink(target, translate(path), type)),
+  ];
+  syncBuiltinESMExports();
+  try {
+    await ensureWorkspaceTmpLink(f.root, 'member');
+    await write(join(f.paths.tmp, 'member', 'use.tmp'), 'temporary');
+    const selection = { workspaceId, itemIds: ['tmp'] };
+    assert.equal((await f.call<WorkspaceArtifactsCleanResult>(clean, selection)).tmpLinkRemoved, false);
+    assert.equal((await inspectWorkspaceTmpLink(f.root)).valid, true);
+    await rm(f.paths.tmp, { recursive: true });
+    const inspection = await f.call<WorkspaceArtifactsInspect>(inspect, { workspaceId });
+    const sandboxTmp = inspection.categories.find(category => category.id === 'sandboxTmp');
+    assert.equal(sandboxTmp?.items.find(item => item.id === 'shortLink')?.reclaimable, true);
+    const result = await f.call<WorkspaceArtifactsCleanResult>(clean, { workspaceId, itemIds: ['shortLink'] });
+    assert.equal(result.tmpLinkRemoved, true);
+    assert.deepEqual(result.removed, ['shortLink']);
+    assert.deepEqual(result.skipped, []);
+    assert.equal((await inspectWorkspaceTmpLink(f.root)).exists, false);
+  } finally {
+    for (const mock of mocks) mock.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test('staged deletion survives an ancestor swap without modifying the external directory or event lock', async t => {

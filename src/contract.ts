@@ -12,7 +12,12 @@ import {
   type PluginManifest,
   type SessionRecordSummary,
   type SessionsListRecordsResult,
+  type WorkspaceCleanupSummary,
+  type WorkspaceCreateTargetInput,
+  type WorkspaceTargetMode,
 } from '@hikoo-core/ai-law-contracts';
+export type { WorkspaceCleanupSummary, WorkspaceCreateTargetInput, WorkspaceInspectTargetsResult,
+  WorkspaceOwnership, WorkspaceTargetMode } from '@hikoo-core/ai-law-contracts';
 import type {
   WorkspaceCowPolicy,
   WorkspaceEntry,
@@ -327,15 +332,9 @@ export interface CleanupCategorySummary {
   items: CleanupItem[];
 }
 
-export interface WorkspaceCleanupInspectResponse {
-  workspaceId: string;
+export interface WorkspaceCleanupInspectResponse extends WorkspaceCleanupSummary {
   rootPath: string;
   planRevision: string;
-  totalBytes: number;
-  totalBytesPartial?: boolean;
-  recommendedReclaimBytes: number;
-  groupCompleted: boolean;
-  archived: boolean;
   hasBoundGroup: boolean;
   activeSessionCount: number;
   activeSessions: ActiveSession[];
@@ -372,10 +371,16 @@ export interface WorkspaceCleanupExecuteResponse {
   tmpLinkRemoved: boolean;
 }
 
-export type WorkspaceCleanupSummary = Pick<
-  WorkspaceCleanupInspectResponse,
-  'workspaceId' | 'totalBytes' | 'totalBytesPartial' | 'recommendedReclaimBytes' | 'groupCompleted' | 'archived'
->;
+export interface WorkspaceCreateInput {
+  id?: string;
+  name: string;
+  rootPath?: string;
+  repos?: WorkspaceRepo[];
+  tags?: string[];
+  targets?: WorkspaceCreateTargetInput[];
+  targetMode?: WorkspaceTargetMode;
+  storageParentDir?: string;
+}
 
 export type WorkspaceFileWriteErrorCode = 'FILE_CONFLICT' | 'FILE_TOO_LARGE' | 'READONLY_PATH';
 

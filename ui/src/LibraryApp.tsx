@@ -38,6 +38,7 @@ import {
   errorText,
   extractAssociatedIdentities,
   formatByteSize,
+  getErrorDetailCode,
   localizeWorkspaceReason,
   worktreeResultNotice,
   type CoreIdentityRef,
@@ -574,7 +575,7 @@ export function LibraryApp() {
   const handleCreatedWorkspace = useCallback(
     async (savedId: string, title: string, isStillActive?: () => boolean) => {
       const stillActive = () => !isStillActive || isStillActive();
-      setStatus(`工作区「${title}」已创建。`);
+      setStatus(t("library.ws.created", "工作区「{title}」已创建。", { title }));
       if (!stillActive()) {
         await refresh({ keepNotice: true });
         return;
@@ -850,9 +851,12 @@ export function LibraryApp() {
       .map(([tag]) => tag);
   }, [entries]);
 
-  const handleToggleArchiveWorkspace = useCallback(
-    async (target: { id: string; name: string; archived: boolean; hasGroup: boolean }) => {
-      if (!bridge || archivingWorkspaceId) return;
+  const executeToggleArchiveWorkspace = useCallback(
+    async (
+      target: { id: string; name: string; archived: boolean; hasGroup: boolean },
+      stopActive = false,
+    ) => {
+      if (!bridge) return;
       const nextArchived = !target.archived;
       setArchivingWorkspaceId(target.id);
       markSelfToken(selfWorkspaceWritesRef.current, target.id);
@@ -860,6 +864,7 @@ export function LibraryApp() {
         const updated = await bridge.invoke<WorkspaceDetailData>("workspaces.update", {
           workspaceId: target.id,
           archived: nextArchived,
+          ...(nextArchived && stopActive ? { stopActive: true } : {}),
         });
         setEntries((prev) => patchWorkspaceEntries(prev, updated));
         if (selectedRef.current === updated.id) {
@@ -878,6 +883,23 @@ export function LibraryApp() {
         toast.push({ tone: "ok", text: msg });
       } catch (err) {
         consumeSelfToken(selfWorkspaceWritesRef.current, target.id);
+        const code = getErrorDetailCode(err);
+        if (nextArchived && !stopActive && (code === "WORKSPACE_ACTIVE_SESSIONS" || code === "RELAY_ACTIVE")) {
+          requestConfirm({
+            title: t("library.ws.archiveStopActiveTitle", "停止活跃会话并归档？"),
+            text: t(
+              "library.ws.archiveStopActiveText",
+              "工作区「{name}」当前存在运行中的会话或接力任务。确认后将先停止相关会话与托管服务，再将工作区只读收起（绝不删除磁盘文件）。",
+              { name: target.name },
+            ),
+            confirmLabel: t("library.ws.archiveStopActiveConfirm", "停止会话并归档"),
+            danger: true,
+            onConfirm: () => {
+              void executeToggleArchiveWorkspace(target, true);
+            },
+          });
+          return;
+        }
         const message = errorText(err);
         setStatus(message, true);
         toast.push({ tone: "error", text: message });
@@ -885,7 +907,15 @@ export function LibraryApp() {
         setArchivingWorkspaceId(null);
       }
     },
-    [archivingWorkspaceId, bridge, setStatus, toast],
+    [bridge, requestConfirm, setStatus, toast],
+  );
+
+  const handleToggleArchiveWorkspace = useCallback(
+    async (target: { id: string; name: string; archived: boolean; hasGroup: boolean }) => {
+      if (!bridge || archivingWorkspaceId) return;
+      await executeToggleArchiveWorkspace(target, false);
+    },
+    [archivingWorkspaceId, bridge, executeToggleArchiveWorkspace],
   );
 
   const workspacesContent = useMemo(

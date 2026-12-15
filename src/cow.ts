@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { copyFile, cp, lstat, mkdir, readdir, readlink, realpath, rename, rm, stat, symlink, unlink } from 'node:fs/promises';
+import { copyFile, cp, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, stat, symlink, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { failedPrecondition, invalidArgument } from '@hikoo-core/ai-law-contracts';
 import { runProcess } from '@hikoo-core/ai-tide-core';
@@ -17,6 +17,7 @@ export interface SymlinkRewrite {
 export interface SymlinkInspectOptions {
   allowedSymlinkRoot?: string;
   forbiddenRoots?: readonly string[];
+  requireSelfContainedGit?: boolean;
 }
 
 export interface CowRuntime {
@@ -62,6 +63,15 @@ export async function inspectSourceSymlinks(rootReal: string, options: SymlinkIn
   const visit = async (dir: string): Promise<void> => {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       const full = join(dir, entry.name);
+      if (options.requireSelfContainedGit && entry.name.toLowerCase() === '.git' && !entry.isDirectory()) {
+        const pointer = entry.isFile() ? /^gitdir: (.+)$/.exec((await readFile(full, 'utf8')).trimEnd())?.[1] : undefined;
+        const directory = pointer && resolveRelativeWithin(rootReal, dir, pointer);
+        const actual = directory ? await realpath(directory).catch(() => undefined) : undefined;
+        if (!actual || !inside(rootReal, actual)) {
+          throw failedPrecondition('Git 元数据位于复制范围之外，请选择完整仓库或改为原地修改。',
+            { code: 'TARGET_GIT_POINTER', path: dir });
+        }
+      }
       if (entry.isSymbolicLink()) {
         let resolved: string;
         try {

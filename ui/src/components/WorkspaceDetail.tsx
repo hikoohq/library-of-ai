@@ -321,11 +321,7 @@ export function WorkspaceDetail({
   );
 
   const needsCleanupInspect =
-    !detail.rootMissing &&
-    (subTab === "overview" ||
-      subTab === "branches" ||
-      Boolean(detail.archived) ||
-      detail.group?.lifecycle === "completed");
+    !detail.rootMissing && (subTab === "overview" || subTab === "branches");
 
   useEffect(() => {
     if (!needsCleanupInspect) return;
@@ -613,9 +609,9 @@ export function WorkspaceDetail({
     [bridge, detail, onSaved],
   );
 
-  const reclaimableBytes = cleanupInspect?.recommendedReclaimBytes ?? 0;
+  const reclaimableBytes = cleanupInspect?.hikooManagedReclaimBytes ?? 0;
   const showOverviewCleanupBadge = Boolean(
-    (cleanupInspect?.groupCompleted || detail.archived) && reclaimableBytes > 0,
+    cleanupInspect?.groupCompleted && reclaimableBytes > 0,
   );
 
   const subtitleParts = [
@@ -838,6 +834,17 @@ export function WorkspaceDetail({
                   ) : (
                     <StatusBadge tone="ok">{t("library.ws.stateActive", "活跃中")}</StatusBadge>
                   ),
+                },
+                {
+                  label: t("library.ws.propOwnership", "目录模式"),
+                  value:
+                    detail.workspace.ownership === "managed" ? (
+                      <StatusBadge tone="ok">{t("library.ws.ownershipManaged", "Hikoo 托管工作区")}</StatusBadge>
+                    ) : detail.workspace.ownership === "in-place" ? (
+                      <StatusBadge tone="info">{t("library.ws.ownershipInPlace", "原地工作区")}</StatusBadge>
+                    ) : (
+                      <StatusBadge tone="idle">{t("library.ws.ownershipUnknown", "存量工作区（保守保护）")}</StatusBadge>
+                    ),
                 },
               ]}
             />

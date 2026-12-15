@@ -3,13 +3,16 @@ import { constants } from 'node:fs';
 import { lstat, mkdir, mkdtemp, open, readdir, realpath, rmdir, unlink } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { invalidArgument, isVortexError } from '@hikoo-core/ai-law-contracts';
-import { acquireWorkspaceArtifactLock, inspectRelayCleanupGuard, inspectWorkspaceTmpLink, isWorkspaceVolumeRoot, otherWorkspaceLocations, probeWorkspaceSeatbelt,
+import { acquireWorkspaceArtifactLock, canonicalSandboxPath, inspectRelayCleanupGuard, inspectWorkspaceTmpLink, isWorkspaceVolumeRoot, otherWorkspaceLocations, probeWorkspaceSeatbelt,
   removeStaleWorkspaceTmpLink, workspacePaths, workspaceQuarantineName, workspaceSandboxWriteRoots,
   type WorkspaceFile } from '@hikoo-core/ai-scroll-spec';
 import type { ArtifactCategory, ArtifactCategoryId, ArtifactItem, WorkspaceArtifactsCleanResult, WorkspaceArtifactsInspect } from './contract.js';
 import { moveArtifact, openArtifactDirectory, sameFile } from './artifact-move.js';
 import { cleanupBlockers, git, inspectLinkedWorktree, removeWorktree } from './git.js';
 import { inside, isId } from './paths.js';
+import { isWorkspaceWorktree, readWorktreeRegistrations } from './workspace-git.js';
+import { snapshotRepoPaths } from './workspace-trash.js';
+import { hasManagedArtifactRoot } from './workspace-tree.js';
 import type { Workspaces } from './workspaces.js';
 
 type CategoryId = ArtifactCategoryId;
@@ -18,7 +21,8 @@ type Location = Awaited<ReturnType<Workspaces['location']>>;
 type ArtifactLocation = Location & { registrations?: Awaited<ReturnType<typeof otherWorkspaceLocations>> };
 type Totals = { bytes: number; fileCount: number; dirCount: number; mtime: number };
 type Scan = Totals & { reclaimable: boolean; kept: boolean };
-type Candidate = { category: CategoryId; item: ArtifactItem; totals: Totals; worktreeBase?: string };
+type Candidate = { category: CategoryId; item: ArtifactItem; totals: Totals;
+  worktreeBase?: string; worktreeEntry?: Awaited<ReturnType<typeof localEntry>> };
 
 const categoryIds: CategoryId[] = ['worktrees', 'sandboxTmp', 'buildArtifacts'];
 const emptyTotals = (): Totals => ({ bytes: 0, fileCount: 0, dirCount: 0, mtime: 0 });
@@ -257,21 +261,30 @@ export class WorkspaceArtifacts {
       .filter(other => !isWorkspaceVolumeRoot(other.root));
     const repositoryRoots = await Promise.all([
       ...document.repos.map(repo => realpath(repo.path).catch(missing)),
+      ...(document.mountedPaths ?? []).map(canonicalSandboxPath),
       realpath(this.service.home),
     ]);
     return {
       workspaces: others.map(other => other.root),
-      repositories: [...repositoryRoots.filter(path => path !== undefined), ...others.flatMap(other => other.repositories)],
+      repositories: [...repositoryRoots.filter(path => path !== undefined), ...others.flatMap(other => [...other.repositories, ...other.mountedPaths])],
     };
   }
 
-  private async candidates(root: string, protectedPaths: string[], active: boolean, selected = categoryIds, ids: string[] = [],
+  private async buildRootAllowed({ root, document }: Location, path: string, protectedPaths: string[]) {
+    return !protectedPaths.some(other => overlaps(path, other)) &&
+      !(document.clonedPaths ?? []).some(clone => overlaps(path, join(root, clone.path))) &&
+      await hasManagedArtifactRoot(root, document);
+  }
+
+  private async candidates(location: Location, protectedPaths: string[], active: boolean, selected = categoryIds, ids: string[] = [],
     tmpLink?: Awaited<ReturnType<typeof inspectWorkspaceTmpLink>>) {
+    const { root, document } = location;
     const chosen = (category: CategoryId, id: string) => selected.includes(category) || ids.includes(id);
     const paths = workspacePaths(root);
     const protectedPath = (path: string) => protectedPaths.some(other => overlaps(path, other));
     const candidates: Candidate[] = [];
     if (selected.includes('worktrees') || ids.some(id => id.includes(':'))) {
+      const sources = await snapshotRepoPaths(location);
       for (const [prefix, base] of [['worktrees', paths.worktrees], ['dot-hikoo', join(paths.hikoo, 'worktrees')]]) {
         const locations = selected.includes('worktrees')
           ? (await Promise.all((await localDirectories(base)).map(async memberId =>
@@ -280,7 +293,8 @@ export class WorkspaceArtifacts {
         for (const [memberId, repoId] of locations) {
           if (!isId(memberId) || !isId(repoId)) continue;
           const path = join(base, memberId, repoId);
-          if (!(await localEntry(path))?.isDirectory()) continue;
+          const worktreeEntry = await localEntry(path);
+          if (!worktreeEntry?.isDirectory()) continue;
           const label = memberId + '/' + repoId;
           const id = prefix + ':' + label;
           const tree = await inspectLinkedWorktree(path, memberId, repoId).catch(error => {
@@ -288,13 +302,16 @@ export class WorkspaceArtifacts {
           });
           const blockers = cleanupBlockers([], tree ? [tree] : []);
           const locked = tree && await lstat((await git(path, ['rev-parse', '--path-format=absolute', '--git-path', 'locked'])).trim()).catch(missing);
+          const owned = tree && document.ownership === 'managed' &&
+            isWorkspaceWorktree(location, path, await readWorktreeRegistrations(path), sources);
           const reason = protectedPath(path) ? protectedReason
             : !tree ? '目录未登记为 Git linked worktree。'
+            : !owned ? '无法确认 Git 工作树由本工作区托管。'
             : active ? activityReason
             : blockers.dirtyWorktrees.length ? '工作树有未提交的改动。'
             : locked ? 'Git 工作树已锁定。' : undefined;
           const totals = await scan(path);
-          candidates.push({ category: 'worktrees', totals, worktreeBase: base, item: {
+          candidates.push({ category: 'worktrees', totals, worktreeBase: base, worktreeEntry, item: {
             id, label, path, bytes: totals.bytes, reclaimable: reason === undefined,
             ...(reason && { blockedReason: reason }),
             ...(tree && { worktree: { memberId, repoId, branch: tree.branch, dirtyCount: tree.changes.length } }),
@@ -309,8 +326,10 @@ export class WorkspaceArtifacts {
     ] as const) {
       if (!chosen(category, id) || !await lstat(path).catch(missing)) continue;
       const keep = artifactGuard(root, protectedPaths);
-      const totals = await scan(path, keep);
-      const reason = active && category === 'sandboxTmp' ? activityReason
+      const buildProtected = category === 'buildArtifacts' && !await this.buildRootAllowed(location, path, protectedPaths);
+      const totals = buildProtected ? { ...emptyTotals(), reclaimable: false, kept: true } : await scan(path, keep);
+      const reason = buildProtected ? protectedReason
+        : active && category === 'sandboxTmp' ? activityReason
         : !(await localEntry(path))?.isDirectory() ? unsafeReason
         : !totals.reclaimable ? totals.kept ? protectedReason : emptyReason : undefined;
       candidates.push({ category, totals, item: { id, label: id, path, bytes: totals.bytes,
@@ -334,7 +353,7 @@ export class WorkspaceArtifacts {
       this.activity(location), this.registeredPaths(location), groupCompleted(workspacePaths(root).group),
     ]);
     const { tmpLink, ...environment } = await this.environment(location, registered);
-    const items = await this.candidates(root, this.protectedPaths(root, registered), activity.protected, categoryIds, [], tmpLink);
+    const items = await this.candidates(location, this.protectedPaths(root, registered), activity.protected, categoryIds, [], tmpLink);
     const categories = categoryIds.map(category => summarize(category, items));
     const { stale: _stale, ...link } = tmpLink;
     return { workspaceId, categories, totalBytes: categories.reduce((sum, category) => sum + category.bytes, 0),
@@ -368,13 +387,13 @@ export class WorkspaceArtifacts {
         this.activity(location), this.registeredPaths(location), inspectWorkspaceTmpLink(root),
       ]);
       const protectedPaths = this.protectedPaths(root, registered);
-      const candidates = await this.candidates(root, protectedPaths, activity.protected, categories, itemIds, tmpLink);
+      const candidates = await this.candidates(location, protectedPaths, activity.protected, categories, itemIds, tmpLink);
       const result: WorkspaceArtifactsCleanResult = { freedBytes: 0, removed: [], skipped: [], warnings: [], tmpLinkRemoved: false };
       const skip = (id: string, reason: string, kind: 'protected' | 'in_use' | 'permission' | 'failed') =>
         result.skipped.push({ id, reason, kind });
       if (activity.protected && candidates.some(({ category }) => category === 'buildArtifacts'))
         result.warnings.push('工作区有活动会话或多身份接力，测试与构建产物可能正在使用。');
-      for (const { category, item, worktreeBase } of candidates) {
+      for (const { category, item, worktreeBase, worktreeEntry } of candidates) {
         // Valid short links are shown for inspection, but a category clean does not select them.
         if (item.id === 'shortLink' && !item.reclaimable && !itemIds.includes(item.id)) continue;
         if (!item.reclaimable) {
@@ -389,6 +408,14 @@ export class WorkspaceArtifacts {
         }
         try {
           if (category === 'worktrees' && item.worktree) {
+            const latest = await this.location(workspaceId);
+            const paths = this.protectedPaths(root, await this.registeredPaths(latest));
+            if (latest.root !== root || !worktreeEntry || !sameFile(await localEntry(item.path), worktreeEntry) ||
+                paths.some(path => overlaps(path, item.path)) ||
+                !isWorkspaceWorktree(latest, item.path, await readWorktreeRegistrations(item.path), await snapshotRepoPaths(latest))) {
+              skip(item.id, protectedReason, 'protected');
+              continue;
+            }
             await removeWorktree(root, item.worktree.memberId, item.worktree.repoId, worktreeBase);
             result.removed.push(item.id);
             result.freedBytes += item.bytes;
@@ -397,7 +424,16 @@ export class WorkspaceArtifacts {
             if (result.tmpLinkRemoved) result.removed.push(item.id);
             else skip(item.id, unsafeReason, 'protected');
           } else {
-            const cleaned = await reclaimContents(root, item.path, artifactGuard(root, protectedPaths));
+            let paths = protectedPaths;
+            if (category === 'buildArtifacts') {
+              const latest = await this.location(workspaceId);
+              paths = this.protectedPaths(root, await this.registeredPaths(latest));
+              if (latest.root !== root || !await this.buildRootAllowed(latest, item.path, paths)) {
+                skip(item.id, protectedReason, 'protected');
+                continue;
+              }
+            }
+            const cleaned = await reclaimContents(root, item.path, artifactGuard(root, paths));
             if (cleaned.changed) result.removed.push(item.id);
             if (cleaned.skipped.size) {
               const kind = cleaned.skippedKinds.has('permission')

@@ -5,7 +5,7 @@ import { performance } from 'node:perf_hooks';
 import { failedPrecondition, timeoutError } from '@hikoo-core/ai-law-contracts';
 import type { WorkspaceDirtyRepoDetail, WorkspaceFileGitStatus, WorkspaceRepoGitSummary } from './contract.js';
 import { git } from './git.js';
-import { inside } from './paths.js';
+import { inside, isId } from './paths.js';
 import { cloneProvenance, includesPath, ioMissing, pathsOverlap, relativeTo, type TreeNode, type WorkspaceFileScope } from './workspace-tree.js';
 
 type WorkspaceGitRepo = {
@@ -19,6 +19,28 @@ type WorkspaceGitRepo = {
   worktrees?: Array<{ path: string; locked: boolean; prunable: boolean }>;
 };
 export type { WorkspaceGitRepo };
+
+export function parseWorktreeRegistrations(output: string) {
+  return output.split('\0\0').filter(Boolean).flatMap(record => {
+    const [line, ...fields] = record.split('\0');
+    return line.startsWith('worktree ') ? [{ path: line.slice(9),
+      locked: fields.some(field => field.startsWith('locked')), prunable: fields.some(field => field.startsWith('prunable')) }] : [];
+  });
+}
+
+export function isWorkspaceWorktree({ root, document }: Pick<WorkspaceFileScope, 'root' | 'document'>,
+  path: string, worktrees: WorkspaceGitRepo['worktrees'], sources: ReadonlyMap<string, { canonical: string }>) {
+  if (document.ownership !== 'managed' || !worktrees?.some(tree => tree.path === path && !tree.prunable) ||
+      [...sources.values()].some(source => source.canonical === path)) return false;
+  const match = /^(?:\.hikoo\/)?worktrees\/([^/]+)\/([^/]+)$/.exec(relativeTo(root, path));
+  if (!match || !isId(match[1]) || !isId(match[2])) return false;
+  const source = sources.get(match[2]);
+  return source !== undefined && worktrees.some(tree => tree.path === source.canonical && !tree.prunable);
+}
+
+export async function readWorktreeRegistrations(path: string) {
+  return parseWorktreeRegistrations(await git(path, ['worktree', 'list', '--porcelain', '-z'], { requireCompleteOutput: true }));
+}
 
 export const gitIsSafe = ({ summary }: WorkspaceGitRepo) =>
   summary.dirtyCount === 0 && summary.unpushedCount === 0 && summary.hasUpstream && !summary.gitStatusUnknown;
@@ -81,11 +103,7 @@ async function inspectGit(path: string, summary: WorkspaceRepoGitSummary, deadli
     ]);
     result.changes = gitStatus(status);
     result.summary.dirtyCount = result.changes.size;
-    result.worktrees = worktrees.split('\0\0').filter(Boolean).flatMap(record => {
-      const [line, ...fields] = record.split('\0');
-      return line.startsWith('worktree ') ? [{ path: line.slice(9),
-        locked: fields.some(field => field.startsWith('locked')), prunable: fields.some(field => field.startsWith('prunable')) }] : [];
-    });
+    result.worktrees = parseWorktreeRegistrations(worktrees);
     result.summary.branch = branch.trim() || undefined;
     const upstream = result.summary.branch ? (await readRef('@{upstream}')).trim() : '';
     result.summary.hasUpstream = Boolean(upstream);
@@ -142,13 +160,4 @@ export function dirtyRepoDetail(repo: WorkspaceGitRepo): WorkspaceDirtyRepoDetai
   const { relativePath, branch, dirtyCount, unpushedCount, hasUpstream } = repo.summary;
   return { relativePath, name: relativePath.split('/').at(-1) || repo.path.split(/[\\/]/).at(-1) || relativePath,
     branch, dirtyCount, unpushedCount, hasUpstream, sampleFiles: [...repo.changes.keys()].slice(0, 12) };
-}
-
-export async function gitTracksDirectory(repo: WorkspaceGitRepo, folder: TreeNode, nodes: ReadonlyMap<string, TreeNode>, deadline: number) {
-  if (folder.incomplete || !inside(repo.path, folder.path)) return false;
-  const files = [...nodes.values()].filter(entry => !entry.info.isDirectory() && includesPath(folder.relativePath, entry.relativePath));
-  if (!files.length) return false;
-  const tracked = new Set((await gitRead(repo.path, ['ls-files', '-z', '--', relativeTo(repo.path, folder.path)], deadline)
-    .catch(() => '')).split('\0'));
-  return files.every(file => tracked.has(relativeTo(repo.path, file.path)));
 }

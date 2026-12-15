@@ -3,7 +3,7 @@ import type { Stats } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { DETAIL_CODES, forbidden, notFound } from '@hikoo-core/ai-law-contracts';
-import { canonicalSandboxPath, inspectWorkspacePath, isWorkspaceVolumeRoot, otherWorkspaceLocations,
+import { canonicalSandboxPath, inspectWorkspacePath, isWorkspaceVolumeRoot, otherWorkspaceLocations, workspaceLocationPaths,
   workspaceArtifactLockName, workspaceQuarantineName, workspaceSandboxProtectedPaths,
   type WorkspaceFile, type WorkspaceRepoProvenance } from '@hikoo-core/ai-scroll-spec';
 import type { WorkspaceFileReadonlyReason } from './contract.js';
@@ -17,7 +17,8 @@ const gitInternal = (path: string) => path.split('/').some(part => part.toLowerC
 
 export function cloneProvenance(root: string, document: WorkspaceFile, absolutePath: string): WorkspaceRepoProvenance {
   const path = relativeTo(root, absolutePath);
-  const cloned = document.clonedPaths?.find(entry => entry.path === path);
+  const cloned = document.clonedPaths?.filter(entry => includesPath(entry.path, path))
+    .sort((a, b) => b.path.length - a.path.length)[0];
   return cloned ? { origin: 'cloned', clonedFrom: cloned.clonedFrom, clonedAt: cloned.clonedAt } : { origin: 'mounted' };
 }
 
@@ -43,11 +44,12 @@ export async function workspaceFileScope(service: Workspaces, workspaceId: strin
   await inspectWorkspacePath(root, '.hikoo/workspace.json');
   const registrations = await otherWorkspaceLocations(service.home, workspaceId);
   for (const other of registrations) {
-    const paths = [other.root, ...other.repositories];
+    const paths = workspaceLocationPaths(other);
     if (paths.some(path => inside(path, root)))
       throw forbidden('Workspace is inside another registered location.', { workspaceId: other.workspaceId });
     protectedPaths.push(...paths);
   }
+  protectedPaths.push(...await Promise.all((location.document.mountedPaths ?? []).map(canonicalSandboxPath)));
   return { ...location, protectedPaths, registrations };
 }
 
@@ -64,6 +66,13 @@ export type TreeNode = {
 
 export const ioMissing = (error: unknown) => absent(error) || (error as NodeJS.ErrnoException).code === 'ENOTDIR';
 export const sameEntry = (a: Stats, b: Stats) => a.dev === b.dev && a.ino === b.ino;
+
+export async function hasManagedArtifactRoot(root: string, document: WorkspaceFile) {
+  return document.ownership === 'managed' && !await lstat(join(root, '.git')).then(() => true, error => {
+    if (!absent(error)) throw error;
+    return false;
+  });
+}
 
 export async function scanWorkspaceTree(scope: WorkspaceFileScope, start = '', budgetMs = 800, maxEntries = 20_000) {
   const deadline = performance.now() + budgetMs;

@@ -1,11 +1,11 @@
-import { lstat, readdir, realpath, stat } from 'node:fs/promises';
+import { lstat, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path';
-import { failedPrecondition, hasAsciiWorkspaceSlug, invalidArgument, isVortexError, notFound, type CoreIdentityItem, type GlobalHistorianConfig,
+import { failedPrecondition, hasAsciiWorkspaceSlug, invalidArgument, isValidHikooId, isVortexError, notFound, type CoreIdentityItem, type GlobalHistorianConfig,
   type IdentitiesListResult, type PluginHostBridge, type PluginLogger, type WorkspaceServicesRpc } from '@hikoo-core/ai-law-contracts';
-import { createWorkspace, createWorkspaceInDefaultDir, findAvailableWorkspaceId, inspectRelayCleanupGuard, MAX_WORKSPACE_CLONED_PATHS, normalizeUserTags, readCatalog, readGlobalHistorianConfig, readGroup, readResource, readUserTagsFile, readWorkspaceFile,
+import { canonicalSandboxPath, createWorkspace, createWorkspaceInDefaultDir, findAvailableWorkspaceId, inspectRelayCleanupGuard, MAX_WORKSPACE_CLONED_PATHS, normalizeUserTags, otherWorkspaceLocations, readCatalog, readDefaultWorkspacesDir, readGlobalHistorianConfig, readGroup, readResource, readUserTagsFile, readWorkspaceFile,
   removeResource, resolveEffectiveHistorianConfig, resolveResourceUserTags, resolveSessionRoute, resolveWorkspaceArchived, resolveWorkspaceExtraWritePaths,
-  validateWorkspaceFile, validateWorkspaceSandboxPolicy, workspacePaths, workspaceRelativePath, worktreePath, writeGroup, writeResource, writeWorkspaceFile,
-  type Document, type WorkspaceEntry, type WorkspaceFile, type WorkspaceRepo } from '@hikoo-core/ai-scroll-spec';
+  validateDefaultWorkspacesDir, validateWorkspaceFile, validateWorkspaceSandboxPolicy, workspaceLocationPaths, workspacePaths, workspaceRelativePath, worktreePath, writeGroup, writeResource, writeWorkspaceFile,
+  type Document, type WorkspaceDocumentInput, type WorkspaceEntry, type WorkspaceFile, type WorkspaceRepo } from '@hikoo-core/ai-scroll-spec';
 import { cowClone, inspectSourceSymlinks, type SymlinkRewrite } from './cow.js';
 import { absent, id, inside, text } from './paths.js';
 import { cleanupBlockers, createBranch, createWorktree, git, hasLinkedWorktree, listBranches, listWorktrees,
@@ -13,8 +13,9 @@ import { cleanupBlockers, createBranch, createWorktree, git, hasLinkedWorktree, 
 import { exportWorkspace, normalizeExportExcludes } from './export.js';
 import { legacyWorkspaceCleanup } from './workspace-cleanup.js';
 import { cloneProvenance, relativeTo } from './workspace-tree.js';
-import type { ActiveSession, LaunchIdentitiesResponse, LaunchIdentityRouteMode, WorkspaceAdapterCapabilities, WorkspaceDetailData as WorkspaceDetail,
-  WorkspaceGroupSummary, WorkspaceIdentitySummary } from './contract.js';
+import { containsTargetPath, inspectTargets, reservedTargetNames, reserveTargetName, scanTargetRepositories, targetPathsOverlap } from './target-inspector.js';
+import type { ActiveSession, LaunchIdentitiesResponse, LaunchIdentityRouteMode, WorkspaceAdapterCapabilities, WorkspaceCreateInput,
+  WorkspaceDetailData as WorkspaceDetail, WorkspaceGroupSummary, WorkspaceIdentitySummary, WorkspaceInspectTargetsResult, WorkspaceTargetMode } from './contract.js';
 
 export type { WorkspaceGroupSummary };
 
@@ -30,6 +31,7 @@ interface WorkspaceUpdate {
   repos?: WorkspaceRepo[];
   description?: string;
   archived?: boolean;
+  stopActive?: boolean;
   rootPath?: string;
   cowPolicy?: WorkspaceFile['cowPolicy'];
   sandbox?: WorkspaceFile['sandbox'];
@@ -212,13 +214,125 @@ export class Workspaces {
     }
     return this.detail(entry, location.root, location.document);
   }
-  async create(p: Document) {
+  inspectTargets({ paths, mode }: { paths: string[]; mode?: WorkspaceTargetMode }) {
+    return inspectTargets(this.home, paths, mode);
+  }
+  private async createTargets(input: WorkspaceCreateInput, rootPath: string | undefined, afterRegister?: (id: string) => Promise<void>) {
+    const targets = input.targets ?? [];
+    const mode = input.targetMode ?? 'isolated-copy';
+    const inspected = await this.inspectTargets({ paths: targets.map(target => target.sourcePath), mode });
+    const firstError = inspected.errors[0];
+    if (firstError?.code === 'TARGET_NOT_FOUND') throw notFound(firstError.message,
+      { sourcePath: firstError.sourcePath, errors: inspected.errors });
+    if (firstError) throw failedPrecondition(firstError.message, { ...firstError, errors: inspected.errors });
+    const rows = inspected.normalizedTargets;
+    const overlapping = rows.find(row => row.parentSourcePath !== undefined);
+    if (overlapping) throw invalidArgument('请选择父目录或子目录，目标不能互相包含。',
+      { code: 'TARGETS_OVERLAP', sourcePath: overlapping.sourcePath, parentSourcePath: overlapping.parentSourcePath });
+    if (input.repos?.length) throw invalidArgument('通过 targets 创建工作区时，请在 targets 中选择全部目录。');
+
+    const used = new Set(reservedTargetNames);
+    const names = new Map<string, string>();
+    for (const { sourcePath, targetName } of targets) {
+      if (targetName === undefined) continue;
+      const canonical = await realpath(sourcePath);
+      const path = rows.find(row => row.sourcePath === canonical)?.sourcePath;
+      if (path && names.get(path) === targetName) continue;
+      if (!path || names.has(path) || !isValidHikooId(targetName) || used.has(targetName))
+        throw invalidArgument('目标名称须为唯一的目录名称和仓库 ID。', { code: 'INVALID_TARGET_NAME', sourcePath, targetName });
+      names.set(path, targetName);
+      used.add(targetName);
+    }
+    for (const row of rows) {
+      if (!names.has(row.sourcePath)) names.set(row.sourcePath, reserveTargetName(row.suggestedName, used));
+    }
+
+    const storageParentDir = input.storageParentDir;
+    const single = rows.length === 1 ? rows[0].sourcePath : undefined;
+    const direct = mode === 'in-place' && storageParentDir === undefined && single &&
+      (rootPath === undefined || await realpath(rootPath).catch(() => undefined) === single) ? single : undefined;
+    const prepare = async (root: string): Promise<WorkspaceDocumentInput> => {
+      const repos: WorkspaceRepo[] = [];
+      const clonedPaths: NonNullable<WorkspaceFile['clonedPaths']> = [];
+      const mountedPaths: string[] = [];
+      const repoIds = new Set(names.values());
+      for (const row of rows) {
+        const source = row.sourcePath;
+        const targetName = names.get(source)!;
+        if (mode === 'isolated-copy') {
+          const target = join(root, targetName);
+          const symlinkRewrites = await inspectSourceSymlinks(source, { requireSelfContainedGit: true });
+          await cowClone(source, target, { symlinkRewrites });
+          clonedPaths.push({ path: targetName, clonedFrom: source, clonedAt: new Date().toISOString() });
+          await this.addTargetRepos(row, target, targetName, true, repos, repoIds);
+        } else {
+          await this.addTargetRepos(row, source, targetName, false, repos, repoIds);
+          if (!row.isGitRepo && !direct) mountedPaths.push(source);
+        }
+      }
+      const sandbox = mountedPaths.length ? { extraWritePaths: await resolveWorkspaceExtraWritePaths(mountedPaths, this.home) } : undefined;
+      return { repos, ...(clonedPaths.length && { clonedPaths }), ...(sandbox && { mountedPaths, sandbox }) };
+    };
+    if (direct) {
+      const id = input.id ?? (!hasAsciiWorkspaceSlug(input.name) ? await findAvailableWorkspaceId(this.home, input.name) : undefined);
+      return { ...await createWorkspace(this.home, { ...await prepare(direct), id, name: input.name, rootPath: direct }, afterRegister), rootPath: direct };
+    }
+    const base = await validateDefaultWorkspacesDir(storageParentDir ?? (rootPath ? dirname(rootPath) :
+      await readDefaultWorkspacesDir(this.home)), this.home);
+    const exactRoot = rootPath ? join(base, basename(rootPath)) : undefined;
+    if (rootPath && await validateDefaultWorkspacesDir(dirname(rootPath), this.home) !== base)
+      throw invalidArgument('rootPath must be a child of storageParentDir.');
+    if (rows.some(row => containsTargetPath(row.sourcePath, base) || (exactRoot && targetPathsOverlap(exactRoot, row.sourcePath))))
+      throw invalidArgument('工作区存放位置不能与源目录重叠。', { code: 'TARGET_STORAGE_OVERLAP' });
+    return createWorkspaceInDefaultDir(this.home, { id: input.id, name: input.name, repos: [], storageParentDir: base },
+      { rootPath: exactRoot, prepare, afterRegister });
+  }
+  private async addTargetRepos(row: WorkspaceInspectTargetsResult['normalizedTargets'][number], directory: string, targetName: string,
+    isolated: boolean, repos: WorkspaceRepo[], repoIds: Set<string>) {
+    const paths = row.isGitRepo ? [directory] : (await scanTargetRepositories(directory)).repos;
+    for (const path of paths) {
+      const [top, own, common] = (await git(path, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-dir', '--git-common-dir']))
+        .trimEnd().split('\n');
+      if (!top || await realpath(top) !== path) throw failedPrecondition('目标不是独立的 Git 仓库。', { path });
+      if (isolated) {
+        const commonDir = common && await realpath(common);
+        if (!own || !commonDir || !inside(directory, await realpath(own)) || !inside(directory, commonDir))
+          throw failedPrecondition('Git 元数据位于复制范围之外。', { code: 'TARGET_GIT_POINTER', path });
+        // A copied Git registry can still point at the original repo's linked worktrees.
+        await rm(join(commonDir, 'worktrees'), { recursive: true, force: true });
+      }
+      const repoId = row.isGitRepo ? targetName : reserveTargetName(`${targetName}-${relativeTo(directory, path)}`
+        .replace(/[^a-z0-9-]+/gi, '-').toLowerCase().slice(0, 64), repoIds);
+      repos.push({ id: repoId, path });
+    }
+  }
+  async create(p: WorkspaceCreateInput) {
     const name = text(p.name, 'name');
     if (p.rootPath !== undefined && typeof p.rootPath !== 'string') throw invalidArgument('rootPath must be a string.');
-    const rootPath = p.rootPath?.trim() ? text(p.rootPath, 'rootPath') : undefined;
-    if (rootPath && !isAbsolute(rootPath)) throw invalidArgument('rootPath must be absolute.');
+    const requestedRoot = p.rootPath?.trim() ? text(p.rootPath, 'rootPath') : undefined;
+    if (requestedRoot && !isAbsolute(requestedRoot)) throw invalidArgument('rootPath must be absolute.');
+    const rootPath = requestedRoot ? resolve(requestedRoot) : undefined;
+    if (rootPath) {
+      const candidate = await canonicalSandboxPath(rootPath);
+      const locations = await otherWorkspaceLocations(this.home, '');
+      const conflict = locations.find(location => workspaceLocationPaths(location).some(path => targetPathsOverlap(path, candidate)));
+      if (conflict) throw failedPrecondition('工作区目录与已登记的工作区或仓库重叠。',
+        { code: 'TARGET_ALREADY_REGISTERED', workspaceId: conflict.workspaceId });
+    }
     const tags = p.tags === undefined ? undefined : normalizeUserTags(p.tags);
-    const root = rootPath ? await realpath(rootPath) : undefined;
+    const afterRegister = tags?.length ? async (id: string) => {
+      try { await this.host.callCapability<string[]>('hikoo.core', 'tags.set', { kind: 'workspace', id, tags }); }
+      catch (error) {
+        await this.host.callCapability('hikoo.core', 'tags.remove', { kind: 'workspace', id }).catch(rollback => {
+          this.logger.warn('Could not clear tags after workspace creation failed.', { id, error: String(rollback) });
+        });
+        throw error;
+      }
+    } : undefined;
+    if (p.targets?.length) {
+      return this.createTargets({ ...p, name, id: p.id === undefined ? undefined : id(p.id) }, rootPath, afterRegister);
+    }
+    const root = rootPath && p.storageParentDir === undefined ? await realpath(rootPath) : undefined;
     const repos = this.repos(p.repos ?? []);
     for (const repo of repos) await git(repo.path, ['rev-parse', '--git-dir']);
     const suppliedId = p.id === undefined ? undefined : id(p.id);
@@ -228,13 +342,10 @@ export class Workspaces {
     let created: { id: string; rootPath: string };
     try {
       created = root
-        ? { ...await createWorkspace(this.home, { ...input, rootPath: root }), rootPath: root }
-        : await createWorkspaceInDefaultDir(this.home, input);
+        ? { ...await createWorkspace(this.home, { ...input, rootPath: root }, afterRegister), rootPath: root }
+        : await createWorkspaceInDefaultDir(this.home, { ...input, storageParentDir: p.storageParentDir }, { rootPath, afterRegister });
     }
     catch (e) { if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw failedPrecondition('Workspace ID or document already exists.'); throw e; }
-    if (tags && tags.length > 0) {
-      await this.host.callCapability<string[]>('hikoo.core', 'tags.set', { kind: 'workspace', id: created.id, tags });
-    }
     return created;
   }
   async setUserTags(p: { workspaceId: string; tags: string[] }) {
@@ -281,8 +392,19 @@ export class Workspaces {
     const name = p.name === undefined ? undefined : text(p.name, 'name');
     const repos = p.repos === undefined ? undefined : this.repos(p.repos);
     if (repos) await Promise.all(repos.map(repo => git(repo.path, ['rev-parse', '--git-dir'])));
-    if (p.archived === true) {
-      if ((await this.active(entry.id)).length > 0) {
+    const sandbox = p.sandbox === undefined ? undefined : validateWorkspaceSandboxPolicy(p.sandbox);
+    if (sandbox?.extraWritePaths !== undefined)
+      sandbox.extraWritePaths = await resolveWorkspaceExtraWritePaths(sandbox.extraWritePaths, this.home);
+    const clonePaths = p.defaultClonePaths === undefined ? undefined : normalizeClonePaths(p.defaultClonePaths);
+    const excludes = p.exportExcludes === undefined ? undefined : normalizeExportExcludes(p.exportExcludes);
+    const confirmedArchive = p.archived === true && p.stopActive === true;
+    const delegatedArchive = p.archived === true && !rebound && (confirmedArchive ||
+      this.host.listCapabilityProviders?.('groups').some(provider => provider.pluginId === 'hikoo.as-ai-has-written')) &&
+      await this.archiveWithGroups(entry.id, confirmedArchive);
+    if (p.archived === true && !delegatedArchive) {
+      const sessions = await this.active(entry.id, true);
+      if (!Array.isArray(sessions)) throw failedPrecondition('未能确认工作区的活动会话。');
+      if (sessions.length > 0) {
         throw failedPrecondition('工作区存在运行中的成员会话，请先停止后再归档。', { code: 'WORKSPACE_ACTIVE_SESSIONS' });
       }
       const guard = await inspectRelayCleanupGuard(root);
@@ -293,11 +415,8 @@ export class Workspaces {
         throw failedPrecondition('工作区存在活跃的多身份接力线程或运行中的子 Agent，请先停止后再归档。',
           { code: 'RELAY_ACTIVE', ...guard });
       }
+      await this.reclaimServices(entry.id, true);
     }
-    const sandbox = p.sandbox === undefined ? undefined : validateWorkspaceSandboxPolicy(p.sandbox);
-    if (sandbox?.extraWritePaths !== undefined)
-      sandbox.extraWritePaths = await resolveWorkspaceExtraWritePaths(sandbox.extraWritePaths, this.home);
-
     const next = await matchingWorkspace(root, entry.id);
     if (name !== undefined) next.name = name;
     if (repos) {
@@ -315,18 +434,15 @@ export class Workspaces {
     if (p.archived !== undefined) next.archived = p.archived;
     if (p.cowPolicy !== undefined) next.cowPolicy = p.cowPolicy;
     if (sandbox) next.sandbox = { ...next.sandbox, ...sandbox };
-    if (p.defaultClonePaths !== undefined) {
-      const paths = normalizeClonePaths(p.defaultClonePaths);
-      if (paths.length) next.defaultClonePaths = paths;
+    if (clonePaths !== undefined) {
+      if (clonePaths.length) next.defaultClonePaths = clonePaths;
       else delete next.defaultClonePaths;
     }
-    if (p.exportExcludes !== undefined) {
-      const paths = normalizeExportExcludes(p.exportExcludes);
-      if (paths.length) next.exportExcludes = paths;
+    if (excludes !== undefined) {
+      if (excludes.length) next.exportExcludes = excludes;
       else delete next.exportExcludes;
     }
     await writeWorkspaceFile(root, next);
-    if (p.archived === true) await this.reclaimServices(entry.id);
     if (p.archived !== undefined) {
       const syncGroupLifecycle = p.archived ? 'completed' : 'active';
       const boundGroup = await readGroup(root).catch(() => undefined);
@@ -345,11 +461,25 @@ export class Workspaces {
     return this.host.callCapability<ActiveSession[]>('harness.runtime', 'sessions.activeInWorkspace',
       { workspaceId, ...(includePending && { includePending }) });
   }
-  async reclaimServices(workspaceId: string) {
+  private async archiveWithGroups(workspaceId: string, stopActive: boolean) {
+    try {
+      const result = await this.host.callCapability<{ workspaceId: string; archived: boolean }>('groups', 'workspaces.setArchived',
+        { workspaceId, archived: true, ...(stopActive && { stopActive }) }, { pluginId: 'hikoo.as-ai-has-written' });
+      if (result?.workspaceId !== workspaceId || result.archived !== true) throw failedPrecondition('未能确认工作区已归档。');
+      return true;
+    } catch (error) {
+      if (!isVortexError(error) || error.code !== 'NOT_FOUND' || error.details?.capability !== 'groups'
+          || error.details.code !== undefined) throw error;
+      return false;
+    }
+  }
+
+  async reclaimServices(workspaceId: string, strict = false) {
     try {
       const input = { workspaceId, releaseAllPorts: true } satisfies WorkspaceServicesRpc['workspace.services.stop']['input'];
       await this.host.callCapability('hikoo.core', 'workspace.services.stop', input);
     } catch (error) {
+      if (strict) throw error;
       this.logger.warn('Could not reclaim workspace services and ports.', { workspaceId, error: String(error) });
     }
   }

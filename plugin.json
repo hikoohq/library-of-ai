@@ -23,6 +23,7 @@
         "workspaces.files.trash",
         "workspaces.files.reveal",
         "workspaces.cleanup.inspect",
+        "workspaces.inspectTargets",
         "workspaces.create",
         "workspaces.historian.get",
         "workspaces.historian.run",

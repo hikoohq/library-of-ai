@@ -1,7 +1,7 @@
 import { lstat, realpath } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 import { DETAIL_CODES, failedPrecondition, forbidden, isVortexError, notSupported } from '@hikoo-core/ai-law-contracts';
-import { canonicalSandboxPath, inspectRelayCleanupGuard, inspectWorkspacePath, readGroup, readWorkspaceFile, removeResource, verifyWorkspacePath,
+import { canonicalSandboxPath, inspectRelayCleanupGuard, inspectWorkspacePath, readGroup, readWorkspaceFile, removeResource, verifyWorkspacePath, workspaceLocationPaths,
   writeWorkspaceFile } from '@hikoo-core/ai-scroll-spec';
 import type { WorkspaceReasonCode } from './contract.js';
 import { git } from './git.js';
@@ -37,9 +37,10 @@ function activeUse(activity: CleanupActivity): TrashBlocker | undefined {
   if (activity.sessions.length) return { kind: 'in_use', reasonCode: 'ACTIVE_SESSION', reason: '工作区仍有活动或待启动的会话。' };
 }
 
-export function trashActivityBlocker(activity: CleanupActivity, path: string | undefined, repos: WorkspaceGitRepo[]) {
+export function trashActivityBlocker(activity: CleanupActivity, path: string | undefined, repos: WorkspaceGitRepo[], clonePaths: string[] = []) {
   const temporary = ['worktrees', '.hikoo/worktrees', 'artifacts', '.hikoo/tmp', '.hikoo/runs', 'node_modules', 'dist'];
   if (path === undefined || temporary.some(directory => includesPath(directory, path) || includesPath(path, directory)) ||
+      clonePaths.some(clone => includesPath(clone, path) || includesPath(path, clone)) ||
       repos.some(repo => includesPath(repo.summary.relativePath, path) || includesPath(path, repo.summary.relativePath))) {
     return activeUse(activity);
   }
@@ -58,7 +59,7 @@ export const incompleteScanBlocker: TrashBlocker = {
 
 export function trashBlocker(scope: WorkspaceFileScope, relativePath: string, repos: WorkspaceGitRepo[]): TrashBlocker | undefined {
   const path = join(scope.root, relativePath);
-  const registration = scope.registrations.find(other => [other.root, ...other.repositories].some(location => pathsOverlap(path, location)));
+  const registration = scope.registrations.find(other => workspaceLocationPaths(other).some(location => pathsOverlap(path, location)));
   if (registration || scope.protectedPaths.some(other => pathsOverlap(path, other)))
     return { kind: 'protected', reasonCode: 'PROTECTED_PATH',
       reason: registration ? '与已登记的工作区或仓库重叠（' + registration.workspaceId + '）。' : '与受保护的位置重叠。' };
@@ -131,7 +132,7 @@ export async function moveWorkspaceItem(service: Workspaces, scope: WorkspaceFil
   return pruneMovedWorktrees(scope, repos, relativePath);
 }
 
-export async function snapshotRepoPaths({ document }: WorkspaceFileScope) {
+export async function snapshotRepoPaths({ document }: Pick<WorkspaceFileScope, 'document'>) {
   return new Map(await Promise.all(document.repos.map(async ({ id, path }) =>
     [id, { path, canonical: await canonicalSandboxPath(path) }] as const)));
 }

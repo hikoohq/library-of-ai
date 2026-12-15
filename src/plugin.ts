@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { forbidden, registerErrorRefs, type HistorianFeatureMode, type PluginModule } from '@hikoo-core/ai-law-contracts';
-import { readCatalog, resolveHikooHome, SUBAGENT_WORKTREE_PREFIX, type Harness, type Identity } from '@hikoo-core/ai-scroll-spec';
+import { MAX_WORKSPACE_CLONED_PATHS, readCatalog, resolveHikooHome, SUBAGENT_WORKTREE_PREFIX, type Harness, type Identity } from '@hikoo-core/ai-scroll-spec';
 import { nonEmptyStringSchema, hikooIdSchema, z } from '@hikoo-core/ai-tide-core';
 import { definePlugin, rpcMethod } from '@hikoo-core/ai-tide-core/plugin';
 import { PLUGIN_MANIFEST, type WorkspaceSessionHistory, type WorkspaceSessionsResult, type WorkspaceSessionsListResponse } from './contract.js';
@@ -31,12 +31,16 @@ const repoSchema = z.looseObject({
   defaultBranch: nonEmptyStringSchema.optional(),
 });
 
+const targetModeSchema = z.enum(['isolated-copy', 'in-place']);
 const createWorkspaceSchema = z.object({
   id: hikooIdSchema.optional(),
   name: nonEmptyStringSchema,
   rootPath: z.string().optional(),
   repos: z.array(repoSchema).optional(),
   tags: z.array(z.string()).max(32).optional(),
+  targets: z.array(z.strictObject({ sourcePath: nonEmptyStringSchema, targetName: hikooIdSchema.optional() })).max(MAX_WORKSPACE_CLONED_PATHS).optional(),
+  targetMode: targetModeSchema.optional(),
+  storageParentDir: nonEmptyStringSchema.optional(),
 });
 
 const updateWorkspaceSchema = z.object({
@@ -45,6 +49,7 @@ const updateWorkspaceSchema = z.object({
   repos: z.array(repoSchema).optional(),
   description: z.string().max(500).optional(),
   archived: z.boolean().optional(),
+  stopActive: z.boolean().optional(),
   rootPath: nonEmptyStringSchema.optional(),
   cowPolicy: z.enum(['auto', 'copy']).optional(),
   sandbox: z.object({ enabled: z.boolean().optional(), extraWritePaths: z.array(z.string()).max(32).optional() }).optional(),
@@ -233,6 +238,11 @@ export const createLibraryOfAiPlugin = (
         access: 'ownUi',
         handler: () => service.launchIdentities(),
       }),
+      'workspaces.inspectTargets': rpcMethod({
+        access: ownUiOrGroupAccess,
+        input: z.strictObject({ paths: z.array(z.string()).max(MAX_WORKSPACE_CLONED_PATHS), mode: targetModeSchema.optional() }),
+        handler: input => service.inspectTargets(input),
+      }),
       'workspaces.create': rpcMethod({
         access: ownUiOrGroupAccess,
         serialize: true,
@@ -250,6 +260,7 @@ export const createLibraryOfAiPlugin = (
               workspaceId: p.workspaceId,
               workspaceChanged: true,
               ...(p.archived !== undefined ? { archived: p.archived, groupSynced: Boolean(updated.group) } : {}),
+              ...(p.archived === true && p.stopActive === true && { servicesStopped: true }),
             });
           }
           return updated;

@@ -1,15 +1,15 @@
 import { lstat, realpath } from 'node:fs/promises';
 import { basename, join, posix } from 'node:path';
-import { DETAIL_CODES, failedPrecondition, invalidArgument, isVortexError, notSupported } from '@hikoo-core/ai-law-contracts';
-import { acquireWorkspaceArtifactLock, removeStaleWorkspaceTmpLink, resolveWorkspaceArchived, workspacePaths } from '@hikoo-core/ai-scroll-spec';
+import { DETAIL_CODES, failedPrecondition, forbidden, invalidArgument, isVortexError, notSupported } from '@hikoo-core/ai-law-contracts';
+import { acquireWorkspaceArtifactLock, inspectWorkspacePath, removeStaleWorkspaceTmpLink, resolveWorkspaceArchived, workspacePaths } from '@hikoo-core/ai-scroll-spec';
 import { archiveBlocker, blockedTrash, cleanupActivity, collapsePaths, incompleteScanBlocker, moveWorkspaceItem, pruneWorkspaceMetadata,
   removeWorkspaceRegistration, snapshotRepoPaths, trashActivityBlocker, trashBlocker, trashFailure, type TrashBlocker } from './workspace-trash.js';
 import type { WorkspaceArtifacts } from './artifacts.js';
 import type { CleanupCategoryId, CleanupItem, WorkspaceCleanupExecuteInput,
   WorkspaceCleanupExecuteResponse, WorkspaceCleanupInspectResponse } from './contract.js';
 import { cleanupBlockers, listWorktrees } from './git.js';
-import { dirtyRepoDetail, gitIsSafe, gitRisks, gitTracksDirectory, scanWorkspaceGit, workspaceRevision, type WorkspaceGitRepo } from './workspace-git.js';
-import { includesPath, ioMissing, relativeTo, scanWorkspaceTree, workspaceFileScope, workspaceLocation,
+import { dirtyRepoDetail, gitRisks, isWorkspaceWorktree, readWorktreeRegistrations, scanWorkspaceGit, workspaceRevision, type WorkspaceGitRepo } from './workspace-git.js';
+import { hasManagedArtifactRoot, includesPath, ioMissing, relativeTo, scanWorkspaceTree, workspaceFileScope, workspaceLocation,
   type TreeNode, type WorkspaceFileScope } from './workspace-tree.js';
 import { inside } from './paths.js';
 import type { Historian } from './historian.js';
@@ -22,12 +22,14 @@ const archiveChanged = () => failedPrecondition('清理计划已变化，请重�
 type ArchiveBlockerCode = 'RELAY_ACTIVE' | 'WORKSPACE_ACTIVE_SESSIONS' | 'HISTORIAN_BUSY' | 'WORKSPACE_GROUP_BOUND';
 const archiveBlockedError = (code: ArchiveBlockerCode, reason: string, trashed?: string[]) =>
   failedPrecondition(reason, { code, ...(trashed && { trashed }) });
-const worktreePath = (path: string) => includesPath('worktrees', path) || includesPath('.hikoo/worktrees', path);
 
 type Candidate = { item: CleanupItem; node?: TreeNode; blocker?: TrashBlocker; affectedRepos?: Set<WorkspaceGitRepo> };
 
 const unsafeShortLink: TrashBlocker = {
   kind: 'protected', reasonCode: 'TMP_LINK_UNSAFE', reason: '短链仍有效或归属无法确认。',
+};
+const mountedSource: TrashBlocker = {
+  kind: 'protected', reasonCode: 'PROTECTED_PATH', reason: '原始仓库及其文件由原位置管理。',
 };
 
 function rollUpProtection(candidates: Map<string, Candidate>) {
@@ -68,14 +70,11 @@ function selectedBytes(candidates: Candidate[]) {
     .reduce((sum, { item }) => sum + item.bytes, 0);
 }
 
-function classifyTemp(relativePath: string, gitParents: ReadonlySet<string>) {
-  if (relativePath === 'artifacts' || relativePath === '.hikoo/runs' || relativePath === 'worktrees' || relativePath === '.hikoo/worktrees')
-    return true;
+function classifyTemp(relativePath: string, insideClone: boolean, managedRoot: boolean) {
+  if (relativePath === '.hikoo/runs' || (managedRoot && relativePath === 'artifacts')) return true;
   if (relativePath.startsWith('.hikoo/tmp/'))
     return relativePath.slice('.hikoo/tmp/'.length).split('/').length === 1 && relativePath !== '.hikoo/tmp/events.lock';
-  const parts = relativePath.split('/');
-  return ['node_modules', 'dist'].includes(parts.at(-1) ?? '') &&
-    (parts.length === 1 || gitParents.has(parts.slice(0, -1).join('/')));
+  return insideClone && ['node_modules', 'dist'].includes(posix.basename(relativePath));
 }
 
 export class WorkspaceCleanup {
@@ -84,46 +83,51 @@ export class WorkspaceCleanup {
 
   private async plan(scope: WorkspaceFileScope) {
     const { entry, root, document } = scope;
-    const [tree, activity, environment] = await Promise.all([
+    const [tree, activity, environment, managedRoot, sourcePaths] = await Promise.all([
       scanWorkspaceTree(scope, '', 2_500, 100_000), cleanupActivity(this.service, scope), this.artifacts.environment(scope),
+      hasManagedArtifactRoot(root, document), snapshotRepoPaths(scope),
     ]);
     const repos = await scanWorkspaceGit(scope, tree.nodes, tree.deadline);
     const historianRunning = this.historian.isRunning(entry.id);
     const archiveGuard = archiveBlocker(activity, historianRunning);
     const groupCompleted = activity.group?.lifecycle === 'completed';
     const archive = resolveWorkspaceArchived(document, activity.group?.lifecycle as string | undefined);
-    const clonePaths = new Set(document.clonedPaths?.map(row => row.path));
+    const clonePaths = document.clonedPaths?.map(row => row.path) ?? [];
     const gitByPath = new Map(repos.map(repo => [repo.summary.relativePath, repo]));
-    const gitParents = new Set(gitByPath.keys());
+    const ownedWorktrees = new Set(repos.filter(repo => repo.linked && isWorkspaceWorktree(scope, repo.path, repo.worktrees, sourcePaths)));
+    const originalRepos = repos.filter(repo => !repo.summary.isCloned && !ownedWorktrees.has(repo));
+    const protectedNodes = [...tree.nodes.values()].filter(node => node.protected);
     const candidates = new Map<string, Candidate>();
-    const docs = tree.nodes.get('docs'), docsRepo = gitByPath.get('') ?? gitByPath.get('docs');
-    const gitTracked = Boolean(docs?.info.isDirectory() && docsRepo && await gitTracksDirectory(docsRepo, docs, tree.nodes, tree.deadline));
 
     for (const node of tree.nodes.values()) {
       const path = node.relativePath;
       if (!path || !(node.info.isDirectory() || node.info.isFile())) continue;
-      const repo = gitByPath.get(path), isTemp = classifyTemp(path, gitParents) || Boolean(repo && worktreePath(path));
+      const repo = gitByPath.get(path), worktree = repo !== undefined && ownedWorktrees.has(repo);
+      const clone = clonePaths.find(clone => includesPath(clone, path));
+      const isTemp = worktree || classifyTemp(path, clone !== undefined && clone !== path, managedRoot);
       const category: CleanupCategoryId | undefined = path === chatArchive ? 'chatArchive'
-        : path === 'docs' && node.info.isDirectory() && !repo ? 'docs'
-        : isTemp ? 'tempAndBuild'
+        : clonePaths.includes(path) ? repo ? 'clonedRepos' : 'clonedMaterials'
+        : worktree ? 'tempAndBuild'
         : repo ? repo.summary.isCloned ? 'clonedRepos' : 'mountedRepos'
-        : clonePaths.has(path) ? 'clonedMaterials'
-        : !path.includes('/') ? 'otherFiles' : undefined;
+        : isTemp ? 'tempAndBuild' : undefined;
       if (!category || path.split('/').some(part => part.toLowerCase() === '.git')) continue;
       const risky = gitRisks(repos, [path]);
-      const blocker = (category === 'chatArchive' ? archiveGuard : trashActivityBlocker(activity, path, repos)) ??
-        trashBlocker(scope, path, repos) ?? (node.incomplete ? incompleteScanBlocker : undefined);
+      const insideOriginal = originalRepos.some(({ summary: original }) => includesPath(path, original.relativePath) ||
+        (!includesPath(chatArchive, path) && !worktree && includesPath(original.relativePath, path) &&
+          (clone === undefined || includesPath(clone, original.relativePath))));
+      const blocker = (insideOriginal || protectedNodes.some(child => includesPath(path, child.relativePath)) ? mountedSource : undefined) ??
+        (category === 'chatArchive' ? archiveGuard : trashActivityBlocker(activity, path, repos, clonePaths)) ?? trashBlocker(scope, path, repos) ??
+        (node.incomplete ? incompleteScanBlocker : undefined);
       const riskRepo = risky[0];
       const risk = category === 'chatArchive' ? { kind: 'chat_archive' as const }
         : riskRepo ? { kind: 'dirty_git' as const, ...dirtyRepoDetail(riskRepo) }
         : category === 'mountedRepos' ? { kind: 'mounted_repo' as const } : undefined;
       const recommend = !blocker && !risky.length &&
-        (category === 'clonedRepos' || category === 'clonedMaterials' || category === 'tempAndBuild' ||
-          (category === 'docs' && gitTracked && docsRepo && gitIsSafe(docsRepo)));
+        (category === 'clonedRepos' || category === 'clonedMaterials' || category === 'tempAndBuild');
       const item: CleanupItem = { id: path, categoryId: category, label: basename(node.path), relativePath: path,
         bytes: node.bytes, bytesPartial: node.bytesPartial || undefined, mtime: node.info.mtime.toISOString(),
         defaultChecked: Boolean(recommend), selectable: !blocker, blockedReason: blocker?.reason, reasonCode: blocker?.reasonCode,
-        requiresConfirm: Boolean(risk) || undefined, risk, ...(category === 'docs' && { gitTracked }) };
+        requiresConfirm: Boolean(risk) || undefined, risk };
       const affectedRepos = new Set(risky);
       if (repo && (!item.defaultChecked || item.requiresConfirm || !item.selectable)) affectedRepos.add(repo);
       candidates.set(item.id, { item, node, blocker, affectedRepos: affectedRepos.size ? affectedRepos : undefined });
@@ -153,8 +157,10 @@ export class WorkspaceCleanup {
       }
     }
     const rows = [...candidates.values()].sort((a, b) => a.item.id.localeCompare(b.item.id));
+    const ownership = document.ownership ?? 'unknown';
+    const hikooManagedReclaimBytes = selectedBytes(rows.filter(({ item }) => item.defaultChecked));
     const planRevision = workspaceRevision([
-      entry.id, root, tree.rootNode.info.dev, tree.rootNode.info.ino, activity.group?.lifecycle, activity.sessions, activity.relay.blocked, historianRunning,
+      entry.id, root, ownership, tree.rootNode.info.dev, tree.rootNode.info.ino, activity.group?.lifecycle, activity.sessions, activity.relay.blocked, historianRunning,
       tmpLink.target, stale, rows.map(({ item, node }) => [item.id, item.categoryId, item.selectable, item.defaultChecked, item.requiresConfirm, item.reasonCode,
         item.affectedRepos,
         node?.info.dev, node?.info.ino, node?.incomplete, node?.info.isFile() ? node.info.mtimeMs : undefined]),
@@ -162,7 +168,7 @@ export class WorkspaceCleanup {
     ]);
     const response: WorkspaceCleanupInspectResponse = {
       workspaceId: entry.id, rootPath: root, planRevision, totalBytes: tree.rootNode.bytes, totalBytesPartial: tree.rootNode.bytesPartial,
-      recommendedReclaimBytes: selectedBytes(rows.filter(({ item }) => item.defaultChecked)), archived: archive,
+      recommendedReclaimBytes: hikooManagedReclaimBytes, ownership, hikooManagedReclaimBytes, archived: archive,
       groupCompleted, hasBoundGroup: Boolean(activity.group), activeSessionCount: activity.sessions.length, activeSessions: activity.sessions,
       relayActive: activity.relay.blocked, historianRunning,
       categories: categories.map(id => {
@@ -213,6 +219,7 @@ export class WorkspaceCleanup {
       if (!targets.length) return result;
       const previousPaths = await snapshotRepoPaths(scope);
       const activity = await cleanupActivity(this.service, scope);
+      const clonePaths = scope.document.clonedPaths?.map(row => row.path);
       let stopping: Promise<void> | undefined;
       const reclaim = () => stopping ??= this.service.reclaimServices(workspaceId);
       const moved: string[] = [];
@@ -225,7 +232,7 @@ export class WorkspaceCleanup {
       for (const { item, node } of targets) {
         if (item.id === chatArchive) continue;
         try {
-          const busy = trashActivityBlocker(activity, item.relativePath, repos);
+          const busy = trashActivityBlocker(activity, item.relativePath, repos, clonePaths);
           if (busy) { skip(item, blockedTrash(busy)); continue; }
           if (item.id === shortLink) {
             await reclaim();
@@ -289,19 +296,29 @@ export async function legacyWorkspaceCleanup(service: Workspaces, workspaceId: s
     const scan = await scanWorkspaceTree(current, '', 2_500, 100_000);
     if (scan.nodes.get(chatArchive)?.incomplete) throw archiveChanged();
     const repos = await scanWorkspaceGit(current, scan.nodes, Infinity);
+    const previousPaths = await snapshotRepoPaths(current);
+    const ownershipError = () => forbidden('无法确认 Git 工作树由本工作区托管，已保留原目录。', { reasonCode: 'PROTECTED_PATH' });
+    const owned = (repo?: WorkspaceGitRepo) =>
+      repo?.linked && isWorkspaceWorktree(current, repo.path, repo.worktrees, previousPaths);
     for (const repo of repos) {
       if (repo.summary.relativePath.startsWith('.hikoo/worktrees/') &&
-          (repo.summary.dirtyCount || !repo.revision || registered.has(repo.path)))
+          (repo.summary.dirtyCount || !repo.revision || !owned(repo)))
         throw failedPrecondition('Workspace cleanup is blocked by a Git worktree.');
     }
+    const selected = await Promise.all(trees.map(async tree => {
+      if (!owned(repos.find(repo => repo.path === tree.path))) throw ownershipError();
+      return inspectWorkspacePath(root, relativeTo(root, tree.path));
+    }));
     const moved: string[] = [];
-    const previousPaths = await snapshotRepoPaths(current);
     await service.reclaimServices(workspaceId);
     try {
-      for (const tree of trees) {
-        const path = relativeTo(root, tree.path);
-        await moveWorkspaceItem(service, current, path, repos);
-        moved.push(path);
+      const latest = await workspaceFileScope(service, workspaceId);
+      if (latest.root !== root) throw archiveChanged();
+      const sources = await snapshotRepoPaths(latest);
+      for (const target of selected) {
+        if (!isWorkspaceWorktree(latest, target.path, await readWorktreeRegistrations(target.path), sources)) throw ownershipError();
+        await moveWorkspaceItem(service, latest, target.relativePath, repos, target.identity);
+        moved.push(target.relativePath);
       }
     } catch (error) {
       if (moved.length) throw failedPrecondition('Workspace cleanup moved some worktrees before stopping.', {

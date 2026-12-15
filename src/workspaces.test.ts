@@ -4,9 +4,9 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { HISTORIAN_COMING_SOON_CODE, isVortexError, type CoreIdentityItem, type HistorianJobSnapshot, type IdentitiesListResult, type PluginHostBridge, type RpcCallContext } from '@hikoo-core/ai-law-contracts';
-import { appendEvent, createWorkspace, globalKnowledgeDir, readGroup, readResource, readWorkspaceFile, relayThreadPaths, userTagsPath, workspacePaths, writeGlobalHistorianConfig, writeGroup, writeResource, writeWorkspaceFile } from '@hikoo-core/ai-scroll-spec';
-import { PLUGIN_ID, type WorkspaceAdapterCapabilities, type WorkspaceCleanupExecuteResponse, type WorkspaceCleanupInspectResponse,
+import { failedPrecondition, HISTORIAN_COMING_SOON_CODE, isVortexError, notFound, type CoreIdentityItem, type HistorianJobSnapshot, type IdentitiesListResult, type PluginHostBridge, type RpcCallContext } from '@hikoo-core/ai-law-contracts';
+import { appendEvent, createWorkspace, globalKnowledgeDir, readCatalog, readGroup, readResource, readWorkspaceFile, relayThreadPaths, userTagsPath, workspacePaths, writeGlobalHistorianConfig, writeGroup, writeResource, writeWorkspaceFile } from '@hikoo-core/ai-scroll-spec';
+import { PLUGIN_ID, type WorkspaceAdapterCapabilities, type WorkspaceCleanupExecuteResponse, type WorkspaceCleanupInspectResponse, type WorkspaceInspectTargetsResult,
   type WorkspaceFileReadResponse, type WorkspaceFilesListResponse, type WorkspaceFilesTrashResponse, type WorkspaceSessionsListResponse } from './contract.js';
 import { cowClone } from './cow.js';
 import { exportWorkspace } from './export.js';
@@ -82,7 +82,7 @@ test('cleanup replans stale selections, de-duplicates parent contents and moves 
   const base = await temporary(t), home = join(base, 'home'), root = join(base, 'workspace'), workspaceId = 'lab';
   const source = join(base, 'notes'), trash = join(base, 'trash');
   await mkdir(root);
-  await createWorkspace(home, { id: workspaceId, name: 'Lab', rootPath: root, repos: [] });
+  await createWorkspace(home, { id: workspaceId, name: 'Lab', rootPath: root, repos: [], ownership: 'managed' });
   await writeFile(source, 'source');
   await mkdir(join(root, 'artifacts'), { recursive: true });
   await writeFile(join(root, 'artifacts', 'build.log'), 'build');
@@ -119,6 +119,7 @@ test('cleanup replans stale selections, de-duplicates parent contents and moves 
   assert.equal(item(before, '.hikoo')?.reasonCode, 'GROUP_ACTIVE');
   assert.equal(item(before, 'artifacts/copy.txt')?.parentItemId, 'artifacts');
   assert.equal(before.recommendedReclaimBytes, Buffer.byteLength('buildsource'));
+  assert.equal(before.hikooManagedReclaimBytes, before.recommendedReclaimBytes);
   const execute = (planRevision: string, itemIds: string[], confirmChatArchive?: boolean) =>
     call<WorkspaceCleanupExecuteResponse>('workspaces.cleanup.execute', { workspaceId, planRevision, itemIds, confirmChatArchive });
   await writeGroup(root, { ...group, lifecycle: 'paused' });
@@ -144,7 +145,7 @@ test('cleanup replans stale selections, de-duplicates parent contents and moves 
   assert.equal((await lstat(join(trash, '1', 'workspace.json'))).isFile(), true);
 });
 
-test('cleanup parents require confirmation for mounted and dirty descendants and honor live activity in both entry points', async t => {
+test('cleanup blocks parents of mounted repositories and honors activity in both entry points', async t => {
   const base = await temporary(t), home = join(base, 'home'), root = join(base, 'workspace'), workspaceId = 'lab';
   const origin = join(base, 'origin'), artifacts = join(root, 'artifacts');
   const repoPaths = ['artifacts/mounted', 'artifacts/first', 'artifacts/deep/second'];
@@ -153,12 +154,12 @@ test('cleanup parents require confirmation for mounted and dirty descendants and
   const commit = (path: string) => git(path, ['-c', 'user.name=Tests', '-c', 'user.email=tests@example.invalid', 'commit', '-qm', 'Fixture', '--allow-empty']);
   await commit(origin);
   for (const path of repoPaths) await git(base, ['clone', '-q', origin, join(root, path)]);
-  await createWorkspace(home, { id: workspaceId, name: 'Lab', rootPath: root,
-    repos: repoPaths.map((path, index) => ({ id: 'repo-' + index, path: join(root, path) })) });
   const linked = '.hikoo/worktrees/owner/draft';
   const linkedParent = join(base, 'worktree-source');
   await git(base, ['clone', '-q', origin, linkedParent]);
   await git(linkedParent, ['worktree', 'add', '-q', '-b', 'draft', join(root, linked)]);
+  await createWorkspace(home, { id: workspaceId, name: 'Lab', rootPath: root, ownership: 'managed',
+    repos: [...repoPaths.map((path, index) => ({ id: 'repo-' + index, path: join(root, path) })), { id: 'draft', path: linkedParent }] });
   await git(linkedParent, ['branch', '--set-upstream-to=origin/main', 'draft']);
   await commit(join(root, linked));
   await writeFile(join(root, 'artifacts/first/edit'), 'local change');
@@ -175,14 +176,14 @@ test('cleanup parents require confirmation for mounted and dirty descendants and
   const inspect = () => call<WorkspaceCleanupInspectResponse>('workspaces.cleanup.inspect', { workspaceId });
   const pick = (plan: WorkspaceCleanupInspectResponse, id: string) => plan.categories.flatMap(item => item.items).find(item => item.id === id);
   const plan = await inspect(), parent = pick(plan, 'artifacts'), archive = pick(plan, '.hikoo');
-  assert.deepEqual([parent?.defaultChecked, parent?.selectable, parent?.requiresConfirm], [false, true, true]);
+  assert.deepEqual([parent?.defaultChecked, parent?.selectable, parent?.requiresConfirm], [false, false, true]);
   assert.deepEqual(parent?.affectedRepos?.map(repo => [repo.relativePath, repo.dirtyCount]), [
     ['artifacts/deep/second', 1], ['artifacts/first', 1], ['artifacts/mounted', 0],
   ]);
   assert.ok(archive?.affectedRepos?.some(repo => repo.relativePath === linked && repo.unpushedCount > 0));
-  const execute = (planRevision: string) => call<WorkspaceCleanupExecuteResponse>('workspaces.cleanup.execute',
-    { workspaceId, planRevision, itemIds: ['artifacts'] });
-  assert.equal((await execute(plan.planRevision)).skipped[0]?.code, 'RISK_UNCONFIRMED');
+  const execute = (planRevision: string, item = 'artifacts') => call<WorkspaceCleanupExecuteResponse>('workspaces.cleanup.execute',
+    { workspaceId, planRevision, itemIds: [item], confirmRiskyIds: [item] });
+  assert.equal((await execute(plan.planRevision)).skipped[0]?.code, 'PROTECTED');
   const nested = await call<WorkspaceFilesListResponse>('workspaces.files.list', { workspaceId, relativePath: 'artifacts/deep' });
   assert.deepEqual(nested.repos.map(repo => repo.relativePath), ['artifacts/deep/second']);
   const scope = await workspaceFileScope(new Workspaces(home, host), workspaceId);
@@ -190,8 +191,8 @@ test('cleanup parents require confirmation for mounted and dirty descendants and
   assert.deepEqual(budgetSpent.map(({ summary }) => [summary.relativePath, summary.gitStatusUnknown]), [['artifacts/deep/second', true]]);
   pending = true;
   const withPending = await inspect();
-  assert.equal(pick(withPending, 'artifacts')?.reasonCode, 'ACTIVE_SESSION');
-  assert.equal((await execute(withPending.planRevision)).skipped[0]?.code, 'IN_USE');
+  assert.equal(pick(withPending, linked)?.reasonCode, 'ACTIVE_SESSION');
+  assert.equal((await execute(withPending.planRevision, linked)).skipped[0]?.code, 'IN_USE');
   const trash = await call<WorkspaceFilesTrashResponse>('workspaces.files.trash', { workspaceId, paths: ['artifacts', '.hikoo/worktrees'] });
   assert.deepEqual(trash.skipped.map(item => [item.code, item.reasonCode]), [['IN_USE', 'ACTIVE_SESSION'], ['IN_USE', 'ACTIVE_SESSION']]);
 });
@@ -313,7 +314,7 @@ test('workspace settings and group summary survive a moved root', async t => {
     members: [{ id: 'lead', name: 'Lead', identity: 'writer', role: 'lead' }] });
   const detail = await service.update({ workspaceId, description: ' Notes ', cowPolicy: 'copy',
     defaultClonePaths: ['cache/', 'cache/item'], exportExcludes: ['dist', './dist'] });
-  const workspace = { specVersion: '1', id: workspaceId, name: 'Lab', repos: [], cowPolicy: 'copy' };
+  const workspace = { specVersion: '1', id: workspaceId, name: 'Lab', repos: [], ownership: 'in-place', cowPolicy: 'copy' };
   assert.deepEqual(detail.workspace, { ...workspace, description: 'Notes', defaultClonePaths: ['cache'], exportExcludes: ['dist'] });
   assert.deepEqual(detail.group, { name: 'Team', leadMemberId: 'lead', memberCount: 1 });
   assert.deepEqual([detail.identityIds, detail.associatedIdentities], [['writer'], [{ id: 'writer', ref: { identity: 'writer' }, name: 'Writer' }]]);
@@ -359,6 +360,201 @@ test('workspace creation uses the configured parent, keeps Git sources in place 
   assert.equal(await readWorkspaceFile(adjacent), undefined);
 });
 
+test('explicit roots reject registered trees and undo a failed registration without changing the source', async t => {
+  const base = await realpath(await temporary(t)), home = join(base, 'home');
+  const registered = join(base, 'Café'), child = join(registered, 'child'), mounted = join(base, 'mounted'), source = join(base, 'source');
+  await Promise.all([mkdir(child, { recursive: true }), mkdir(mounted), mkdir(source)]);
+  await git(mounted, ['init', '-q']);
+  await createWorkspace(home, { id: 'registered', name: 'Registered', rootPath: registered, repos: [{ id: 'mounted', path: mounted }] });
+  if (process.platform === 'darwin' || process.platform === 'win32') {
+    await writeResource(home, 'workspace', 'registered', { rootPath: join(base, 'CAFE\u0301') });
+  }
+  await writeFile(join(source, 'original.txt'), 'original');
+  const call = await activate(t, home, { ...host, async callCapability<T>(capability: string, method: string, params?: Record<string, unknown>) {
+    if (method === 'tags.set') throw new Error('Tag write failed');
+    return host.callCapability<T>(capability, method, params);
+  } });
+  const create = (rootPath: string, rest = {}) => call('workspaces.create', { name: 'Explicit', rootPath, ...rest });
+  for (const rootPath of [registered, child, base, mounted]) {
+    await assert.rejects(create(rootPath), error => isVortexError(error) && error.details?.code === 'TARGET_ALREADY_REGISTERED');
+  }
+  const exact = join(mounted, 'new');
+  await assert.rejects(create(exact, { storageParentDir: mounted }), error => isVortexError(error) && error.details?.code === 'TARGET_ALREADY_REGISTERED');
+  await assert.rejects(lstat(exact), { code: 'ENOENT' });
+  await assert.rejects(create(source, { tags: ['review'] }), /Tag write failed/);
+  await assert.rejects(lstat(join(source, '.hikoo')), { code: 'ENOENT' });
+  assert.equal(await readFile(join(source, 'original.txt'), 'utf8'), 'original');
+  assert.deepEqual((await readCatalog(home, ['workspace'])).resources.map(row => row.id), ['registered']);
+});
+
+test('target inspection resolves aliases, describes nested choices and creates independent aggregate copies', async t => {
+  const base = await realpath(await temporary(t)), home = join(base, 'home'), storageParentDir = join(base, 'managed');
+  const mono = join(base, 'mono'), child = join(mono, 'package'), linked = join(base, 'linked');
+  const aggregate = join(base, 'portfolio'), a = join(aggregate, 'team-a', 'app'), b = join(aggregate, 'team-b', 'app');
+  for (const path of [home, child, a, b]) await mkdir(path, { recursive: true });
+  for (const path of [mono, a, b]) await git(path, ['init', '-q', '-b', 'main']);
+  await git(mono, ['-c', 'user.name=Tests', '-c', 'user.email=tests@example.invalid', 'commit', '--allow-empty', '-qm', 'Fixture']);
+  await git(a, ['-c', 'user.name=Tests', '-c', 'user.email=tests@example.invalid', 'commit', '--allow-empty', '-qm', 'Fixture']);
+  await git(mono, ['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', a, 'module']);
+  await git(mono, ['worktree', 'add', '-qb', 'linked', linked]);
+  const alias = join(base, 'alias');
+  await symlink(a, alias, 'junction');
+  await writeFile(join(a, 'source.txt'), 'original');
+  const call = await activate(t, home);
+  const inspect = (paths: string[], mode?: string) => call<WorkspaceInspectTargetsResult>('workspaces.inspectTargets', { paths, mode }, groups);
+  const result = await inspect([mono, child, aggregate, a, alias, b, linked, home, join(base, 'missing')]);
+  const target = (path: string) => result.normalizedTargets.find(row => row.sourcePath === path);
+  assert.equal(target(mono)?.relation, 'monorepo-parent');
+  assert.deepEqual([target(child)?.relation, target(child)?.parentSourcePath], ['nested-in-git-parent', mono]);
+  assert.equal(target(aggregate)?.relation, 'aggregate-parent');
+  assert.deepEqual(target(aggregate)?.childRepos, [{ sourcePath: a, name: 'team-a-app' }, { sourcePath: b, name: 'team-b-app' }]);
+  assert.deepEqual([target(a)?.relation, target(a)?.suggestedName, target(b)?.suggestedName], ['nested-in-aggregate', 'team-a-app', 'team-b-app']);
+  assert.equal(target(alias), undefined);
+  assert.ok(result.warnings.length);
+  assert.deepEqual(result.errors.map(error => error.code), ['TARGET_GIT_POINTER', 'TARGET_PROTECTED', 'TARGET_NOT_FOUND']);
+  assert.deepEqual((await inspect([linked], 'in-place')).errors, []);
+  const create = (targets: string[], overrides = {}) => call<{ id: string; rootPath: string }>('workspaces.create', {
+    name: 'Project', targets: targets.map(sourcePath => ({ sourcePath })), storageParentDir, ...overrides,
+  }, groups);
+  const missing = join(base, 'missing');
+  await assert.rejects(create([missing]), { code: 'NOT_FOUND', details: { sourcePath: missing, errors: [result.errors.at(-1)] } });
+  await assert.rejects(create([mono, child]), error => isVortexError(error) && error.details?.code === 'TARGETS_OVERLAP');
+  await assert.rejects(create([aggregate, a]), error => isVortexError(error) && error.details?.code === 'TARGETS_OVERLAP');
+  await assert.rejects(create([a], { storageParentDir: join(a, 'invalid-storage') }), error =>
+    isVortexError(error) && error.details?.code === 'TARGET_STORAGE_OVERLAP');
+  await assert.rejects(lstat(join(a, 'invalid-storage')), { code: 'ENOENT' });
+
+  const monorepoCopy = await create([mono], { name: 'Monorepo' });
+  const copiedSubmodule = join(monorepoCopy.rootPath, 'mono', 'module');
+  assert.equal((await git(copiedSubmodule, ['rev-parse', '--absolute-git-dir'])).trim(), join(monorepoCopy.rootPath, 'mono', '.git', 'modules', 'module'));
+  assert.ok(!(await git(join(monorepoCopy.rootPath, 'mono'), ['worktree', 'list', '--porcelain'])).includes(linked));
+  assert.ok((await git(mono, ['worktree', 'list', '--porcelain'])).includes(linked));
+
+  const { rootPath } = await create([aggregate]);
+  const document = await readWorkspaceFile(rootPath);
+  assert.equal(document?.ownership, 'managed');
+  assert.deepEqual(document?.clonedPaths?.map(({ path, clonedFrom }) => [path, clonedFrom]), [['portfolio', aggregate]]);
+  assert.deepEqual(document?.repos.map(({ path }) => path), [join(rootPath, 'portfolio', 'team-a', 'app'), join(rootPath, 'portfolio', 'team-b', 'app')]);
+  const copied = join(document!.repos[0].path, 'source.txt');
+  await writeFile(copied, 'edited copy');
+  assert.equal(await readFile(join(a, 'source.txt'), 'utf8'), 'original');
+  assert.deepEqual((await inspect([rootPath, dirname(rootPath)])).errors.map(error => error.code),
+    ['TARGET_ALREADY_REGISTERED', 'TARGET_ALREADY_REGISTERED']);
+});
+
+test('workspace creation rolls back a partial copy and a failed tag write', async t => {
+  const base = await realpath(await temporary(t)), home = join(base, 'home'), storageParentDir = join(base, 'managed');
+  const first = join(base, 'first'), failing = join(base, 'failing');
+  for (const path of [first, failing]) await mkdir(path);
+  await writeFile(join(first, 'source.txt'), 'original');
+  await symlink(join(base, 'missing'), join(failing, 'broken'));
+  const savedTags = new Set<unknown>();
+  const call = await activate(t, home, { ...host, async callCapability<T>(capability: string, method: string, p?: Record<string, unknown>) {
+    if (method === 'tags.set') { savedTags.add(p?.id); throw new Error('Tag write failed'); }
+    if (method === 'tags.remove') savedTags.delete(p?.id);
+    return host.callCapability<T>(capability, method, p);
+  } });
+  const create = (targets: string[], tags?: string[]) => call('workspaces.create', {
+    name: 'Project', targets: targets.map(sourcePath => ({ sourcePath })), storageParentDir, tags,
+  });
+  await assert.rejects(create([first, failing]), /broken symlink/);
+  assert.deepEqual(await readdir(storageParentDir), []);
+  await assert.rejects(create([first], ['review']), /Tag write failed/);
+  assert.deepEqual(await readdir(storageParentDir), []);
+  assert.equal((await readCatalog(home, ['workspace'])).resources.length, 0);
+  assert.equal(savedTags.size, 0);
+  assert.equal(await readFile(join(first, 'source.txt'), 'utf8'), 'original');
+  assert.equal(await readWorkspaceFile(first), undefined);
+});
+
+test('in-place and old workspaces keep original content out of cleanup and multi-target mounts record write scope', async t => {
+  const base = await realpath(await temporary(t)), home = join(base, 'home'), source = join(base, 'source');
+  await mkdir(source);
+  await git(source, ['init', '-q']);
+  await writeFile(join(source, '.gitignore'), '.hikoo/\n');
+  const originals = ['node_modules', 'dist', 'docs', 'artifacts'];
+  for (const dir of originals) {
+    await mkdir(join(source, dir));
+    await writeFile(join(source, dir, 'keep.txt'), 'original');
+  }
+  const call = await activate(t, home);
+  const { id: workspaceId, rootPath } = await call<{ id: string; rootPath: string }>('workspaces.create', {
+    name: 'Original', targets: [{ sourcePath: source }], targetMode: 'in-place',
+  });
+  assert.equal(rootPath, source);
+  const document = (await readWorkspaceFile(rootPath))!;
+  assert.deepEqual(document.repos, [{ id: 'source', path: source }]);
+  const inspect = () => call<WorkspaceCleanupInspectResponse>('workspaces.cleanup.inspect', { workspaceId });
+  for (const ownership of ['in-place', 'unknown'] as const) {
+    if (ownership === 'unknown') await writeWorkspaceFile(rootPath, { ...document, ownership: undefined });
+    const plan = await inspect();
+    assert.equal(plan.ownership, ownership);
+    assert.equal(plan.hikooManagedReclaimBytes, 0);
+    assert.ok(plan.categories.every(category => category.items.every(item => !originals.includes(item.id) || !item.selectable)));
+    const executed = await call<WorkspaceCleanupExecuteResponse>('workspaces.cleanup.execute', {
+      workspaceId, planRevision: plan.planRevision, itemIds: originals, confirmRiskyIds: originals,
+    });
+    assert.deepEqual(executed.trashed, []);
+  }
+  for (const dir of originals) assert.equal(await readFile(join(source, dir, 'keep.txt'), 'utf8'), 'original');
+
+  const gitTarget = join(base, 'repo'), ordinary = join(base, 'project-files');
+  await Promise.all([mkdir(gitTarget), mkdir(ordinary)]);
+  await git(gitTarget, ['init', '-q']);
+  const mounted = await call<{ rootPath: string }>('workspaces.create', {
+    name: 'Mounts', targetMode: 'in-place', storageParentDir: join(base, 'managed'),
+    targets: [{ sourcePath: gitTarget }, { sourcePath: ordinary }],
+  });
+  const multi = await readWorkspaceFile(mounted.rootPath);
+  assert.deepEqual([multi?.ownership, multi?.repos[0]?.path, multi?.sandbox?.extraWritePaths, multi?.mountedPaths, multi?.clonedPaths],
+    ['managed', gitTarget, [ordinary], [ordinary], undefined]);
+  for (const path of [gitTarget, ordinary]) await assert.rejects(lstat(join(path, '.hikoo')), { code: 'ENOENT' });
+  const ordinaryChild = join(ordinary, 'nested');
+  await mkdir(ordinaryChild);
+  const overlap = await call<WorkspaceInspectTargetsResult>('workspaces.inspectTargets', { paths: [ordinaryChild], mode: 'in-place' });
+  assert.equal(overlap.errors[0]?.code, 'TARGET_ALREADY_REGISTERED');
+  await assert.rejects(call('workspaces.create', { name: 'Nested', rootPath: ordinaryChild }),
+    error => isVortexError(error) && error.details?.code === 'TARGET_ALREADY_REGISTERED');
+  await assert.rejects(call('workspaces.create', { name: 'From mounted repo', storageParentDir: gitTarget }), /registered workspace/);
+  assert.equal(await readWorkspaceFile(ordinaryChild), undefined);
+  assert.deepEqual(await readdir(gitTarget), ['.git']);
+});
+
+test('cleanup blocks active ordinary target copies and releases them after the workspace is idle', async t => {
+  const base = await realpath(await temporary(t)), home = join(base, 'home');
+  const notes = join(base, 'notes'), buildNamed = join(base, 'artifacts'), trash = join(base, 'trash');
+  for (const source of [notes, buildNamed]) {
+    await mkdir(source);
+    await writeFile(join(source, 'keep.txt'), 'original');
+  }
+  let busy = true;
+  const call = await activate(t, home, trashBridge(home, trash, {
+    ...host, async callCapability<T>(capability: string, method: string, params?: Record<string, unknown>) {
+      if (method === 'sessions.activeInWorkspace') return (busy && params?.includePending ? [{ memberId: 'lead', recordId: 'pending' }] : []) as T;
+      return host.callCapability<T>(capability, method, params);
+    },
+  }));
+  const { id: workspaceId, rootPath } = await call<{ id: string; rootPath: string }>('workspaces.create', {
+    name: 'Copies', storageParentDir: join(base, 'managed'), targets: [{ sourcePath: notes }, { sourcePath: buildNamed }],
+  });
+  const doc = await readWorkspaceFile(rootPath);
+  const clone = doc?.clonedPaths?.find(row => row.clonedFrom === notes);
+  assert.ok(clone);
+  assert.ok(doc?.clonedPaths?.some(row => row.clonedFrom === buildNamed && row.path !== 'artifacts'));
+  const inspect = () => call<WorkspaceCleanupInspectResponse>('workspaces.cleanup.inspect', { workspaceId });
+  const execute = (planRevision: string) => call<WorkspaceCleanupExecuteResponse>('workspaces.cleanup.execute',
+    { workspaceId, planRevision, itemIds: [clone.path] });
+  const plan = await inspect();
+  const blocked = plan.categories.flatMap(category => category.items).find(row => row.id === clone.path);
+  assert.deepEqual([blocked?.selectable, blocked?.defaultChecked, blocked?.reasonCode], [false, false, 'ACTIVE_SESSION']);
+  assert.equal(plan.hikooManagedReclaimBytes, 0);
+  assert.equal((await execute(plan.planRevision)).skipped[0]?.code, 'IN_USE');
+  assert.equal(await readFile(join(rootPath, clone.path, 'keep.txt'), 'utf8'), 'original');
+  busy = false;
+  assert.deepEqual((await execute((await inspect()).planRevision)).trashed.map(row => row.id), [clone.path]);
+  assert.equal(await readFile(join(notes, 'keep.txt'), 'utf8'), 'original');
+});
+
 test('archiving, unregistering and legacy cleanup reclaim services before removing the registration', async t => {
   const base = await temporary(t, tmpdir()), home = join(base, 'home'), trash = join(base, 'trash');
   const calls: unknown[] = [], warnings: string[] = [];
@@ -375,7 +571,8 @@ test('archiving, unregistering and legacy cleanup reclaim services before removi
     await mkdir(rootPath);
     await service.create({ id, name: id, rootPath });
   }
-  assert.equal((await service.update({ workspaceId: 'settings', archived: true })).archived, true);
+  await assert.rejects(service.update({ workspaceId: 'settings', archived: true }), /Core unavailable/);
+  assert.notEqual((await readWorkspaceFile(join(base, 'settings')))?.archived, true);
   assert.equal((await service.update({ workspaceId: 'settings', archived: false })).archived, false);
   assert.deepEqual(await service.unregister({ workspaceId: 'settings' }), { removed: true });
   assert.deepEqual(await service.cleanup({ workspaceId: 'cleanup' }), { removed: true });
@@ -383,7 +580,7 @@ test('archiving, unregistering and legacy cleanup reclaim services before removi
   assert.deepEqual(calls, ['settings', 'settings', 'cleanup'].map(workspaceId => ({
     capability: 'hikoo.core', params: { workspaceId, releaseAllPorts: true }, registered: true,
   })));
-  assert.equal(warnings.length, 3);
+  assert.equal(warnings.length, 2);
 });
 
 test('archive update preserves a concurrent service save and reclaims before synchronizing the group', async t => {
@@ -414,8 +611,60 @@ test('archive update preserves a concurrent service save and reclaims before syn
   });
   await service.update({ workspaceId, archived: true, description: 'Archived workspace' });
   assert.deepEqual(await readWorkspaceFile(root), { ...workspace, ...serviceSettings, archived: true, description: 'Archived workspace' });
-  assert.deepEqual(stops, [{ capability: 'hikoo.core', params: { workspaceId, releaseAllPorts: true }, archived: true, lifecycle: 'active' }]);
+  assert.deepEqual(stops, [{ capability: 'hikoo.core', params: { workspaceId, releaseAllPorts: true }, archived: undefined, lifecycle: 'active' }]);
   assert.equal((await readGroup(root))?.lifecycle, 'completed');
+});
+
+test('Library archives through the groups provider or stops standalone services before committing', async t => {
+  for (const installed of [true, false]) {
+    await t.test(installed ? 'group plugin' : 'standalone', async t => {
+      const base = await realpath(await temporary(t)), home = join(base, 'home'), root = join(base, 'workspace');
+      const workspaceId = 'lab';
+      await mkdir(root);
+      await createWorkspace(home, { id: workspaceId, name: 'Lab', rootPath: root, repos: [] });
+      let active = true, failStop = true;
+      let confirmedCalls = 0, serviceStops = 0;
+      const call = await activate(t, home, { ...host,
+        listCapabilityProviders: capability => installed && capability === 'groups'
+          ? [{ pluginId: 'hikoo.as-ai-has-written', capability: { name: capability, version: 1 } }] : [],
+        async callCapability<T>(capability: string, method: string,
+        params?: Record<string, unknown>, options?: { pluginId?: string }) {
+        if (method === 'sessions.activeInWorkspace') {
+          return (active && params?.includePending === true ? [{ recordId: 'open', memberId: 'lead' }] : []) as T;
+        }
+        if (method === 'workspaces.setArchived') {
+          const stopActive = params?.stopActive === true;
+          assert.deepEqual([capability, params, options?.pluginId], ['groups', { workspaceId, archived: true, ...(stopActive && { stopActive }) }, 'hikoo.as-ai-has-written']);
+          if (!installed) throw notFound('No provider', { capability });
+          if (active && !stopActive) throw failedPrecondition('Workspace still has a pending session.', { code: 'WORKSPACE_ACTIVE_SESSIONS' });
+          confirmedCalls += Number(stopActive);
+          if (failStop) throw new Error('Session stop failed');
+          active = false;
+          await writeWorkspaceFile(root, { ...(await readWorkspaceFile(root))!, archived: true });
+          return { workspaceId, archived: true } as T;
+        }
+        if (method === 'workspace.services.stop') {
+          serviceStops++;
+          assert.notEqual((await readWorkspaceFile(root))?.archived, true);
+          if (failStop) throw new Error('Service stop failed');
+        }
+        return host.callCapability<T>(capability, method, params, options);
+      } });
+      const archive = (stopActive?: boolean) => call('workspaces.update', { workspaceId, archived: true, stopActive });
+      await assert.rejects(archive(), error => isVortexError(error) && error.details?.code === 'WORKSPACE_ACTIVE_SESSIONS');
+      if (!installed) active = false;
+      await assert.rejects(archive(true), /stop failed/);
+      assert.notEqual((await readWorkspaceFile(root))?.archived, true);
+      failStop = false;
+      await archive(true);
+      assert.equal((await readWorkspaceFile(root))?.archived, true);
+      assert.deepEqual([confirmedCalls, serviceStops], installed ? [2, 0] : [0, 2]);
+      await call('workspaces.update', { workspaceId, archived: false });
+      await archive();
+      assert.equal((await readWorkspaceFile(root))?.archived, true);
+      assert.equal(serviceStops, installed ? 0 : 3);
+    });
+  }
 });
 
 test('worktree isolates source and cache edits and protects dirty and registered trees', async t => {
@@ -430,7 +679,8 @@ test('worktree isolates source and cache edits and protects dirty and registered
   await git(sibling, ['worktree', 'add', '-q', '-b', 'original', original]);
   const home = join(base, 'home');
   const service = new Workspaces(home, trashBridge(home, join(base, 'trash')));
-  const { id: workspaceId } = await service.create({ name: 'Lab', rootPath: root, repos: [{ id: 'app', path: repo }, { id: 'original', path: original }] });
+  const { id: workspaceId } = await createWorkspace(home, { name: 'Lab', rootPath: root, ownership: 'managed',
+    repos: [{ id: 'app', path: repo }, { id: 'original', path: original }] });
   const selection = { workspaceId, memberId: 'subagent-dev', repoId: 'app' };
   await service.branch({ ...selection, name: 'feature' });
   assert.deepEqual(await service.branches(selection), { branches: ['feature', 'main'], defaultBranch: undefined, currentBranch: 'main', checkedOutBranches: ['main'] });
