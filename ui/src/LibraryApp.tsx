@@ -164,6 +164,7 @@ export function LibraryApp() {
   const embeddedRef = useRef(embedded);
   embeddedRef.current = embedded;
   const workspacesDirtyRef = useRef<{ dirty: boolean; modeLabel: string }>({ dirty: false, modeLabel: "" });
+  const historianDirtyRef = useRef(false);
   const loadedOnceRef = useRef(false);
   const pendingFocusRef = useRef<ShellFocusPayload | null>(null);
   const drawerSeqRef = useRef(0);
@@ -228,6 +229,10 @@ export function LibraryApp() {
     workspacesDirtyRef.current = { dirty, modeLabel };
   }, []);
 
+  const handleHistorianDirtyChange = useCallback((dirty: boolean) => {
+    historianDirtyRef.current = dirty;
+  }, []);
+
   const requestConfirm = useCallback((req: WorkspaceConfirmRequest) => {
     setConfirmState({ req, open: true });
   }, []);
@@ -243,6 +248,21 @@ export function LibraryApp() {
           danger: true,
           onConfirm: () => {
             workspacesDirtyRef.current = { dirty: false, modeLabel: "" };
+            setDiscardSignal((n) => n + 1);
+            action();
+          },
+        });
+        return;
+      }
+      if (activeTabRef.current === "historian" && historianDirtyRef.current) {
+        const label = t("library.historian.defaultIdentityBtn", "默认身份");
+        requestConfirm({
+          title: t("library.confirm.discardTabTitle", "放弃「{label}」未保存内容？", { label }),
+          text: t("library.confirm.discardHistorianText", "当前默认忆庭身份设置尚未保存，离开将放弃修改，确定继续吗？"),
+          confirmLabel: t("library.action.discardLeave", "放弃并离开"),
+          danger: true,
+          onConfirm: () => {
+            historianDirtyRef.current = false;
             setDiscardSignal((n) => n + 1);
             action();
           },
@@ -1042,14 +1062,18 @@ export function LibraryApp() {
         onChanged={handleHistorianChanged}
         onBeforeWrite={handleBeforeHistorianWrite}
         onWriteFailed={handleHistorianWriteFailed}
+        onDirtyChange={handleHistorianDirtyChange}
+        discardSignal={discardSignal}
         onScanEngines={handleOpenIdentityScan}
       />
     ),
     [
       detail,
+      discardSignal,
       entries,
       handleBeforeHistorianWrite,
       handleHistorianChanged,
+      handleHistorianDirtyChange,
       handleHistorianWriteFailed,
       handleOpenIdentityScan,
       handleSelectWorkspaceSimple,

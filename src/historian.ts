@@ -205,7 +205,7 @@ export class Historian {
     });
   }
 
-  private requireFeatureEnabled() {
+  requireFeatureEnabled() {
     if (!isHistorianFeatureEnabled(this.historianMode))
       throw failedPrecondition('忆庭功能即将上线，当前暂未开放。', { code: HISTORIAN_COMING_SOON_CODE });
   }

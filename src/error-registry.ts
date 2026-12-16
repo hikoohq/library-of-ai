@@ -31,6 +31,7 @@ export const PLUGIN_ERROR_REGISTRY: readonly ErrorRegistryEntry[] = [
   { code: 'WORKSPACE_ACTIVE_SESSIONS', ref: 'LB-1144', categories: ['FAILED_PRECONDITION'], retryable: false },
   { code: 'WORKSPACE_CHANGED', ref: 'LB-1154', categories: ['FAILED_PRECONDITION'], retryable: false },
   { code: 'WORKSPACE_GROUP_BOUND', ref: 'LB-1160', categories: ['FAILED_PRECONDITION'], retryable: false },
+  { code: 'WORKSPACE_SAVE_RESTORE_FAILED', ref: 'LB-1317', categories: ['FAILED_PRECONDITION'], retryable: false },
   { code: 'WORKTREE_NOT_FOUND', ref: 'LB-1171', categories: ['NOT_FOUND'], retryable: false },
   { code: 'HISTORIAN_COMING_SOON', ref: 'AW-1243', categories: ['FAILED_PRECONDITION'], retryable: false },
 ];

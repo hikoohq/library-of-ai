@@ -5,7 +5,6 @@ import {
   EmptyState,
   FactList,
   Notice,
-  SaveBoundaryPill,
   StatusBadge,
   useUiLocale,
 } from "@hikoo-core/ai-weaver-ui/react";
@@ -92,7 +91,6 @@ export const WorkspaceBranchesPane = memo(function WorkspaceBranchesPane({
         policy: cowPolicyLabel(detail.workspace.cowPolicy),
       })}
       count={worktrees.length}
-      badge={<SaveBoundaryPill state="instant" label={cowPolicyLabel(detail.workspace.cowPolicy)} />}
       actions={
         <>
           <Button size="small" disabled={!hasRepos} onClick={onBranch}>

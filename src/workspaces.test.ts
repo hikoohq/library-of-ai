@@ -4,9 +4,9 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { failedPrecondition, HISTORIAN_COMING_SOON_CODE, isVortexError, notFound, type CoreIdentityItem, type HistorianJobSnapshot, type IdentitiesListResult, type PluginHostBridge, type RpcCallContext } from '@hikoo-core/ai-law-contracts';
-import { appendEvent, createWorkspace, globalKnowledgeDir, readCatalog, readGroup, readResource, readWorkspaceFile, relayThreadPaths, userTagsPath, workspacePaths, writeGlobalHistorianConfig, writeGroup, writeResource, writeWorkspaceFile } from '@hikoo-core/ai-scroll-spec';
-import { PLUGIN_ID, type WorkspaceAdapterCapabilities, type WorkspaceCleanupExecuteResponse, type WorkspaceCleanupInspectResponse, type WorkspaceInspectTargetsResult,
+import { failedPrecondition, HISTORIAN_COMING_SOON_CODE, isVortexError, notFound, unavailable, type CoreIdentityItem, type HistorianJobSnapshot, type IdentitiesListResult, type PluginHostBridge, type RpcCallContext, type WorkspacePortRange } from '@hikoo-core/ai-law-contracts';
+import { appendEvent, createWorkspace, globalKnowledgeDir, readCatalog, readGroup, readResource, readUserTagsFile, readWorkspaceFile, relayThreadPaths, userTagsPath, workspacePaths, writeGlobalHistorianConfig, writeGroup, writeResource, writeWorkspaceFile } from '@hikoo-core/ai-scroll-spec';
+import { PLUGIN_ID, type WorkspaceAdapterCapabilities, type WorkspaceCleanupExecuteResponse, type WorkspaceCleanupInspectResponse, type WorkspaceDetailData, type WorkspaceInspectTargetsResult,
   type WorkspaceFileReadResponse, type WorkspaceFilesListResponse, type WorkspaceFilesTrashResponse, type WorkspaceSessionsListResponse } from './contract.js';
 import { cowClone } from './cow.js';
 import { exportWorkspace } from './export.js';
@@ -34,6 +34,62 @@ async function activate(t: TestContext, home: string, bridge = host, module = en
   t.after(() => plugin.dispose?.());
   return async <T>(method: string, params = {}, caller = ui) => await plugin.methods![method](params, caller) as T;
 }
+
+test('workspace save validates the whole draft and restores settings if Core rejects the port write', async t => {
+  const base = await temporary(t), home = join(base, 'home'), root = join(base, 'workspace'), workspaceId = 'lab';
+  await mkdir(root);
+  await createWorkspace(home, { id: workspaceId, name: 'Lab', rootPath: root, repos: [] });
+  const methods: string[] = [];
+  let rejectPortWrite = false;
+  const call = await activate(t, home, { ...host, async callCapability<T>(capability: string, method: string, params?: Record<string, unknown>) {
+    if (method === 'tags.set') {
+      assert.equal(capability, 'hikoo.core');
+      methods.push(method);
+      const store = await readUserTagsFile(home), tags = params?.tags as string[];
+      store.items['workspace:lab'] = tags;
+      await writeFile(userTagsPath(home), JSON.stringify(store));
+      return tags as T;
+    }
+    if (method === 'workspace.services.save') {
+      assert.equal(capability, 'hikoo.core');
+      methods.push(method);
+      if (rejectPortWrite) throw unavailable('Port range unavailable.');
+      const workspace = (await readWorkspaceFile(root))!;
+      const portRange = params?.portRange as WorkspacePortRange | null;
+      await writeWorkspaceFile(root, { ...workspace, portRange: portRange ?? undefined });
+      return { workspaceId, portRange: portRange ?? undefined, services: [], stoppedServiceIds: [] } as T;
+    }
+    if (method === 'workspace.services.stop') methods.push(method);
+    return [] as T;
+  } });
+  const get = () => call<WorkspaceDetailData>('workspaces.get', { workspaceId });
+  const update = (fields: Record<string, unknown>) => call<WorkspaceDetailData>('workspaces.update', { workspaceId, ...fields });
+  const portRange = { start: 44000, end: 44020 };
+  const historian = { enabled: false, repoDocsRelPath: ' knowledge ' };
+  const draft = { name: 'Renamed', userTags: [' one ', 'one'], historian, portRange };
+  for (const invalid of [{ portRange: { start: 44020, end: 44000 } }, { userTags: ['\n'] },
+    { historian: { repoDocsRelPath: '../escape' } }]) {
+    await assert.rejects(update({ ...draft, archived: true, ...invalid }), { code: 'INVALID_ARGUMENT' });
+  }
+  await assert.rejects(update({ ...draft, historian: { identityId: 'not-registered' } }), { code: 'NOT_FOUND' });
+  assert.equal((await get()).name, 'Lab');
+  assert.deepEqual(methods, []);
+  const saved = await update(draft);
+  assert.deepEqual([saved.name, saved.userTags, saved.workspace.historian, saved.workspace.portRange],
+    ['Renamed', ['one'], { enabled: false, repoDocsRelPath: 'knowledge' }, portRange]);
+  assert.deepEqual(await get(), saved);
+  rejectPortWrite = true;
+  await assert.rejects(update({ name: 'Unusable', historian: null, portRange: null, userTags: ['failed'] }), { code: 'UNAVAILABLE' });
+  assert.deepEqual(await get(), saved);
+  rejectPortWrite = false;
+  const cleared = await update({ historian: null, portRange: null, userTags: [] });
+  assert.deepEqual([cleared.workspace.historian, cleared.workspace.portRange, cleared.userTags], [undefined, undefined, []]);
+  await rename(root, join(base, 'moved'));
+  const missing = await update({ userTags: ['missing-root'] });
+  assert.deepEqual([missing.rootMissing, missing.userTags], [true, ['missing-root']]);
+  await assert.rejects(update({ userTags: ['blocked'], name: 'Blocked' }));
+  assert.deepEqual((await get()).userTags, ['missing-root']);
+});
 
 function trashBridge(home: string, trash: string, fallback = host): PluginHostBridge {
   let seq = 0;
@@ -928,6 +984,7 @@ test('default historian mode blocks Library runs, drafts and writes while retain
   const unavailable = { code: 'FAILED_PRECONDITION', details: { code: HISTORIAN_COMING_SOON_CODE } };
   await assert.rejects(call('workspaces.historian.run', run, { callerKind: 'plugin', callerId: 'hikoo.other' }), { code: 'FORBIDDEN' });
   await assert.rejects(call('workspaces.historian.run', run, groups), unavailable);
+  await assert.rejects(call('workspaces.update', { workspaceId, historian: null, userTags: ['queued'] }), unavailable);
   for (const [name, params] of [
     ['distill', { workspaceId, targetTier: 'workspace', instruction: 'Keep decisions' }],
     ['save', { workspaceId, historian: { enabled: false } }],

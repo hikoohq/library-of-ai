@@ -5,7 +5,6 @@ import {
   EmptyState,
   LightDialog,
   Notice,
-  SaveBoundaryPill,
   StatusBadge,
   usePaperToast,
   useUiBridge,
@@ -445,16 +444,13 @@ export const WorkspaceCleanupPanel = memo(function WorkspaceCleanupPanel({
         )}
         badge={
           inspect ? (
-            <SaveBoundaryPill
-              state={managedReclaimBytes > 0 ? "instant" : "locked"}
-              label={
-                inspect.totalBytes > 0
-                  ? t("library.artifacts.pillTotal", "共占用 {size}", {
-                      size: formatByteSize(inspect.totalBytes, inspect.totalBytesPartial) || "0 B",
-                    })
-                  : t("library.artifacts.pillEmpty", "暂无占用")
-              }
-            />
+            <StatusBadge tone={managedReclaimBytes > 0 ? "working" : "idle"}>
+              {inspect.totalBytes > 0
+                ? t("library.artifacts.pillTotal", "共占用 {size}", {
+                    size: formatByteSize(inspect.totalBytes, inspect.totalBytesPartial) || "0 B",
+                  })
+                : t("library.artifacts.pillEmpty", "暂无占用")}
+            </StatusBadge>
           ) : undefined
         }
         actions={

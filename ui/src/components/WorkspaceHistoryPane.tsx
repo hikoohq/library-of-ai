@@ -7,7 +7,6 @@ import {
   FactList,
   Notice,
   PaperSelect,
-  SaveBoundaryPill,
   SessionTranscriptView,
   StatusBadge,
   TranscriptReaderPage,
@@ -415,7 +414,6 @@ export const WorkspaceHistoryPane = memo(function WorkspaceHistoryPane({
         "聚合本工作区下的项目组席位、多身份接力与工作台/本机原生会话，点击进入全宽独立阅读页，并严格沿原身份续接。",
       )}
       count={groups.length}
-      badge={<SaveBoundaryPill state="locked" />}
       actions={
         <Button
           size="small"

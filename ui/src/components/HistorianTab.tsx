@@ -7,10 +7,11 @@ import {
   HistorianDistillDrawer,
   IdentitySelect,
   KnowledgeBrowser,
-  SaveBoundaryPill,
+  PageSaveBar,
   StatusBadge,
   WorkspaceSelect,
   recordRecentWorkspace,
+  usePageDraftState,
   usePaperToast,
   useUiBridge,
   useUiLocale,
@@ -50,6 +51,8 @@ export interface HistorianTabProps {
   onChanged: () => void;
   onBeforeWrite?: (kind: "entry" | "identity") => void;
   onWriteFailed?: (kind: "entry" | "identity") => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  discardSignal?: number;
   onScanEngines?: () => void;
 }
 
@@ -70,6 +73,8 @@ export const HistorianTab = memo(function HistorianTab({
   onChanged,
   onBeforeWrite,
   onWriteFailed,
+  onDirtyChange,
+  discardSignal = 0,
   onScanEngines,
 }: HistorianTabProps) {
   const locale = useUiLocale();
@@ -90,17 +95,16 @@ export const HistorianTab = memo(function HistorianTab({
   const jobWorkspacesRef = useRef<Map<string, string>>(new Map());
   const workspaceJobRef = useRef<Map<string, string>>(new Map());
   const activeJobIdRef = useRef<string | null>(null);
-  const identityTouchedRef = useRef(false);
+  const lastDiscardRef = useRef(discardSignal);
 
   const [state, setState] = useState<HistorianStateResponse | null>(null);
   const [knowledge, setKnowledge] = useState<KnowledgeEntrySummary[]>([]);
   const [loadingEntries, setLoadingEntries] = useState(false);
 
   const [configOpen, setConfigOpen] = useState(false);
-  const [identityKey, setIdentityKey] = useState("");
   const toast = usePaperToast();
-  const [identityTouched, setIdentityTouched] = useState(false);
   const [savingIdentity, setSavingIdentity] = useState(false);
+  const [identitySaveError, setIdentitySaveError] = useState<string | null>(null);
 
   const [distillOpen, setDistillOpen] = useState(false);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
@@ -111,16 +115,33 @@ export const HistorianTab = memo(function HistorianTab({
     () => encodeIdentityKey(state?.global ?? state?.historian ?? {}),
     [state],
   );
-  const identityDirty = Boolean(state && identityTouched && identityKey !== savedIdentityKey);
+  const identityDraft = usePageDraftState(savedIdentityKey, {
+    entityKey: state ? "library-global-historian-identity" : "loading",
+  });
+  const identityDirty = Boolean(state && identityDraft.dirty);
+
+  useEffect(() => {
+    setIdentitySaveError(null);
+  }, [identityDraft.changeToken]);
+
+  useEffect(() => {
+    onDirtyChange?.(identityDirty);
+  }, [identityDirty, onDirtyChange]);
+
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
+
+  useEffect(() => {
+    if (discardSignal === lastDiscardRef.current) return;
+    lastDiscardRef.current = discardSignal;
+    identityDraft.reset();
+    setIdentitySaveError(null);
+  }, [discardSignal, identityDraft]);
 
   const handleIdentityChange = useCallback(
     (nextKey: string) => {
-      const touched = nextKey !== savedIdentityKey;
-      identityTouchedRef.current = touched;
-      setIdentityTouched(touched);
-      setIdentityKey(nextKey);
+      identityDraft.setDraft(nextKey);
     },
-    [savedIdentityKey],
+    [identityDraft],
   );
 
   const hydrateJobSnapshot = useCallback(
@@ -168,9 +189,6 @@ export const HistorianTab = memo(function HistorianTab({
       const res = await bridge.invoke<HistorianStateResponse>("workspaces.historian.get", { scope: "global" });
       if (seq !== stateSeqRef.current) return;
       setState(res);
-      if (!identityTouchedRef.current) {
-        setIdentityKey(encodeIdentityKey(res.global ?? res.historian ?? {}));
-      }
     } catch (err) {
       if (seq === stateSeqRef.current) onStatus(errorText(err), true);
     }
@@ -247,27 +265,30 @@ export const HistorianTab = memo(function HistorianTab({
 
   const handleSaveIdentity = async () => {
     if (!bridge || savingIdentity || !identityDirty) return;
+    const submittedKey = identityDraft.draft;
     setSavingIdentity(true);
+    setIdentitySaveError(null);
     onBeforeWrite?.("identity");
     try {
-      const ref = decodeIdentityKey(identityKey);
+      const ref = decodeIdentityKey(submittedKey);
       const payload = ref
         ? "harness" in ref
           ? { scope: "global" as const, harnessId: ref.harness }
           : { scope: "global" as const, identityId: ref.identity }
         : { scope: "global" as const, identityId: "", harnessId: "" };
       const saved = await bridge.invoke<HistorianStateResponse>("workspaces.historian.save", payload);
-      identityTouchedRef.current = false;
-      setIdentityTouched(false);
+      const nextSavedKey = encodeIdentityKey(saved.global ?? saved.historian ?? {});
       setState(saved);
-      setIdentityKey(encodeIdentityKey(saved.global ?? saved.historian ?? {}));
+      identityDraft.commit(nextSavedKey, "library-global-historian-identity");
       const msg = t("library.historian.savedIdentity", "已更新全局默认忆庭身份。");
       toast.push({ tone: "ok", text: msg, sound: "knock" });
       onStatus(msg);
       onChanged();
     } catch (err) {
       onWriteFailed?.("identity");
-      toast.push({ tone: "error", text: errorText(err) });
+      const msg = errorText(err);
+      setIdentitySaveError(msg);
+      toast.push({ tone: "error", text: msg });
     } finally {
       setSavingIdentity(false);
     }
@@ -493,7 +514,7 @@ export const HistorianTab = memo(function HistorianTab({
                 <IdentitySelect
                   label={t("library.historian.defaultIdentityBtn", "默认身份")}
                   options={identityOptions}
-                  value={identityKey}
+                  value={identityDraft.draft}
                   onChange={handleIdentityChange}
                   allowEmpty
                   emptyLabel={t("library.historian.identityEmpty", "未指定默认身份")}
@@ -514,18 +535,6 @@ export const HistorianTab = memo(function HistorianTab({
                 />
               </Field>
             </div>
-            <div className="library-historian-identity-actions">
-              {identityDirty && <SaveBoundaryPill state="dirty" />}
-              <Button
-                size="small"
-                variant="primary"
-                busy={savingIdentity}
-                disabled={!state || !identityDirty}
-                onClick={() => void handleSaveIdentity()}
-              >
-                {t("library.historian.saveIdentity", "保存默认身份")}
-              </Button>
-            </div>
           </div>
         </div>
       )}
@@ -544,6 +553,31 @@ export const HistorianTab = memo(function HistorianTab({
           distillButtonLabel={t("library.historian.distillAction", "忆庭提炼…")}
         />
       </div>
+
+      <PageSaveBar
+        mode="edit"
+        dirty={identityDirty}
+        saving={savingIdentity}
+        canSave={Boolean(state) && !savingIdentity}
+        dirtySections={
+          identityDirty
+            ? [
+                {
+                  id: "default-identity",
+                  label: t("library.historian.defaultIdentityBtn", "默认身份"),
+                  onJump: () => setConfigOpen(true),
+                },
+              ]
+            : undefined
+        }
+        errorText={identitySaveError}
+        changeToken={identityDraft.changeToken}
+        onSave={handleSaveIdentity}
+        onReset={() => {
+          setIdentitySaveError(null);
+          identityDraft.reset();
+        }}
+      />
 
       <HistorianDistillDrawer
         key={selected || "global"}

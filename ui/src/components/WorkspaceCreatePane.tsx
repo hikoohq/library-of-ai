@@ -1,15 +1,13 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { isHistorianFeatureEnabled, type WorkspaceTargetMode } from "@hikoo-core/ai-law-contracts";
 import {
-  Button,
-  CardSaveBar,
   ConfigSectionCard,
   CreateGuideBanner,
   DetailBar,
   Field,
   LockedPreviewGrid,
+  PageSaveBar,
   ResourceIdField,
-  SaveBoundaryPill,
   UserTagEditor,
   WorkspaceTargetsEditor,
   buildWorkspaceCreateTargetsPayload,
@@ -76,6 +74,7 @@ export function WorkspaceCreatePane({
   const [userTags, setUserTags] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [submitAttempted, setSubmitAttempted] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   const dirty = useMemo(
     () =>
@@ -88,6 +87,10 @@ export function WorkspaceCreatePane({
       ),
     [name, storageParentDir, targetPaths.length, userTags.length, wsId],
   );
+
+  useEffect(() => {
+    setSubmitError(null);
+  }, [name, wsId, targetPaths, targetMode, storageParentDir, userTags]);
 
   useEffect(() => {
     onDirtyChange(dirty);
@@ -120,15 +123,19 @@ export function WorkspaceCreatePane({
   const handleSubmit = async () => {
     if (!bridge || busy) return;
     setSubmitAttempted(true);
+    setSubmitError(null);
     const blockingMsg = getTargetsBlockingError(targetInspection, targetPaths.length);
     if (blockingMsg) {
+      setSubmitError(blockingMsg);
       toast.push({ tone: "error", text: blockingMsg });
       focusFormField(`${idPrefix}-targets`);
       return;
     }
     const trimmedName = name.trim();
     if (!trimmedName) {
-      toast.push({ tone: "error", text: t("library.create.nameRequired", "请填写工作区名称。") });
+      const msg = t("library.create.nameRequired", "请填写工作区名称。");
+      setSubmitError(msg);
+      toast.push({ tone: "error", text: msg });
       focusFormField(`${idPrefix}-name`);
       return;
     }
@@ -137,6 +144,7 @@ export function WorkspaceCreatePane({
       existingIds: existingWorkspaceIds,
     });
     if (!idCheck.valid) {
+      setSubmitError(idCheck.message);
       toast.push({ tone: "error", text: idCheck.message });
       focusFormField(`${idPrefix}-id`);
       return;
@@ -174,7 +182,9 @@ export function WorkspaceCreatePane({
         sourceRect,
       });
     } catch (err) {
-      toast.push({ tone: "error", text: errorText(err) });
+      const msg = errorText(err);
+      setSubmitError(msg);
+      toast.push({ tone: "error", text: msg });
     } finally {
       setBusy(false);
     }
@@ -204,24 +214,6 @@ export function WorkspaceCreatePane({
           "选择目标项目目录（或留空建空白工作区），默认在托管目录创建零拷贝隔离副本，不改动原始代码目录。",
         )}
         onBack={onBack}
-        actions={
-          <>
-            <SaveBoundaryPill state="pending" />
-            <Button size="small" disabled={busy} onClick={onCancel}>
-              {t("library.action.cancel", "取消")}
-            </Button>
-            <Button
-              size="small"
-              variant="primary"
-              busy={busy}
-              disabled={busy || blockingTargetError}
-              data-action="submit-create-workspace"
-              onClick={() => void handleSubmit()}
-            >
-              {t("library.action.createWorkspace", "创建工作区")}
-            </Button>
-          </>
-        }
       />
 
       <form
@@ -248,19 +240,7 @@ export function WorkspaceCreatePane({
         <ConfigSectionCard
           dirty={dirty}
           title={t("library.create.targetsCard", "目标项目与工作区配置")}
-          badge={<SaveBoundaryPill state="pending" />}
           footHint={t("library.detail.footHint", "按 Esc 取消编辑，未保存改动会弹出确认。")}
-          footActions={
-            <CardSaveBar
-              mode="create"
-              dirty={dirty}
-              saving={busy}
-              saveLabel={t("library.action.createWorkspace", "创建工作区")}
-              cancelLabel={t("library.action.cancel", "取消")}
-              onCancel={onCancel}
-              onSave={() => void handleSubmit()}
-            />
-          }
         >
           <div className="library-config-form">
             <WorkspaceTargetsEditor
@@ -333,8 +313,8 @@ export function WorkspaceCreatePane({
               userTags={userTags}
               suggestions={allUserTags}
               hint={t(
-                "library.ws.tagsHint",
-                "仅本机生效，同步出现在工作区选择器与项目组/多身份工作台，升级不覆盖、导出不外泄。",
+                "library.ws.tagsHintUnified",
+                "随底部「保存」一并落盘本机，同步出现在工作区选择器与项目组/多身份工作台，升级不覆盖、导出不外泄。",
               )}
               onChange={setUserTags}
             />
@@ -375,6 +355,18 @@ export function WorkspaceCreatePane({
           ]}
         />
       </form>
+
+      <PageSaveBar
+        mode="create"
+        dirty={dirty}
+        saving={busy}
+        canSave={!busy && !blockingTargetError}
+        errorText={submitError}
+        saveLabel={t("library.action.createWorkspace", "创建工作区")}
+        cancelLabel={t("library.action.cancel", "取消")}
+        onCancel={onCancel}
+        onSave={() => void handleSubmit()}
+      />
     </div>
   );
 }

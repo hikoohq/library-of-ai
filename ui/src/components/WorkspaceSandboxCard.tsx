@@ -1,13 +1,10 @@
 import { memo, useEffect, useId, useState } from "react";
 import {
   Button,
-  CardSaveBar,
   ConfigSectionCard,
-  ConfirmDialog,
   DirectoryPickerField,
   Field,
   Notice,
-  SaveBoundaryPill,
   StatusBadge,
   focusFormField,
   usePaperToast,
@@ -29,14 +26,9 @@ export interface WorkspaceSandboxCardProps {
   inspectLoading: boolean;
   inspectError: string | null;
   draft: SandboxSlice;
-  pristine: SandboxSlice;
   dirty: boolean;
-  saving: boolean;
-  canSave: boolean;
-  changeToken: number;
+  resetSignal?: number;
   onPatchDraft: (patch: Partial<SandboxSlice>) => void;
-  onSave: () => Promise<void> | void;
-  onReset: () => void;
   onRetryInspect?: () => void;
 }
 
@@ -59,14 +51,9 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
   inspectLoading,
   inspectError,
   draft,
-  pristine,
   dirty,
-  saving,
-  canSave,
-  changeToken,
+  resetSignal = 0,
   onPatchDraft,
-  onSave,
-  onReset,
   onRetryInspect,
 }: WorkspaceSandboxCardProps) {
   useUiLocale();
@@ -76,13 +63,11 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
 
   const [pendingPath, setPendingPath] = useState("");
   const [addError, setAddError] = useState<string | null>(null);
-  const [relaxConfirmOpen, setRelaxConfirmOpen] = useState(false);
 
   useEffect(() => {
     setPendingPath("");
     setAddError(null);
-    setRelaxConfirmOpen(false);
-  }, [detail.id]);
+  }, [detail.id, resetSignal]);
 
   const unsupported = sandboxInspect !== undefined && !sandboxInspect.supported;
   const controlsDisabled = Boolean(detail.rootMissing) || unsupported;
@@ -119,78 +104,18 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
     onPatchDraft({ extraWritePaths: draft.extraWritePaths.filter((item) => item !== target) });
   };
 
-  const disablingSandbox = pristine.enabled && !draft.enabled;
-  const addedExtraCount = draft.extraWritePaths.filter((p) => !pristine.extraWritePaths.includes(p)).length;
-  const relaxesBoundary = disablingSandbox || addedExtraCount > 0;
-
-  const handleRequestSave = () => {
-    if (!canSave || saving || controlsDisabled) return;
-    if (relaxesBoundary) {
-      setRelaxConfirmOpen(true);
-      return;
-    }
-    void onSave();
-  };
-
-  const handleConfirmRelaxSave = async () => {
-    setRelaxConfirmOpen(false);
-    await onSave();
-  };
-
-  const relaxDialogText =
-    disablingSandbox && addedExtraCount > 0
-      ? t(
-          "library.sandbox.relaxBothText",
-          "即将关闭写边界沙箱并新增 {count} 个额外允许写入目录，之后新启动或续接的托管 CLI 会话将放宽工作区外写入限制（已运行会话不受影响）。确认保存吗？",
-          { count: addedExtraCount },
-        )
-      : disablingSandbox
-        ? t(
-            "library.sandbox.relaxDisableText",
-            "即将关闭写边界沙箱：之后新启动或续接的托管 CLI 会话将不再受工作区外写拦截约束（已运行会话不受影响）。确认保存吗？",
-          )
-        : t(
-            "library.sandbox.relaxExtraText",
-            "即将新增 {count} 个额外允许写入目录，新启动或续接的托管 CLI 会话将可写入这些工作区外路径（~/.hikoo、~/.ssh、~/.aws 等敏感目录仍永久受保护）。确认保存吗？",
-            { count: addedExtraCount },
-          );
-
   const defaultPaths = sandboxInspect?.defaultWritePaths ?? [];
   const cachePaths = sandboxInspect?.cacheWritePaths ?? [];
 
   return (
-    <>
-      <ConfigSectionCard
-        dirty={dirty && !controlsDisabled}
-        title={t("library.sandbox.cardTitle", "工作区写边界沙箱策略")}
-        subtitle={t(
-          "library.sandbox.cardSub",
-          "通过 macOS 内核写边界限制托管 CLI 会话仅写入本工作区及白名单目录，防止在工作区外产生失控临时文件。",
-        )}
-        badge={
-          controlsDisabled ? (
-            <SaveBoundaryPill state="locked" />
-          ) : (
-            <SaveBoundaryPill state={dirty ? "dirty" : "active"} />
-          )
-        }
-        footActions={
-          !controlsDisabled ? (
-            <CardSaveBar
-              dirty={dirty}
-              saving={saving}
-              canSave={canSave}
-              changeToken={changeToken}
-              onSave={handleRequestSave}
-              onReset={() => {
-                setAddError(null);
-                setPendingPath("");
-                onReset();
-              }}
-            />
-          ) : undefined
-        }
-      >
+    <ConfigSectionCard
+      dirty={dirty && !controlsDisabled}
+      title={t("library.sandbox.cardTitle", "工作区写边界沙箱策略")}
+      subtitle={t(
+        "library.sandbox.cardSub",
+        "通过 macOS 内核写边界限制托管 CLI 会话仅写入本工作区及白名单目录，防止在工作区外产生失控临时文件。",
+      )}
+    >
         {detail.rootMissing ? (
           <Notice
             tone="warn"
@@ -402,20 +327,5 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
           </div>
         )}
       </ConfigSectionCard>
-
-      <ConfirmDialog
-        open={relaxConfirmOpen}
-        title={t("library.sandbox.relaxTitle", "确认放宽工作区写边界？")}
-        text={relaxDialogText}
-        confirmLabel={t("library.sandbox.relaxConfirm", "确认保存")}
-        cancelLabel={t("library.action.cancel", "取消")}
-        danger={false}
-        busy={saving}
-        onCancel={() => {
-          if (!saving) setRelaxConfirmOpen(false);
-        }}
-        onConfirm={() => void handleConfirmRelaxSave()}
-      />
-    </>
   );
 });

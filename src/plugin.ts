@@ -55,6 +55,9 @@ const updateWorkspaceSchema = z.object({
   sandbox: z.object({ enabled: z.boolean().optional(), extraWritePaths: z.array(z.string()).max(32).optional() }).optional(),
   defaultClonePaths: z.array(nonEmptyStringSchema).max(32).optional(),
   exportExcludes: z.array(nonEmptyStringSchema).max(64).optional(),
+  userTags: z.array(z.string()).optional(),
+  historian: z.looseObject({}).nullable().optional(),
+  portRange: z.looseObject({ start: z.number(), end: z.number() }).nullable().optional(),
 });
 
 const setWorkspaceUserTagsSchema = z.object({
@@ -258,11 +261,13 @@ export const createLibraryOfAiPlugin = (
         serialize: true,
         input: updateWorkspaceSchema,
         handler: async (p) => {
+          if (p.historian !== undefined) historian.requireFeatureEnabled();
           const updated = await service.update(p);
           if (typeof context.host.emitEvent === 'function') {
             kit.events.emit('changed', {
               workspaceId: p.workspaceId,
               workspaceChanged: true,
+              ...(p.historian !== undefined && { historianChanged: true }),
               ...(p.archived !== undefined ? { archived: p.archived, groupSynced: Boolean(updated.group) } : {}),
               ...(p.archived === true && p.stopActive === true && { servicesStopped: true }),
             });

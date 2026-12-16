@@ -5,7 +5,6 @@ import {
   DirectoryPickerField,
   Field,
   Notice,
-  SaveBoundaryPill,
   usePaperToast,
   useUiBridge,
   useUiLocale,
@@ -74,7 +73,6 @@ export const WorkspaceExportCard = memo(function WorkspaceExportCard({
   return (
     <ConfigSectionCard
       title={t("library.export.title", "安全导出 · {name}", { name: detail.name })}
-      badge={<SaveBoundaryPill state="instant" label={t("library.pill.exportSafe", "安全隔离导出")} />}
       actions={
         <Button size="small" variant="quiet" onClick={onEditExcludes}>
           {t("library.action.adjustExcludes", "调整过滤规则")}

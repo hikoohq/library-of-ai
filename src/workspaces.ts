@@ -1,10 +1,11 @@
 import { lstat, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path';
 import { failedPrecondition, hasAsciiWorkspaceSlug, invalidArgument, isValidHikooId, isVortexError, notFound, type CoreIdentityItem, type GlobalHistorianConfig,
-  type IdentitiesListResult, type PluginHostBridge, type PluginLogger, type WorkspaceInspectTargetsInput, type WorkspaceServicesRpc } from '@hikoo-core/ai-law-contracts';
+  type IdentitiesListResult, type PluginHostBridge, type PluginLogger, type WorkspaceInspectTargetsInput, type WorkspacePortRange, type WorkspaceServicesRpc } from '@hikoo-core/ai-law-contracts';
 import { canonicalSandboxPath, createWorkspace, createWorkspaceInDefaultDir, findAvailableWorkspaceId, inspectRelayCleanupGuard, MAX_WORKSPACE_CLONED_PATHS, normalizeUserTags, otherWorkspaceLocations, readCatalog, readDefaultWorkspacesDir, readGlobalHistorianConfig, readGroup, readResource, readUserTagsFile, readWorkspaceFile,
   removeResource, resolveEffectiveHistorianConfig, resolveResourceUserTags, resolveSessionRoute, resolveWorkspaceArchived, resolveWorkspaceExtraWritePaths,
-  validateDefaultWorkspacesDir, validateWorkspaceFile, validateWorkspaceSandboxPolicy, workspaceLocationPaths, workspacePaths, workspaceRelativePath, worktreePath, writeGroup, writeResource, writeWorkspaceFile,
+  userTagKey, validateDefaultWorkspacesDir, validateWorkspaceFile, validateWorkspaceHistorianConfig, validateWorkspacePortRange, validateWorkspaceSandboxPolicy,
+  workspaceLocationPaths, workspacePaths, workspaceRelativePath, worktreePath, writeGroup, writeResource, writeWorkspaceFile,
   type Document, type WorkspaceDocumentInput, type WorkspaceEntry, type WorkspaceFile, type WorkspaceRepo } from '@hikoo-core/ai-scroll-spec';
 import { cowClone, inspectSourceSymlinks, type SymlinkRewrite } from './cow.js';
 import { absent, id, inside, text } from './paths.js';
@@ -37,6 +38,9 @@ interface WorkspaceUpdate {
   sandbox?: WorkspaceFile['sandbox'];
   defaultClonePaths?: string[];
   exportExcludes?: string[];
+  userTags?: string[];
+  historian?: Document | null;
+  portRange?: WorkspacePortRange | null;
 }
 
 interface WorktreeLaunch {
@@ -353,9 +357,11 @@ export class Workspaces {
   }
   async setUserTags(p: { workspaceId: string; tags: string[] }) {
     const entry = await this.workspaceEntry(p.workspaceId);
-    const tags = normalizeUserTags(p.tags);
-    const saved = await this.host.callCapability<string[]>('hikoo.core', 'tags.set', { kind: 'workspace', id: entry.id, tags });
-    return { workspaceId: entry.id, userTags: Array.isArray(saved) ? saved : tags };
+    return { workspaceId: entry.id, userTags: await this.writeUserTags(entry.id, normalizeUserTags(p.tags)) };
+  }
+  private async writeUserTags(id: string, tags: string[]) {
+    const saved = await this.host.callCapability<string[]>('hikoo.core', 'tags.set', { kind: 'workspace', id, tags }, { pluginId: 'vortex.core' });
+    return Array.isArray(saved) ? saved : tags;
   }
   repos(value: unknown): WorkspaceRepo[] {
     try { return validateWorkspaceFile({ specVersion: '1', id: 'validation', name: 'Validation', repos: value }).repos.map(withoutSource); }
@@ -391,21 +397,126 @@ export class Workspaces {
   }
   async update(p: WorkspaceUpdate) {
     const entry = await this.workspaceEntry(p.workspaceId);
-    const { root, rebound } = await this.updateLocation(entry, p.rootPath);
-    const name = p.name === undefined ? undefined : text(p.name, 'name');
-    const repos = p.repos === undefined ? undefined : this.repos(p.repos);
-    if (repos) await Promise.all(repos.map(repo => git(repo.path, ['rev-parse', '--git-dir'])));
-    const sandbox = p.sandbox === undefined ? undefined : validateWorkspaceSandboxPolicy(p.sandbox);
-    if (sandbox?.extraWritePaths !== undefined)
-      sandbox.extraWritePaths = await resolveWorkspaceExtraWritePaths(sandbox.extraWritePaths, this.home);
-    const clonePaths = p.defaultClonePaths === undefined ? undefined : normalizeClonePaths(p.defaultClonePaths);
-    const excludes = p.exportExcludes === undefined ? undefined : normalizeExportExcludes(p.exportExcludes);
-    const confirmedArchive = p.archived === true && p.stopActive === true;
-    const delegatedArchive = p.archived === true && !rebound && (confirmedArchive ||
+    const { workspaceId, userTags: rawTags, ...fields } = p;
+    const userTags = rawTags === undefined ? undefined : normalizeUserTags(rawTags);
+    if (userTags !== undefined && Object.values(fields).every(value => value === undefined)) {
+      const detail = await this.get({ workspaceId });
+      return { ...detail, userTags: await this.writeUserTags(entry.id, userTags) };
+    }
+    const { root, document, rebound } = await this.updateLocation(entry, p.rootPath);
+    const portRange = p.portRange == null ? p.portRange : validateWorkspacePortRange(p.portRange);
+    const patch: Partial<WorkspaceFile> = {};
+    if (p.name !== undefined) patch.name = text(p.name, 'name');
+    if (p.repos !== undefined) {
+      const repos = this.repos(p.repos);
+      await Promise.all(repos.map(repo => git(repo.path, ['rev-parse', '--git-dir'])));
+      patch.repos = repos.map(repo => {
+        const previous = document.repos.find(r => r.id === repo.id);
+        const { defaultBranch: _cleared, ...prev } = previous ? withoutSource(previous) : {};
+        return { ...prev, ...repo };
+      });
+    }
+    if (p.description !== undefined) patch.description = p.description.trim() || undefined;
+    if (p.archived !== undefined) patch.archived = p.archived;
+    if (p.cowPolicy !== undefined) patch.cowPolicy = p.cowPolicy;
+    if (p.sandbox !== undefined) {
+      const sandbox = validateWorkspaceSandboxPolicy(p.sandbox);
+      if (sandbox.extraWritePaths !== undefined)
+        sandbox.extraWritePaths = await resolveWorkspaceExtraWritePaths(sandbox.extraWritePaths, this.home);
+      patch.sandbox = { ...document.sandbox, ...sandbox };
+    }
+    if (p.defaultClonePaths !== undefined) {
+      const paths = normalizeClonePaths(p.defaultClonePaths);
+      patch.defaultClonePaths = paths.length ? paths : undefined;
+    }
+    if (p.exportExcludes !== undefined) {
+      const paths = normalizeExportExcludes(p.exportExcludes);
+      patch.exportExcludes = paths.length ? paths : undefined;
+    }
+    if (p.historian !== undefined) {
+      const historian = p.historian === null ? undefined : validateWorkspaceHistorianConfig(p.historian);
+      const ref = historian?.identityId ? { kind: 'identity' as const, id: historian.identityId }
+        : historian?.harnessId ? { kind: 'harness' as const, id: historian.harnessId } : undefined;
+      if (ref) await readResource(this.home, ref.kind, ref.id).catch(error => {
+        if (!absent(error)) throw error;
+        throw notFound('所选的工作区忆庭身份不存在。', ref);
+      });
+      patch.historian = historian && typeof historian.repoDocsRelPath === 'string'
+        ? { ...historian, repoDocsRelPath: historian.repoDocsRelPath.trim() } : historian;
+    }
+    const { name } = validateWorkspaceFile({ ...document, ...patch });
+    const registration = { name, ...(rebound && { rootPath: root }) };
+    const priorGroup = p.archived === undefined ? undefined : await readGroup(root).catch(() => undefined);
+    const previousFields = Object.fromEntries(Object.keys(patch).map(key => [key, document[key]]));
+    const restoreWorkspace = async () => {
+      const latest = await matchingWorkspace(root, entry.id);
+      await writeWorkspaceFile(root, { ...latest, ...previousFields });
+    };
+    const tagStore = userTags === undefined ? undefined : await readUserTagsFile(this.home);
+    const undo: (() => Promise<unknown>)[] = [];
+    let savedTags: string[] | undefined;
+    let savedRange: WorkspacePortRange | undefined;
+    try {
+      const delegatedArchive = await this.prepareArchive(p, entry.id, root, rebound);
+      if (delegatedArchive) {
+        undo.push(restoreWorkspace);
+        if (priorGroup) undo.push(() => writeGroup(root, priorGroup));
+      }
+      const latest = await matchingWorkspace(root, entry.id);
+      await writeWorkspaceFile(root, { ...latest, ...patch });
+      if (!delegatedArchive) undo.push(restoreWorkspace);
+      if (p.archived !== undefined) {
+        const lifecycle = p.archived ? 'completed' : 'active';
+        const group = await readGroup(root).catch(() => undefined);
+        if (group && group.lifecycle !== lifecycle) {
+          await writeGroup(root, { ...group, lifecycle });
+          undo.push(() => writeGroup(root, group));
+        }
+      }
+      if (rebound || name !== entry.name) {
+        await writeResource(this.home, 'workspace', entry.id, registration);
+        undo.push(() => writeResource(this.home, 'workspace', entry.id, { name: entry.name, rootPath: entry.rootPath }));
+      }
+      if (userTags !== undefined && tagStore) {
+        savedTags = await this.writeUserTags(entry.id, userTags);
+        const key = userTagKey('workspace', entry.id);
+        undo.push(() => Object.hasOwn(tagStore.items, key) || Object.hasOwn(tagStore.categories ?? {}, key)
+          ? this.writeUserTags(entry.id, resolveResourceUserTags(tagStore, 'workspace', entry.id))
+          : this.host.callCapability('hikoo.core', 'tags.remove', { kind: 'workspace', id: entry.id }, { pluginId: 'vortex.core' }));
+      }
+      if (portRange !== undefined) {
+        const result = await this.host.callCapability<WorkspaceServicesRpc['workspace.services.save']['result']>(
+          'hikoo.core', 'workspace.services.save', { workspaceId: entry.id, portRange }, { pluginId: 'vortex.core' });
+        savedRange = result.portRange;
+      }
+    } catch (error) {
+      let restoreFailed = false;
+      for (const restore of undo.reverse()) {
+        try { await restore(); }
+        catch (rollback) {
+          restoreFailed = true;
+          this.logger.warn('Could not restore workspace settings.', { workspaceId, error: String(rollback) });
+        }
+      }
+      if (restoreFailed) throw failedPrecondition('工作区保存失败，无法完整恢复先前的配置。', { code: 'WORKSPACE_SAVE_RESTORE_FAILED' });
+      throw error;
+    }
+    const saved = await matchingWorkspace(root, entry.id);
+    if (portRange !== undefined) {
+      if (savedRange === undefined) delete saved.portRange;
+      else saved.portRange = savedRange;
+    }
+    const detail = await this.detail({ ...entry, ...registration, document: { ...entry.document, ...registration } }, root, saved);
+    return savedTags === undefined ? detail : { ...detail, userTags: savedTags };
+  }
+  private async prepareArchive(p: WorkspaceUpdate, workspaceId: string, root: string, rebound: boolean) {
+    if (p.archived !== true) return false;
+    const confirmedArchive = p.stopActive === true;
+    const delegatedArchive = !rebound && (confirmedArchive ||
       this.host.listCapabilityProviders?.('groups').some(provider => provider.pluginId === 'hikoo.as-ai-has-written')) &&
-      await this.archiveWithGroups(entry.id, confirmedArchive);
-    if (p.archived === true && !delegatedArchive) {
-      const sessions = await this.active(entry.id, true);
+      await this.archiveWithGroups(workspaceId, confirmedArchive);
+    if (!delegatedArchive) {
+      const sessions = await this.active(workspaceId, true);
       if (!Array.isArray(sessions)) throw failedPrecondition('未能确认工作区的活动会话。');
       if (sessions.length > 0) {
         throw failedPrecondition('工作区存在运行中的成员会话，请先停止后再归档。', { code: 'WORKSPACE_ACTIVE_SESSIONS' });
@@ -418,44 +529,9 @@ export class Workspaces {
         throw failedPrecondition('工作区存在活跃的多身份接力线程或运行中的子 Agent，请先停止后再归档。',
           { code: 'RELAY_ACTIVE', ...guard });
       }
-      await this.reclaimServices(entry.id, true);
+      await this.reclaimServices(workspaceId, true);
     }
-    const next = await matchingWorkspace(root, entry.id);
-    if (name !== undefined) next.name = name;
-    if (repos) {
-      next.repos = repos.map(repo => {
-        const previous = next.repos.find(r => r.id === repo.id);
-        const { defaultBranch: _cleared, ...prev } = previous ? withoutSource(previous) : {};
-        return { ...prev, ...repo };
-      });
-    }
-    if (p.description !== undefined) {
-      const description = p.description.trim();
-      if (description) next.description = description;
-      else delete next.description;
-    }
-    if (p.archived !== undefined) next.archived = p.archived;
-    if (p.cowPolicy !== undefined) next.cowPolicy = p.cowPolicy;
-    if (sandbox) next.sandbox = { ...next.sandbox, ...sandbox };
-    if (clonePaths !== undefined) {
-      if (clonePaths.length) next.defaultClonePaths = clonePaths;
-      else delete next.defaultClonePaths;
-    }
-    if (excludes !== undefined) {
-      if (excludes.length) next.exportExcludes = excludes;
-      else delete next.exportExcludes;
-    }
-    await writeWorkspaceFile(root, next);
-    if (p.archived !== undefined) {
-      const syncGroupLifecycle = p.archived ? 'completed' : 'active';
-      const boundGroup = await readGroup(root).catch(() => undefined);
-      if (boundGroup && boundGroup.lifecycle !== syncGroupLifecycle) {
-        await writeGroup(root, { ...boundGroup, lifecycle: syncGroupLifecycle });
-      }
-    }
-    const registration = { name: next.name, ...(rebound ? { rootPath: root } : {}) };
-    await writeResource(this.home, 'workspace', entry.id, registration);
-    return this.detail({ ...entry, ...registration, document: { ...entry.document, ...registration } }, root, next);
+    return Boolean(delegatedArchive);
   }
   private async repoPaths(repos: WorkspaceRepo[]): Promise<Set<string>> {
     return new Set(await Promise.all(repos.map(r => realpath(r.path).catch(() => resolve(r.path)))));

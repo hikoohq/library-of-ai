@@ -891,6 +891,28 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.git.branchRequired": { "zh-CN": "请选择或填写检出分支。", en: "Please choose or enter a branch to check out." },
   "library.git.newBranchRequired": { "zh-CN": "请填写新分支名称。", en: "Please enter a new branch name." },
   "library.detail.repoPathRequired": { "zh-CN": "请选择原始 Git 仓库目录。", en: "Please choose the source Git repository folder." },
+  "library.dirty.tags": { "zh-CN": "我的标签", en: "My Tags" },
+  "library.dirty.portRange": { "zh-CN": "工作区端口段", en: "Workspace Port Range" },
+  "library.sandbox.shortTitle": { "zh-CN": "写边界沙箱", en: "Write Sandbox" },
+  "library.detail.savedAll": { "zh-CN": "工作区配置已保存。", en: "Workspace settings saved." },
+  "library.ws.tagsHintUnified": {
+    "zh-CN": "随底部「保存」一并落盘本机，同步出现在工作区选择器与项目组/多身份工作台，升级不覆盖、导出不外泄。",
+    en: "Saved locally via the bottom save bar and synced across workspace selectors and workbenches. Never overwritten on upgrade or leaked on export.",
+  },
+  "library.ws.tagsOverLimit": { "zh-CN": "最多保存 32 个标签，请先移除多余项。", en: "At most 32 tags can be saved. Remove extra tags first." },
+  "library.ws.tagsTooLong": { "zh-CN": "存在超过 40 字的标签，请先移除后再保存。", en: "Some tags exceed 40 characters. Remove them before saving." },
+  "library.confirm.discardHistorianText": {
+    "zh-CN": "当前默认忆庭身份设置尚未保存，离开将放弃修改，确定继续吗？",
+    en: "Your default Historian identity change has not been saved. Leaving will discard it. Continue?",
+  },
+  "library.services.rangeErrBoth": {
+    "zh-CN": "起始端口与结束端口需同时填写，或全部留空使用默认池。",
+    en: "Provide both start and end ports, or leave both empty to use the default pool.",
+  },
+  "library.services.rangeErrBounds": {
+    "zh-CN": "端口须为 1024–65535 之间的整数，且起始端口不得大于结束端口。",
+    en: "Ports must be integers between 1024 and 65535, and start port cannot exceed end port.",
+  },
 };
 
 i18n.register(LIBRARY_MESSAGES);

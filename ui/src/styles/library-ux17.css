@@ -50,8 +50,17 @@
 :root[data-sp-theme="night"] .library-leading-badge--workspace { color: var(--sp-tone-working); }
 :root[data-sp-theme="night"] .library-leading-badge--branch { color: var(--sp-tone-ok); }
 
+.library-workspace-detail,
 .library-create-shell {
+  flex: 1 0 auto;
   min-width: 0;
+}
+
+.library-workspace-detail > .sp-page-save-bar,
+.library-create-shell > .sp-page-save-bar,
+.library-tab-body > .sp-page-save-bar {
+  box-sizing: border-box;
+  flex: none;
 }
 
 .library-create-form {

@@ -2,37 +2,40 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import {
   isHistorianFeatureEnabled,
   WORKSPACE_SERVICES_CHANGED_EVENT,
+  type WorkspacePortRange,
   type WorkspaceServicesChangedEvent,
   type WorkspaceServicesRpc,
 } from "@hikoo-core/ai-law-contracts";
 import type { WorkspaceCowPolicy } from "@hikoo-core/ai-scroll-spec";
 import {
   Button,
-  CardSaveBar,
   ConfigSectionCard,
   ConfigSubTabPanel,
   ConfigSubTabs,
+  ConfirmDialog,
   DetailBar,
   DirectoryPickerField,
   FactList,
   Field,
   Notice,
+  PageSaveBar,
   PaperSelect,
   PropList,
   ResourceIdField,
-  SaveBoundaryPill,
   StatusBadge,
   UserTagEditor,
   WorkspaceServicesPanel,
   focusFormField,
   summarizeWorkspaceServices,
+  usePageDraftState,
   usePaperToast,
-  useSectionCardState,
   useUiBridge,
   useUiEvent,
   useUiLocale,
   validateHikooIdInput,
+  type PageSaveBarDirtySection,
   type PaperSelectOption,
+  type WorkspacePortRangeDraft,
   type WorkspaceServicesSummary,
 } from "@hikoo-core/ai-weaver-ui/react";
 
@@ -68,8 +71,6 @@ import {
 } from "./WorkspaceHistoryPane.js";
 import { WorkspaceSandboxCard, type SandboxSlice } from "./WorkspaceSandboxCard.js";
 
-type WorkspaceSavingCard = null | "basic" | "cow" | "repos" | "sandbox";
-
 interface RepoDraft {
   uid: number;
   persistedId?: string;
@@ -80,17 +81,20 @@ interface RepoDraft {
   clonedFrom?: string;
 }
 
-interface BasicSlice {
+interface WorkspacePageDraft {
   name: string;
   description: string;
   rootPath: string;
-}
-
-interface CowSlice {
   cowPolicy: WorkspaceCowPolicy;
   clonePathsText: string;
   excludesText: string;
+  repos: RepoDraft[];
+  sandbox: SandboxSlice;
+  userTags: string[];
+  portRange: WorkspacePortRangeDraft;
 }
+
+type OverviewScrollTarget = "overview" | "repos" | "sandbox" | "basic" | "cow" | "cleanup" | "export";
 
 export interface WorkspaceSubTabRequest {
   workspaceId?: string;
@@ -145,13 +149,13 @@ function sameList(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((item, idx) => item === b[idx]);
 }
 
-function sameBasic(a: BasicSlice, b: BasicSlice, rootMissing: boolean): boolean {
+function sameBasic(a: Pick<WorkspacePageDraft, "name" | "description" | "rootPath">, b: Pick<WorkspacePageDraft, "name" | "description" | "rootPath">, rootMissing: boolean): boolean {
   if (a.name.trim() !== b.name.trim() || a.rootPath.trim() !== b.rootPath.trim()) return false;
   if (rootMissing) return true;
   return a.description.trim() === b.description.trim();
 }
 
-function sameCow(a: CowSlice, b: CowSlice): boolean {
+function sameCow(a: Pick<WorkspacePageDraft, "cowPolicy" | "clonePathsText" | "excludesText">, b: Pick<WorkspacePageDraft, "cowPolicy" | "clonePathsText" | "excludesText">): boolean {
   return (
     a.cowPolicy === b.cowPolicy &&
     sameList(parsePathList(a.clonePathsText), parsePathList(b.clonePathsText)) &&
@@ -173,6 +177,55 @@ function sameRepoRows(a: readonly RepoDraft[], b: readonly RepoDraft[]): boolean
 
 function sameSandbox(a: SandboxSlice, b: SandboxSlice): boolean {
   return a.enabled === b.enabled && sameList(a.extraWritePaths, b.extraWritePaths);
+}
+
+function samePortRangeDraft(a: WorkspacePortRangeDraft, b: WorkspacePortRangeDraft): boolean {
+  return a.start.trim() === b.start.trim() && a.end.trim() === b.end.trim();
+}
+
+function formatPortRangeDraft(range?: WorkspacePortRange | null): WorkspacePortRangeDraft {
+  return range ? { start: String(range.start), end: String(range.end) } : { start: "", end: "" };
+}
+
+function validatePortRangeDraft(
+  startText: string,
+  endText: string,
+): { ok: true; value: WorkspacePortRange | null } | { ok: false; error: string } {
+  const s = startText.trim();
+  const e = endText.trim();
+  if (!s && !e) return { ok: true, value: null };
+  if (!s || !e) {
+    return {
+      ok: false,
+      error: t("library.services.rangeErrBoth", "起始端口与结束端口需同时填写，或全部留空使用默认池。"),
+    };
+  }
+  const parse = (raw: string) => {
+    if (!/^\d+$/.test(raw)) return null;
+    const n = Number(raw);
+    return Number.isSafeInteger(n) && n >= 1024 && n <= 65535 ? n : null;
+  };
+  const start = parse(s);
+  const end = parse(e);
+  if (start === null || end === null || start > end) {
+    return {
+      ok: false,
+      error: t("library.services.rangeErrBounds", "端口须为 1024–65535 之间的整数，且起始端口不得大于结束端口。"),
+    };
+  }
+  return { ok: true, value: { start, end } };
+}
+
+function sameWorkspacePageDraft(a: WorkspacePageDraft, b: WorkspacePageDraft, rootMissing: boolean): boolean {
+  if (!sameBasic(a, b, rootMissing)) return false;
+  if (!sameList(a.userTags, b.userTags)) return false;
+  if (rootMissing) return true;
+  return (
+    sameCow(a, b) &&
+    sameRepoRows(a.repos, b.repos) &&
+    sameSandbox(a.sandbox, b.sandbox) &&
+    samePortRangeDraft(a.portRange, b.portRange)
+  );
 }
 
 export function WorkspaceDetail({
@@ -215,11 +268,15 @@ export function WorkspaceDetail({
   const bridge = useUiBridge();
   const idPrefix = useId();
   const uidRef = useRef(1);
+  const overviewCardRef = useRef<HTMLDivElement | null>(null);
+  const reposCardRef = useRef<HTMLDivElement | null>(null);
+  const sandboxCardRef = useRef<HTMLDivElement | null>(null);
   const cowCardRef = useRef<HTMLDivElement | null>(null);
   const basicCardRef = useRef<HTMLDivElement | null>(null);
   const cleanupCardRef = useRef<HTMLDivElement | null>(null);
   const exportCardRef = useRef<HTMLDivElement | null>(null);
   const lastSubTabReqRef = useRef(0);
+  const scrollReqSeqRef = useRef(1);
 
   const matchingInitialReq =
     requestedSubTab && (!requestedSubTab.workspaceId || requestedSubTab.workspaceId === detail.id)
@@ -229,21 +286,35 @@ export function WorkspaceDetail({
   const [subTab, setSubTab] = useState<WorkspaceSubTabId>(() => matchingInitialReq?.tab ?? "files");
   const [focusDocsSeq, setFocusDocsSeq] = useState(0);
   const [pendingScrollTarget, setPendingScrollTarget] = useState<{
-    kind: "cleanup" | "export";
+    kind: OverviewScrollTarget;
     seq: number;
   } | null>(null);
   const [filesEditorDirty, setFilesEditorDirty] = useState(false);
-  const [servicesDirty, setServicesDirty] = useState(false);
+  const [servicesModalDirty, setServicesModalDirty] = useState(false);
   const [servicesSummary, setServicesSummary] = useState<WorkspaceServicesSummary | null>(null);
+  const [loadedPortRange, setLoadedPortRange] = useState<{ workspaceId: string; range?: WorkspacePortRange } | null>(null);
   const servicesSummarySeqRef = useRef(0);
-  const [savingCard, setSavingCard] = useState<WorkspaceSavingCard>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [portRangeError, setPortRangeError] = useState<string | null>(null);
   const [basicSubmitAttempted, setBasicSubmitAttempted] = useState(false);
   const [reposSubmitAttempted, setReposSubmitAttempted] = useState(false);
+  const [sandboxResetSeq, setSandboxResetSeq] = useState(0);
+  const [pendingRelaxConfirm, setPendingRelaxConfirm] = useState<{
+    text: string;
+    payload: Record<string, unknown>;
+    snap: WorkspacePageDraft;
+    flags: { rootPath: boolean; repos: boolean; sandbox: boolean; portRange: boolean };
+  } | null>(null);
   const toast = usePaperToast();
 
   useEffect(() => {
     setBasicSubmitAttempted(false);
     setReposSubmitAttempted(false);
+    setSaveError(null);
+    setPortRangeError(null);
+    setPendingRelaxConfirm(null);
+    setLoadedPortRange(null);
   }, [detail.id]);
   const [cleanupInspect, setCleanupInspect] = useState<WorkspaceCleanupInspectResponse | null>(null);
   const cleanupInspectRef = useRef(cleanupInspect);
@@ -290,11 +361,19 @@ export function WorkspaceDetail({
     setCleanupError(null);
     setCleanupLoading(false);
     setFilesEditorDirty(false);
-    setServicesDirty(false);
+    setServicesModalDirty(false);
     setServicesSummary(null);
+    setLoadedPortRange(null);
     servicesSummarySeqRef.current += 1;
     setPendingScrollTarget(null);
   }, [detail.id, detail.rootMissing]);
+
+  const handlePortRangeLoaded = useCallback(
+    (range: WorkspacePortRange | undefined) => {
+      setLoadedPortRange({ workspaceId: detail.id, range });
+    },
+    [detail.id],
+  );
 
   const loadServicesSummary = useCallback(
     async (workspaceId: string) => {
@@ -308,6 +387,7 @@ export function WorkspaceDetail({
         if (seq !== servicesSummarySeqRef.current) return;
         if (res && res.workspaceId === workspaceId) {
           setServicesSummary(summarizeWorkspaceServices(workspaceId, res.services, res.ports));
+          setLoadedPortRange({ workspaceId, range: res.portRange });
         }
       } catch {
         // Silent degradation on tab counter badge; full error is surfaced inside WorkspaceServicesPanel.
@@ -374,48 +454,39 @@ export function WorkspaceDetail({
     const targetKind = pendingScrollTarget.kind;
     setPendingScrollTarget(null);
     window.requestAnimationFrame(() => {
-      const targetEl = targetKind === "cleanup" ? cleanupCardRef.current : exportCardRef.current;
-      targetEl?.scrollIntoView({ behavior: "smooth", block: "start" });
+      const targetMap: Record<OverviewScrollTarget, HTMLDivElement | null> = {
+        overview: overviewCardRef.current,
+        repos: reposCardRef.current,
+        sandbox: sandboxCardRef.current,
+        basic: basicCardRef.current,
+        cow: cowCardRef.current,
+        cleanup: cleanupCardRef.current,
+        export: exportCardRef.current,
+      };
+      targetMap[targetKind]?.scrollIntoView({ behavior: "smooth", block: "start" });
     });
   }, [subTab, pendingScrollTarget]);
 
-  const serverBasic = useMemo<BasicSlice>(
-    () => ({
+  const jumpToOverviewCard = useCallback((kind: OverviewScrollTarget) => {
+    setSubTab("overview");
+    setPendingScrollTarget({ kind, seq: ++scrollReqSeqRef.current });
+  }, []);
+
+  const effectiveServerPortRange =
+    loadedPortRange && loadedPortRange.workspaceId === detail.id
+      ? loadedPortRange.range
+      : detail.workspace.portRange;
+
+  const serverDraft = useMemo<WorkspacePageDraft>(() => {
+    const policy = readWorkspaceSandboxPolicy(detail.workspace);
+    return {
       name: detail.name,
       description: detail.workspace.description ?? "",
       rootPath: detail.rootPath,
-    }),
-    [detail.name, detail.rootPath, detail.workspace.description],
-  );
-  const basicCard = useSectionCardState(serverBasic, {
-    entityKey: detail.id,
-    isEqual: (a, b) => sameBasic(a, b, Boolean(detail.rootMissing)),
-  });
-  const basicPristineRef = useRef<{ id: string; slice: BasicSlice }>({ id: detail.id, slice: serverBasic });
-  if (basicPristineRef.current.id !== detail.id || !basicCard.dirty) {
-    basicPristineRef.current = { id: detail.id, slice: serverBasic };
-  }
-
-  const serverCow = useMemo<CowSlice>(
-    () => ({
       cowPolicy: detail.workspace.cowPolicy ?? "auto",
       clonePathsText: (detail.workspace.defaultClonePaths ?? []).join(", "),
       excludesText: (detail.workspace.exportExcludes ?? []).join(", "),
-    }),
-    [detail.workspace.cowPolicy, detail.workspace.defaultClonePaths, detail.workspace.exportExcludes],
-  );
-  const cowCard = useSectionCardState(serverCow, {
-    entityKey: detail.id,
-    isEqual: sameCow,
-  });
-  const cowPristineRef = useRef<{ id: string; slice: CowSlice }>({ id: detail.id, slice: serverCow });
-  if (cowPristineRef.current.id !== detail.id || !cowCard.dirty) {
-    cowPristineRef.current = { id: detail.id, slice: serverCow };
-  }
-
-  const serverRepos = useMemo<RepoDraft[]>(
-    () =>
-      detail.workspace.repos.map((r) => ({
+      repos: detail.workspace.repos.map((r) => ({
         uid: uidRef.current++,
         persistedId: r.id,
         id: r.id,
@@ -424,44 +495,54 @@ export function WorkspaceDetail({
         origin: r.origin === "cloned" || r.origin === "mounted" ? r.origin : undefined,
         clonedFrom: typeof r.clonedFrom === "string" ? r.clonedFrom : undefined,
       })),
-    [detail.id, detail.workspace.repos],
-  );
-  const reposCard = useSectionCardState(serverRepos, {
-    entityKey: detail.id,
-    isEqual: sameRepoRows,
-  });
-
-  const serverSandbox = useMemo<SandboxSlice>(() => {
-    const policy = readWorkspaceSandboxPolicy(detail.workspace);
-    return {
-      enabled: policy?.enabled ?? true,
-      extraWritePaths: [...(policy?.extraWritePaths ?? [])],
+      sandbox: {
+        enabled: policy?.enabled ?? true,
+        extraWritePaths: [...(policy?.extraWritePaths ?? [])],
+      },
+      userTags: [...(detail.userTags ?? [])],
+      portRange: formatPortRangeDraft(effectiveServerPortRange),
     };
-  }, [detail.workspace]);
-  const sandboxCard = useSectionCardState(serverSandbox, {
-    entityKey: detail.id,
-    isEqual: sameSandbox,
-  });
-  const sandboxPristineRef = useRef<{ id: string; slice: SandboxSlice }>({ id: detail.id, slice: serverSandbox });
-  if (sandboxPristineRef.current.id !== detail.id || !sandboxCard.dirty) {
-    sandboxPristineRef.current = { id: detail.id, slice: serverSandbox };
-  }
+  }, [
+    detail.id,
+    detail.name,
+    detail.rootPath,
+    detail.userTags,
+    detail.workspace,
+    effectiveServerPortRange,
+  ]);
 
-  const cowDirty = !detail.rootMissing && cowCard.dirty;
-  const reposDirty = !detail.rootMissing && reposCard.dirty;
-  const sandboxDirty = !detail.rootMissing && sandboxCard.dirty;
-  const configAnyDirty = basicCard.dirty || cowDirty || reposDirty || sandboxDirty;
-  const anyDirty = configAnyDirty || filesEditorDirty || servicesDirty;
+  const pageDraft = usePageDraftState(serverDraft, {
+    entityKey: detail.id,
+    isEqual: (a, b) => sameWorkspacePageDraft(a, b, Boolean(detail.rootMissing)),
+  });
+  const latestDraftRef = useRef(pageDraft.draft);
+  latestDraftRef.current = pageDraft.draft;
+
+  useEffect(() => {
+    setSaveError(null);
+    setPortRangeError(null);
+  }, [pageDraft.changeToken]);
+
+  const rootMissing = Boolean(detail.rootMissing);
+  const basicDirty = !sameBasic(pageDraft.draft, pageDraft.baseline, rootMissing);
+  const tagsDirty = !sameList(pageDraft.draft.userTags, pageDraft.baseline.userTags);
+  const cowDirty = !rootMissing && !sameCow(pageDraft.draft, pageDraft.baseline);
+  const reposDirty = !rootMissing && !sameRepoRows(pageDraft.draft.repos, pageDraft.baseline.repos);
+  const sandboxDirty = !rootMissing && !sameSandbox(pageDraft.draft.sandbox, pageDraft.baseline.sandbox);
+  const portRangeDirty = !rootMissing && !samePortRangeDraft(pageDraft.draft.portRange, pageDraft.baseline.portRange);
+  const overviewConfigDirty = basicDirty || tagsDirty || cowDirty || reposDirty || sandboxDirty;
+  const pageConfigDirty = pageDraft.dirty;
+  const anyDirty = pageConfigDirty || filesEditorDirty || servicesModalDirty;
 
   useEffect(() => {
     const label =
-      servicesDirty && !configAnyDirty && !filesEditorDirty
+      (portRangeDirty || servicesModalDirty) && !overviewConfigDirty && !filesEditorDirty
         ? t("library.dirty.services", "服务与端口配置")
-        : filesEditorDirty && !configAnyDirty
+        : filesEditorDirty && !pageConfigDirty
           ? t("library.files.dirtyLabel", "文件编辑")
           : t("library.dirty.workspaceConfig", "工作区配置");
     onDirtyChange?.(anyDirty, label);
-  }, [anyDirty, configAnyDirty, filesEditorDirty, servicesDirty, onDirtyChange]);
+  }, [anyDirty, filesEditorDirty, overviewConfigDirty, pageConfigDirty, portRangeDirty, servicesModalDirty, onDirtyChange]);
 
   useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 
@@ -477,167 +558,307 @@ export function WorkspaceDetail({
   const activeMembers = [...new Set(detail.activeSessions.map((s) => s.memberId))].join(", ");
   const dirtyCount = detail.worktrees.filter((trItem) => trItem.changes.length > 0).length;
 
-  const submitPatch = async (
-    card: Exclude<WorkspaceSavingCard, null>,
+  const dirtySections = useMemo<PageSaveBarDirtySection[]>(() => {
+    const list: PageSaveBarDirtySection[] = [];
+    if (tagsDirty) {
+      list.push({
+        id: "tags",
+        label: t("library.dirty.tags", "我的标签"),
+        onJump: () => jumpToOverviewCard("overview"),
+      });
+    }
+    if (reposDirty) {
+      list.push({
+        id: "repos",
+        label: t("library.detail.reposCard", "登记 Git 仓库"),
+        onJump: () => jumpToOverviewCard("repos"),
+      });
+    }
+    if (sandboxDirty) {
+      list.push({
+        id: "sandbox",
+        label: t("library.sandbox.shortTitle", "写边界沙箱"),
+        onJump: () => jumpToOverviewCard("sandbox"),
+      });
+    }
+    if (basicDirty) {
+      list.push({
+        id: "basic",
+        label: t("library.detail.basicCard", "基础与根目录配置"),
+        onJump: () => jumpToOverviewCard("basic"),
+      });
+    }
+    if (cowDirty) {
+      list.push({
+        id: "cow",
+        label: t("library.detail.cowCard", "CoW 策略与导出过滤规则"),
+        onJump: () => jumpToOverviewCard("cow"),
+      });
+    }
+    if (portRangeDirty) {
+      list.push({
+        id: "port-range",
+        label: t("library.dirty.portRange", "工作区端口段"),
+        onJump: () => setSubTab("services"),
+      });
+    }
+    return list;
+  }, [basicDirty, cowDirty, jumpToOverviewCard, locale, portRangeDirty, reposDirty, sandboxDirty, tagsDirty]);
+
+  const executeUnifiedSave = async (
     payload: Record<string, unknown>,
-    onCommitted: (updated: WorkspaceDetailData) => void,
+    snap: WorkspacePageDraft,
+    flags: { rootPath: boolean; repos: boolean; sandbox: boolean; portRange: boolean },
   ) => {
-    if (!bridge || savingCard !== null) return;
+    if (!bridge || saving) return;
     const workspaceId = detail.id;
-    setSavingCard(card);
+    setSaving(true);
+    setSaveError(null);
     onBeforeSave?.(workspaceId);
     try {
-      const updated = await bridge.invoke<WorkspaceDetailData>("workspaces.update", { workspaceId, ...payload });
-      onCommitted(updated);
-      onSaved(updated);
-    } catch (err) {
-      onSaveFailed?.(workspaceId);
-      toast.push({
-        tone: "error",
-        title: t("library.detail.saveFailed", "保存工作区配置失败"),
-        text: errorText(err),
+      const updated = await bridge.invoke<WorkspaceDetailData>("workspaces.update", {
+        workspaceId,
+        ...payload,
       });
-    } finally {
-      setSavingCard(null);
-    }
-  };
-
-  const handleSaveBasic = async () => {
-    setBasicSubmitAttempted(true);
-    const snap = basicCard.draft;
-    const pristine = basicPristineRef.current.slice;
-    if (!snap.name.trim()) {
-      toast.push({ tone: "error", text: t("library.create.nameRequired", "请填写工作区名称。") });
-      focusFormField(`${idPrefix}-name`);
-      return;
-    }
-    const workspaceId = detail.id;
-    const payload: Record<string, unknown> = {};
-    if (snap.name.trim() !== pristine.name.trim()) payload.name = snap.name.trim();
-    if (snap.rootPath.trim() && snap.rootPath.trim() !== pristine.rootPath.trim()) {
-      payload.rootPath = snap.rootPath.trim();
-    }
-    if (!detail.rootMissing && snap.description.trim() !== pristine.description.trim()) {
-      payload.description = snap.description.trim();
-    }
-    if (Object.keys(payload).length === 0) return;
-    await submitPatch("basic", payload, (updated) => {
-      const nextServer: BasicSlice = {
+      if (flags.portRange) {
+        setLoadedPortRange({ workspaceId, range: updated.workspace.portRange });
+      }
+      const nextPolicy = readWorkspaceSandboxPolicy(updated.workspace);
+      const committedRepos: RepoDraft[] = updated.workspace.repos.map((r, idx) => {
+        const matched = snap.repos.find((row) => row.id.trim() === r.id) ?? snap.repos[idx];
+        const origin: RepoDraft["origin"] = r.origin === "cloned" || r.origin === "mounted" ? r.origin : undefined;
+        return {
+          uid: matched?.uid ?? uidRef.current++,
+          persistedId: r.id,
+          id: r.id,
+          path: r.path,
+          defaultBranch: r.defaultBranch ?? "",
+          origin,
+          clonedFrom: typeof r.clonedFrom === "string" ? r.clonedFrom : undefined,
+        };
+      });
+      const nextServer: WorkspacePageDraft = {
         name: updated.name,
         description: updated.workspace.description ?? "",
         rootPath: updated.rootPath,
-      };
-      basicCard.setDraft((prev) => ({
-        name: "name" in payload ? prev.name : nextServer.name,
-        description: "description" in payload ? prev.description : nextServer.description,
-        rootPath: "rootPath" in payload ? prev.rootPath : nextServer.rootPath,
-      }));
-      basicCard.commit(nextServer, workspaceId);
-      basicPristineRef.current = { id: workspaceId, slice: nextServer };
-      setBasicSubmitAttempted(false);
-      if ("rootPath" in payload) {
-        void loadCleanupInspect(workspaceId);
-      }
-    });
-  };
-
-  const handleSaveCow = async () => {
-    if (detail.rootMissing) return;
-    const snap = cowCard.draft;
-    const pristine = cowPristineRef.current.slice;
-    const workspaceId = detail.id;
-    const payload: Record<string, unknown> = {};
-    if (snap.cowPolicy !== pristine.cowPolicy) payload.cowPolicy = snap.cowPolicy;
-    const nextClonePaths = parsePathList(snap.clonePathsText);
-    if (JSON.stringify(nextClonePaths) !== JSON.stringify(parsePathList(pristine.clonePathsText))) {
-      payload.defaultClonePaths = nextClonePaths;
-    }
-    const nextExcludes = parsePathList(snap.excludesText);
-    if (JSON.stringify(nextExcludes) !== JSON.stringify(parsePathList(pristine.excludesText))) {
-      payload.exportExcludes = nextExcludes;
-    }
-    if (Object.keys(payload).length === 0) return;
-    await submitPatch("cow", payload, (updated) => {
-      const nextServer: CowSlice = {
         cowPolicy: updated.workspace.cowPolicy ?? "auto",
         clonePathsText: (updated.workspace.defaultClonePaths ?? []).join(", "),
         excludesText: (updated.workspace.exportExcludes ?? []).join(", "),
+        repos: committedRepos,
+        sandbox: {
+          enabled: nextPolicy?.enabled ?? snap.sandbox.enabled,
+          extraWritePaths: [...(nextPolicy?.extraWritePaths ?? snap.sandbox.extraWritePaths)],
+        },
+        userTags: [...(updated.userTags ?? snap.userTags)],
+        portRange: formatPortRangeDraft(
+          flags.portRange ? updated.workspace.portRange : (updated.workspace.portRange ?? effectiveServerPortRange),
+        ),
       };
-      cowCard.setDraft((prev) => ({
-        cowPolicy: "cowPolicy" in payload ? prev.cowPolicy : nextServer.cowPolicy,
-        clonePathsText: "defaultClonePaths" in payload ? prev.clonePathsText : nextServer.clonePathsText,
-        excludesText: "exportExcludes" in payload ? prev.excludesText : nextServer.excludesText,
-      }));
-      cowCard.commit(nextServer, workspaceId);
-      cowPristineRef.current = { id: workspaceId, slice: nextServer };
-    });
+      if (sameWorkspacePageDraft(latestDraftRef.current, snap, Boolean(updated.rootMissing))) {
+        pageDraft.replace(nextServer);
+      } else {
+        pageDraft.commit(nextServer, workspaceId);
+      }
+      setBasicSubmitAttempted(false);
+      setReposSubmitAttempted(false);
+      setPortRangeError(null);
+      onSaved(updated);
+      toast.push({
+        tone: "ok",
+        text: t("library.detail.savedAll", "工作区配置已保存。"),
+        sound: "knock",
+      });
+      if (flags.rootPath || flags.repos || flags.sandbox) {
+        void loadCleanupInspect(workspaceId);
+      }
+    } catch (err) {
+      onSaveFailed?.(workspaceId);
+      const msg = errorText(err);
+      setSaveError(msg);
+      toast.push({
+        tone: "error",
+        title: t("library.detail.saveFailed", "保存工作区配置失败"),
+        text: msg,
+      });
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const handleSaveRepos = async () => {
-    if (detail.rootMissing) return;
-    setReposSubmitAttempted(true);
-    const snap = reposCard.draft;
-    const workspaceId = detail.id;
-    const seenIds = new Set<string>();
-    for (const row of snap) {
-      const isLegacySelf = row.persistedId !== undefined && row.id.trim() === row.persistedId;
-      const reservedForRow = isLegacySelf ? undefined : RESERVED_REPO_IDS;
-      const idCheck = validateHikooIdInput(row.id, {
-        required: true,
-        existingIds: seenIds,
-        reservedIds: reservedForRow,
-      });
-      if (!idCheck.valid) {
-        toast.push({ tone: "error", text: idCheck.message });
-        focusFormField(`${idPrefix}-repo-id-${row.uid}`);
+  const handleSaveAll = async () => {
+    if (!bridge || saving || !pageConfigDirty) return;
+    const snap = pageDraft.draft;
+    const base = pageDraft.baseline;
+
+    setSaveError(null);
+    setPortRangeError(null);
+
+    if (basicDirty && !snap.name.trim()) {
+      setBasicSubmitAttempted(true);
+      const msg = t("library.create.nameRequired", "请填写工作区名称。");
+      setSaveError(msg);
+      toast.push({ tone: "error", text: msg });
+      jumpToOverviewCard("basic");
+      window.requestAnimationFrame(() => focusFormField(`${idPrefix}-name`));
+      return;
+    }
+
+    if (tagsDirty) {
+      if (snap.userTags.length > 32) {
+        const msg = t("library.ws.tagsOverLimit", "最多保存 32 个标签，请先移除多余项。");
+        setSaveError(msg);
+        toast.push({ tone: "error", text: msg });
+        jumpToOverviewCard("overview");
         return;
       }
-      seenIds.add(row.id.trim());
-      if (!row.path.trim()) {
-        toast.push({ tone: "error", text: t("library.detail.repoPathRequired", "请选择原始 Git 仓库目录。") });
-        focusFormField(`${idPrefix}-repo-path-${row.uid}`);
+      if (snap.userTags.some((tag) => tag.length > 40)) {
+        const msg = t("library.ws.tagsTooLong", "存在超过 40 字的标签，请先移除后再保存。");
+        setSaveError(msg);
+        toast.push({ tone: "error", text: msg });
+        jumpToOverviewCard("overview");
         return;
       }
     }
-    const normalized = snap.map((row) => ({
-      id: row.id.trim(),
-      path: row.path.trim(),
-      ...(row.defaultBranch.trim() ? { defaultBranch: row.defaultBranch.trim() } : {}),
-    }));
-    await submitPatch("repos", { repos: normalized }, () => {
-      const committed = snap.map((row) => ({
-        ...row,
-        persistedId: row.id.trim(),
+
+    let normalizedRepos: Array<{ id: string; path: string; defaultBranch?: string }> | undefined;
+    if (reposDirty) {
+      setReposSubmitAttempted(true);
+      const seenIds = new Set<string>();
+      for (const row of snap.repos) {
+        const isLegacySelf = row.persistedId !== undefined && row.id.trim() === row.persistedId;
+        const reservedForRow = isLegacySelf ? undefined : RESERVED_REPO_IDS;
+        const idCheck = validateHikooIdInput(row.id, {
+          required: true,
+          existingIds: seenIds,
+          reservedIds: reservedForRow,
+        });
+        if (!idCheck.valid) {
+          setSaveError(idCheck.message);
+          toast.push({ tone: "error", text: idCheck.message });
+          jumpToOverviewCard("repos");
+          window.requestAnimationFrame(() => focusFormField(`${idPrefix}-repo-id-${row.uid}`));
+          return;
+        }
+        seenIds.add(row.id.trim());
+        if (!row.path.trim()) {
+          const msg = t("library.detail.repoPathRequired", "请选择原始 Git 仓库目录。");
+          setSaveError(msg);
+          toast.push({ tone: "error", text: msg });
+          jumpToOverviewCard("repos");
+          window.requestAnimationFrame(() => focusFormField(`${idPrefix}-repo-path-${row.uid}`));
+          return;
+        }
+      }
+      normalizedRepos = snap.repos.map((row) => ({
         id: row.id.trim(),
         path: row.path.trim(),
+        ...(row.defaultBranch.trim() ? { defaultBranch: row.defaultBranch.trim() } : {}),
       }));
-      reposCard.commit(committed, workspaceId);
-      setReposSubmitAttempted(false);
-      void loadCleanupInspect(workspaceId);
-    });
+    }
+
+    let validatedPortRange: WorkspacePortRange | null | undefined;
+    if (portRangeDirty) {
+      const checked = validatePortRangeDraft(snap.portRange.start, snap.portRange.end);
+      if (!checked.ok) {
+        setPortRangeError(checked.error);
+        setSaveError(checked.error);
+        toast.push({ tone: "error", text: checked.error });
+        setSubTab("services");
+        return;
+      }
+      validatedPortRange = checked.value;
+    }
+
+    const payload: Record<string, unknown> = {};
+    let rootPathChanged = false;
+    if (basicDirty) {
+      if (snap.name.trim() !== base.name.trim()) payload.name = snap.name.trim();
+      if (snap.rootPath.trim() && snap.rootPath.trim() !== base.rootPath.trim()) {
+        payload.rootPath = snap.rootPath.trim();
+        rootPathChanged = true;
+      }
+      if (!rootMissing && snap.description.trim() !== base.description.trim()) {
+        payload.description = snap.description.trim();
+      }
+    }
+    if (tagsDirty) {
+      payload.userTags = [...snap.userTags];
+    }
+    if (normalizedRepos !== undefined) {
+      payload.repos = normalizedRepos;
+    }
+    if (sandboxDirty) {
+      payload.sandbox = {
+        enabled: snap.sandbox.enabled,
+        extraWritePaths: [...snap.sandbox.extraWritePaths],
+      };
+    }
+    if (cowDirty) {
+      if (snap.cowPolicy !== base.cowPolicy) payload.cowPolicy = snap.cowPolicy;
+      const nextClonePaths = parsePathList(snap.clonePathsText);
+      if (JSON.stringify(nextClonePaths) !== JSON.stringify(parsePathList(base.clonePathsText))) {
+        payload.defaultClonePaths = nextClonePaths;
+      }
+      const nextExcludes = parsePathList(snap.excludesText);
+      if (JSON.stringify(nextExcludes) !== JSON.stringify(parsePathList(base.excludesText))) {
+        payload.exportExcludes = nextExcludes;
+      }
+    }
+    if (portRangeDirty) {
+      payload.portRange =
+        validatedPortRange && effectiveServerPortRange
+          ? { ...effectiveServerPortRange, ...validatedPortRange }
+          : validatedPortRange;
+    }
+
+    if (Object.keys(payload).length === 0) return;
+
+    const flags = {
+      rootPath: rootPathChanged,
+      repos: reposDirty,
+      sandbox: sandboxDirty,
+      portRange: portRangeDirty,
+    };
+
+    if (sandboxDirty) {
+      const disablingSandbox = base.sandbox.enabled && !snap.sandbox.enabled;
+      const addedExtraCount = snap.sandbox.extraWritePaths.filter(
+        (p) => !base.sandbox.extraWritePaths.includes(p),
+      ).length;
+      if (disablingSandbox || addedExtraCount > 0) {
+        const relaxDialogText =
+          disablingSandbox && addedExtraCount > 0
+            ? t(
+                "library.sandbox.relaxBothText",
+                "即将关闭写边界沙箱并新增 {count} 个额外允许写入目录，之后新启动或续接的托管 CLI 会话将放宽工作区外写入限制（已运行会话不受影响）。确认保存吗？",
+                { count: addedExtraCount },
+              )
+            : disablingSandbox
+              ? t(
+                  "library.sandbox.relaxDisableText",
+                  "即将关闭写边界沙箱：之后新启动或续接的托管 CLI 会话将不再受工作区外写拦截约束（已运行会话不受影响）。确认保存吗？",
+                )
+              : t(
+                  "library.sandbox.relaxExtraText",
+                  "即将新增 {count} 个额外允许写入目录，新启动或续接的托管 CLI 会话将可写入这些工作区外路径（~/.hikoo、~/.ssh、~/.aws 等敏感目录仍永久受保护）。确认保存吗？",
+                  { count: addedExtraCount },
+                );
+        setPendingRelaxConfirm({ text: relaxDialogText, payload, snap, flags });
+        return;
+      }
+    }
+
+    await executeUnifiedSave(payload, snap, flags);
   };
 
-  const handleSaveSandbox = async () => {
-    if (detail.rootMissing) return;
-    const snap = sandboxCard.draft;
-    const workspaceId = detail.id;
-    const payload = {
-      sandbox: {
-        enabled: snap.enabled,
-        extraWritePaths: [...snap.extraWritePaths],
-      },
-    };
-    await submitPatch("sandbox", payload, (updated) => {
-      const policy = readWorkspaceSandboxPolicy(updated.workspace);
-      const nextServer: SandboxSlice = {
-        enabled: policy?.enabled ?? snap.enabled,
-        extraWritePaths: [...(policy?.extraWritePaths ?? snap.extraWritePaths)],
-      };
-      sandboxCard.commit(nextServer, workspaceId);
-      sandboxPristineRef.current = { id: workspaceId, slice: nextServer };
-      void loadCleanupInspect(workspaceId);
-    });
-  };
+  const handleResetAll = useCallback(() => {
+    setSaveError(null);
+    setPortRangeError(null);
+    setBasicSubmitAttempted(false);
+    setReposSubmitAttempted(false);
+    setSandboxResetSeq((n) => n + 1);
+    pageDraft.reset();
+  }, [pageDraft]);
 
   const handleRefreshAll = useCallback(() => {
     onRefresh();
@@ -651,23 +872,8 @@ export function WorkspaceDetail({
   }, [detail.id, detail.rootMissing, loadCleanupInspect, needsCleanupInspect, onRefresh]);
 
   const handleGoRebindRoot = useCallback(() => {
-    setSubTab("overview");
-    window.requestAnimationFrame(() => {
-      basicCardRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-    });
-  }, []);
-
-  const handleSaveUserTags = useCallback(
-    async (nextTags: string[]) => {
-      if (!bridge) return;
-      const res = await bridge.invoke<{ workspaceId: string; userTags: string[] }>("workspaces.setUserTags", {
-        workspaceId: detail.id,
-        tags: nextTags,
-      });
-      onSaved({ ...detail, userTags: res.userTags });
-    },
-    [bridge, detail, onSaved],
-  );
+    jumpToOverviewCard("basic");
+  }, [jumpToOverviewCard]);
 
   const reclaimableBytes = cleanupInspect?.hikooManagedReclaimBytes ?? 0;
   const showOverviewCleanupBadge = Boolean(
@@ -718,7 +924,6 @@ export function WorkspaceDetail({
         title={detail.name}
         subtitle={subtitleParts.join(" · ")}
         onBack={onBack}
-        meta={anyDirty ? <SaveBoundaryPill state="dirty" /> : undefined}
         actions={
           <>
             {detail.rootMissing ? (
@@ -736,7 +941,7 @@ export function WorkspaceDetail({
                     size="small"
                     variant={detail.archived ? "primary" : "quiet"}
                     busy={archiving}
-                    disabled={savingCard !== null}
+                    disabled={saving}
                     data-action="toggle-archive-workspace"
                     onClick={() =>
                       void onToggleArchive({
@@ -786,7 +991,7 @@ export function WorkspaceDetail({
           {
             id: "services",
             label: t("library.subtab.services", "服务与端口"),
-            dirty: servicesDirty,
+            dirty: portRangeDirty || servicesModalDirty,
             badge:
               servicesSummary && servicesSummary.runningCount > 0
                 ? servicesSummary.runningCount
@@ -801,7 +1006,7 @@ export function WorkspaceDetail({
           {
             id: "overview",
             label: t("library.subtab.overview", "概览与清理"),
-            dirty: configAnyDirty,
+            dirty: overviewConfigDirty,
             badge: showOverviewCleanupBadge ? formatByteSize(reclaimableBytes) : undefined,
             badgeTone: showOverviewCleanupBadge ? "warn" : undefined,
           },
@@ -851,10 +1056,11 @@ export function WorkspaceDetail({
         </ConfigSubTabPanel>
 
         <ConfigSubTabPanel id="overview" activeValue={subTab} idPrefix={`${idPrefix}-sub`}>
+          <div ref={overviewCardRef}>
           <ConfigSectionCard
+            dirty={tagsDirty}
             title={t("library.overview.cardTitle", "工作区概览与关联身份")}
             subtitle={t("library.overview.cardSub", "查看运行状态、绑定项目组与关联身份；在此工作区拉起会话时会自动优先预选关联身份。")}
-            badge={<SaveBoundaryPill state="locked" />}
           >
             <PropList
               items={[
@@ -910,10 +1116,10 @@ export function WorkspaceDetail({
             <div className="library-overview-tags">
               <UserTagEditor
                 itemKey={detail.id}
-                userTags={detail.userTags ?? []}
+                userTags={pageDraft.draft.userTags}
                 suggestions={allUserTags}
-                hint={t("library.ws.tagsHint", "仅本机生效，同步出现在工作区选择器与项目组/多身份工作台，升级不覆盖、导出不外泄。")}
-                onSave={handleSaveUserTags}
+                hint={t("library.ws.tagsHintUnified", "随底部「保存」一并落盘本机，同步出现在工作区选择器与项目组/多身份工作台，升级不覆盖、导出不外泄。")}
+                onChange={(nextTags) => pageDraft.patchDraft({ userTags: nextTags })}
               />
             </div>
 
@@ -1023,6 +1229,7 @@ export function WorkspaceDetail({
               ]}
             />
           </ConfigSectionCard>
+          </div>
 
           <div ref={cleanupCardRef}>
             <WorkspaceCleanupPanel
@@ -1040,28 +1247,25 @@ export function WorkspaceDetail({
             />
           </div>
 
+          <div ref={reposCardRef}>
           <ConfigSectionCard
             dirty={reposDirty}
             title={t("library.detail.reposCard", "登记 Git 仓库")}
-            subtitle={t("library.detail.reposSub", "原地增删改登记仓库，原始目录始终保持原位；修改后点击下方「保存」生效。")}
-            count={reposCard.draft.length}
-            badge={
-              detail.rootMissing ? (
-                <SaveBoundaryPill state="locked" />
-              ) : (
-                <SaveBoundaryPill state={reposDirty ? "dirty" : "active"} />
-              )
-            }
+            subtitle={t("library.detail.reposSub", "原地增删改登记仓库，原始目录始终保持原位；修改后点击底部「保存」统一生效。")}
+            count={pageDraft.draft.repos.length}
             actions={
               !detail.rootMissing ? (
                 <>
                   <Button
                     size="small"
                     onClick={() =>
-                      reposCard.setDraft((prev) => [
+                      pageDraft.setDraft((prev) => ({
                         ...prev,
-                        { uid: uidRef.current++, id: "", path: "", defaultBranch: "" },
-                      ])
+                        repos: [
+                          ...prev.repos,
+                          { uid: uidRef.current++, id: "", path: "", defaultBranch: "" },
+                        ],
+                      }))
                     }
                   >
                     {t("library.action.addRepo", "添加仓库")}
@@ -1075,18 +1279,6 @@ export function WorkspaceDetail({
                 </>
               ) : undefined
             }
-            footActions={
-              !detail.rootMissing ? (
-                <CardSaveBar
-                  dirty={reposDirty}
-                  saving={savingCard === "repos"}
-                  canSave={savingCard === null}
-                  changeToken={reposCard.changeToken}
-                  onSave={handleSaveRepos}
-                  onReset={reposCard.reset}
-                />
-              ) : undefined
-            }
           >
             {detail.rootMissing ? (
               <Notice
@@ -1095,10 +1287,10 @@ export function WorkspaceDetail({
               />
             ) : (
               <div className="library-repo-list">
-                {reposCard.draft.length === 0 ? (
+                {pageDraft.draft.repos.length === 0 ? (
                   <p className="sp-meta">{t("library.detail.noReposEdit", "暂无关联仓库，点击右上角「添加仓库」。")}</p>
                 ) : (
-                  reposCard.draft.map((row, idx) => (
+                  pageDraft.draft.repos.map((row, idx) => (
                     <div className="library-repo-card" key={row.uid}>
                       <div className="library-repo-head">
                         <span className="library-repo-title-wrap">
@@ -1122,7 +1314,12 @@ export function WorkspaceDetail({
                           size="small"
                           variant="quiet"
                           className="sp-button--danger"
-                          onClick={() => reposCard.setDraft((prev) => prev.filter((item) => item.uid !== row.uid))}
+                          onClick={() =>
+                            pageDraft.setDraft((prev) => ({
+                              ...prev,
+                              repos: prev.repos.filter((item) => item.uid !== row.uid),
+                            }))
+                          }
                         >
                           {t("library.action.remove", "移除")}
                         </Button>
@@ -1133,13 +1330,14 @@ export function WorkspaceDetail({
                           label={t("library.detail.colRepoId", "仓库 ID")}
                           value={row.id}
                           onChange={(nextId) =>
-                            reposCard.setDraft((prev) =>
-                              prev.map((it) => (it.uid === row.uid ? { ...it, id: nextId } : it)),
-                            )
+                            pageDraft.setDraft((prev) => ({
+                              ...prev,
+                              repos: prev.repos.map((it) => (it.uid === row.uid ? { ...it, id: nextId } : it)),
+                            }))
                           }
                           sourceName={row.persistedId === undefined ? pathBasename(row.path) : undefined}
                           fallbackPrefix="repo"
-                          existingIds={reposCard.draft
+                          existingIds={pageDraft.draft.repos
                             .filter((it) => it.uid !== row.uid)
                             .map((it) => it.id.trim())
                             .filter(Boolean)}
@@ -1159,9 +1357,12 @@ export function WorkspaceDetail({
                             value={row.defaultBranch}
                             placeholder="HEAD"
                             onChange={(e) =>
-                              reposCard.setDraft((prev) =>
-                                prev.map((it) => (it.uid === row.uid ? { ...it, defaultBranch: e.target.value } : it)),
-                              )
+                              pageDraft.setDraft((prev) => ({
+                                ...prev,
+                                repos: prev.repos.map((it) =>
+                                  it.uid === row.uid ? { ...it, defaultBranch: e.target.value } : it,
+                                ),
+                              }))
                             }
                           />
                         </Field>
@@ -1185,9 +1386,10 @@ export function WorkspaceDetail({
                           placeholder="/path/to/git-repo"
                           chooseLabel={t("library.action.chooseDir", "选择目录…")}
                           onChange={(chosen) =>
-                            reposCard.setDraft((prev) =>
-                              prev.map((it) => (it.uid === row.uid ? { ...it, path: chosen } : it)),
-                            )
+                            pageDraft.setDraft((prev) => ({
+                              ...prev,
+                              repos: prev.repos.map((it) => (it.uid === row.uid ? { ...it, path: chosen } : it)),
+                            }))
                           }
                         />
                       </Field>
@@ -1197,47 +1399,30 @@ export function WorkspaceDetail({
               </div>
             )}
           </ConfigSectionCard>
+          </div>
 
-          <WorkspaceSandboxCard
-            detail={detail}
-            sandboxInspect={cleanupInspect?.sandbox}
-            inspectLoading={cleanupLoading}
-            inspectError={cleanupError}
-            draft={sandboxCard.draft}
-            pristine={sandboxPristineRef.current.slice}
-            dirty={sandboxDirty}
-            saving={savingCard === "sandbox"}
-            canSave={savingCard === null}
-            changeToken={sandboxCard.changeToken}
-            onPatchDraft={sandboxCard.patchDraft}
-            onSave={handleSaveSandbox}
-            onReset={sandboxCard.reset}
-            onRetryInspect={() => void loadCleanupInspect(detail.id)}
-          />
+          <div ref={sandboxCardRef}>
+            <WorkspaceSandboxCard
+              detail={detail}
+              sandboxInspect={cleanupInspect?.sandbox}
+              inspectLoading={cleanupLoading}
+              inspectError={cleanupError}
+              draft={pageDraft.draft.sandbox}
+              dirty={sandboxDirty}
+              resetSignal={sandboxResetSeq}
+              onPatchDraft={(patch) =>
+                pageDraft.setDraft((prev) => ({ ...prev, sandbox: { ...prev.sandbox, ...patch } }))
+              }
+              onRetryInspect={() => void loadCleanupInspect(detail.id)}
+            />
+          </div>
 
           <div ref={basicCardRef}>
           <ConfigSectionCard
-            dirty={basicCard.dirty}
+            dirty={basicDirty}
             tone={detail.rootMissing ? "danger" : "default"}
             title={t("library.detail.basicCard", "基础与根目录配置")}
             subtitle={t("library.detail.basicSub", "原始 Git 仓库始终保持原位，此处仅维护工作区登记信息与安全重绑。")}
-            badge={
-              detail.rootMissing && !basicCard.dirty ? (
-                <SaveBoundaryPill state="dirty" label={t("library.pill.rootMissing", "根目录异常")} />
-              ) : (
-                <SaveBoundaryPill state={basicCard.dirty ? "dirty" : "active"} />
-              )
-            }
-            footActions={
-              <CardSaveBar
-                dirty={basicCard.dirty}
-                saving={savingCard === "basic"}
-                canSave={Boolean(basicCard.draft.name.trim()) && savingCard === null}
-                changeToken={basicCard.changeToken}
-                onSave={handleSaveBasic}
-                onReset={basicCard.reset}
-              />
-            }
           >
             <div className="library-config-form">
               <div className="sp-form-row">
@@ -1247,7 +1432,7 @@ export function WorkspaceDetail({
                   required
                   reserveMessageSlot
                   error={
-                    basicSubmitAttempted && !basicCard.draft.name.trim()
+                    basicSubmitAttempted && !pageDraft.draft.name.trim()
                       ? t("library.create.nameRequired", "请填写工作区名称。")
                       : undefined
                   }
@@ -1255,10 +1440,10 @@ export function WorkspaceDetail({
                   <input
                     id={`${idPrefix}-name`}
                     className="sp-input"
-                    value={basicCard.draft.name}
+                    value={pageDraft.draft.name}
                     required
-                    aria-invalid={basicSubmitAttempted && !basicCard.draft.name.trim() ? "true" : undefined}
-                    onChange={(e) => basicCard.patchDraft({ name: e.target.value })}
+                    aria-invalid={basicSubmitAttempted && !pageDraft.draft.name.trim() ? "true" : undefined}
+                    onChange={(e) => pageDraft.patchDraft({ name: e.target.value })}
                   />
                 </Field>
                 {!detail.rootMissing && (
@@ -1266,10 +1451,10 @@ export function WorkspaceDetail({
                     <input
                       id={`${idPrefix}-desc`}
                       className="sp-input"
-                      value={basicCard.draft.description}
+                      value={pageDraft.draft.description}
                       maxLength={500}
                       placeholder={t("library.detail.fieldDescPh", "简要说明该工作区用途")}
-                      onChange={(e) => basicCard.patchDraft({ description: e.target.value })}
+                      onChange={(e) => pageDraft.patchDraft({ description: e.target.value })}
                     />
                   </Field>
                 )}
@@ -1282,12 +1467,12 @@ export function WorkspaceDetail({
                 )}
               >
                 <DirectoryPickerField
-                  value={basicCard.draft.rootPath}
+                  value={pageDraft.draft.rootPath}
                   title={t("library.create.rootTitle", "选择工作区根目录")}
                   placeholder={t("library.create.rootPh", "请选择存放工作区资料与工作树的本地目录")}
                   chooseLabel={t("library.action.chooseDir", "选择目录…")}
                   disabled={detail.activeSessions.length > 0}
-                  onChange={(rootPath) => basicCard.patchDraft({ rootPath })}
+                  onChange={(rootPath) => pageDraft.patchDraft({ rootPath })}
                 />
               </Field>
               {detail.rootMissing && (
@@ -1308,25 +1493,6 @@ export function WorkspaceDetail({
               dirty={cowDirty}
               title={t("library.detail.cowCard", "CoW 策略与导出过滤规则")}
               subtitle={t("library.detail.cowSub", "控制新建 worktree 与资料克隆的零拷贝策略，以及安全导出排除规则。")}
-              badge={
-                detail.rootMissing ? (
-                  <SaveBoundaryPill state="locked" />
-                ) : (
-                  <SaveBoundaryPill state={cowDirty ? "dirty" : "active"} />
-                )
-              }
-              footActions={
-                !detail.rootMissing ? (
-                  <CardSaveBar
-                    dirty={cowDirty}
-                    saving={savingCard === "cow"}
-                    canSave={savingCard === null}
-                    changeToken={cowCard.changeToken}
-                    onSave={handleSaveCow}
-                    onReset={cowCard.reset}
-                  />
-                ) : undefined
-              }
             >
               {detail.rootMissing ? (
                 <Notice
@@ -1340,9 +1506,9 @@ export function WorkspaceDetail({
                       label={t("library.detail.propCow", "CoW 策略")}
                       hideLabel
                       options={cowOptions}
-                      values={[cowCard.draft.cowPolicy]}
+                      values={[pageDraft.draft.cowPolicy]}
                       allowEmpty={false}
-                      onChange={(vals) => cowCard.patchDraft({ cowPolicy: (vals[0] as WorkspaceCowPolicy) || "auto" })}
+                      onChange={(vals) => pageDraft.patchDraft({ cowPolicy: (vals[0] as WorkspaceCowPolicy) || "auto" })}
                     />
                   </Field>
                   <Field
@@ -1353,9 +1519,9 @@ export function WorkspaceDetail({
                     <input
                       id={`${idPrefix}-clone`}
                       className="sp-input sp-input--mono"
-                      value={cowCard.draft.clonePathsText}
+                      value={pageDraft.draft.clonePathsText}
                       placeholder="node_modules, .venv"
-                      onChange={(e) => cowCard.patchDraft({ clonePathsText: e.target.value })}
+                      onChange={(e) => pageDraft.patchDraft({ clonePathsText: e.target.value })}
                     />
                   </Field>
                   <Field
@@ -1369,9 +1535,9 @@ export function WorkspaceDetail({
                     <input
                       id={`${idPrefix}-excludes`}
                       className="sp-input sp-input--mono"
-                      value={cowCard.draft.excludesText}
+                      value={pageDraft.draft.excludesText}
                       placeholder="node_modules, dist, *.log"
-                      onChange={(e) => cowCard.patchDraft({ excludesText: e.target.value })}
+                      onChange={(e) => pageDraft.patchDraft({ excludesText: e.target.value })}
                     />
                   </Field>
                 </div>
@@ -1423,12 +1589,50 @@ export function WorkspaceDetail({
             showGlobalPorts
             readOnly={Boolean(detail.rootMissing)}
             active={subTab === "services"}
+            portRangeDraft={pageDraft.draft.portRange}
+            onPortRangeDraftChange={(next) => {
+              setPortRangeError(null);
+              pageDraft.patchDraft({ portRange: next });
+            }}
+            hidePortRangeSaveBar
+            portRangeError={portRangeError}
+            onPortRangeLoaded={handlePortRangeLoaded}
             onSummaryChange={handleServicesSummaryChange}
-            onDirtyChange={setServicesDirty}
+            onDirtyChange={setServicesModalDirty}
             onStatus={onStatus}
           />
         </ConfigSubTabPanel>
       </div>
+
+      <PageSaveBar
+        mode="edit"
+        dirty={pageConfigDirty}
+        saving={saving}
+        canSave={!saving}
+        dirtySections={dirtySections}
+        errorText={saveError}
+        changeToken={pageDraft.changeToken}
+        onSave={handleSaveAll}
+        onReset={handleResetAll}
+      />
+
+      <ConfirmDialog
+        open={pendingRelaxConfirm !== null}
+        title={t("library.sandbox.relaxTitle", "确认放宽工作区写边界？")}
+        text={pendingRelaxConfirm?.text ?? ""}
+        confirmLabel={t("library.sandbox.relaxConfirm", "确认保存")}
+        cancelLabel={t("library.action.cancel", "取消")}
+        danger={false}
+        busy={saving}
+        onCancel={() => {
+          if (!saving) setPendingRelaxConfirm(null);
+        }}
+        onConfirm={() => {
+          const req = pendingRelaxConfirm;
+          setPendingRelaxConfirm(null);
+          if (req) void executeUnifiedSave(req.payload, req.snap, req.flags);
+        }}
+      />
     </div>
   );
 }
