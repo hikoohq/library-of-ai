@@ -117,14 +117,18 @@ async function findVolumeMountRoot(path: string, dev: number, statPath: VolumeFi
   return path;
 }
 
-function storageCandidates(volumeRoot: string, sampleSourcePath: string, userHomeOnVolume?: string) {
+function storageCandidates(volumeRoot: string, sourcePaths: readonly string[], userHomeOnVolume?: string) {
   if (userHomeOnVolume) return [defaultWorkspacesDirPath(userHomeOnVolume)];
-  const candidates = [join(volumeRoot, DEFAULT_WORKSPACES_DIR_NAME)];
-  const fallbacks: string[] = [];
-  for (let anchor = dirname(sampleSourcePath); anchor !== volumeRoot && containsTargetPath(volumeRoot, anchor); anchor = dirname(anchor)) {
-    fallbacks.push(join(anchor, DEFAULT_WORKSPACES_DIR_NAME));
+  const fallbackDepths = new Map<string, number>();
+  for (const sourcePath of sourcePaths) {
+    for (let anchor = dirname(sourcePath); anchor !== volumeRoot && containsTargetPath(volumeRoot, anchor); anchor = dirname(anchor)) {
+      if (fallbackDepths.has(anchor)) break;
+      fallbackDepths.set(anchor, anchor.split(sep).length);
+    }
   }
-  return candidates.concat(fallbacks.reverse());
+  const fallbacks = [...fallbackDepths].sort(([a, aDepth], [b, bDepth]) =>
+    aDepth - bDepth || (a < b ? -1 : a > b ? 1 : 0));
+  return [join(volumeRoot, DEFAULT_WORKSPACES_DIR_NAME), ...fallbacks.map(([anchor]) => join(anchor, DEFAULT_WORKSPACES_DIR_NAME))];
 }
 
 async function writableStorageParent(candidate: string, home: string, userHome: string, dev: number,
@@ -236,7 +240,7 @@ export async function inspectTargets(home: string, paths: string[], mode: Worksp
     const volumes = await Promise.all([...sourcesByVolume].map(async ([dev, sourcePaths]): Promise<WorkspaceVolumeSuggestion> => {
       const volumeRoot = await findVolumeMountRoot(sourcePaths[0], dev, fs.stat);
       const suggestion: WorkspaceVolumeSuggestion = { volumeRoot, sourcePaths, matchesStorage: dev === storage.dev };
-      for (const candidate of storageCandidates(volumeRoot, sourcePaths[0], dev === homeDev ? userHome : undefined)) {
+      for (const candidate of storageCandidates(volumeRoot, sourcePaths, dev === homeDev ? userHome : undefined)) {
         const storageParent = await writableStorageParent(candidate, home, userHome, dev, excludedRoots, fs);
         if (storageParent) {
           suggestion.suggestedStorageParentDir = storageParent;

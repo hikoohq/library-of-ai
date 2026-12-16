@@ -71,7 +71,8 @@ test('target inspection ranks source volumes and skips registered, overlapping a
   readOnly.add(beta);
   await writeResource(home, 'workspace', 'registered', { name: 'Registered', rootPath: join(alpha, DEFAULT_WORKSPACES_DIR_NAME) });
 
-  const result = await inspectTargets(home, [readOnlySource, local, first, second], 'isolated-copy', join(userHome, 'managed'), runtime);
+  const storage = join(userHome, 'managed');
+  const result = await inspectTargets(home, [readOnlySource, local, first, second], 'isolated-copy', storage, runtime);
   const suggestion = join(alpha, 'projects', 'nested', DEFAULT_WORKSPACES_DIR_NAME);
   assert.deepEqual(result.normalizedTargets.map(row => row.crossVolume), [true, undefined, true, true]);
   assert.deepEqual(result.crossVolume?.crossVolumeSourcePaths, [readOnlySource, first, second]);
@@ -82,4 +83,6 @@ test('target inspection ranks source volumes and skips registered, overlapping a
     { volumeRoot: parse(base).root, sourcePaths: [local], matchesStorage: true, suggestedStorageParentDir: join(userHome, DEFAULT_WORKSPACES_DIR_NAME) },
     { volumeRoot: beta, sourcePaths: [readOnlySource], matchesStorage: false },
   ]);
+  const reversed = await inspectTargets(home, [readOnlySource, local, second, first], 'isolated-copy', storage, runtime);
+  assert.equal(reversed.crossVolume?.suggestedStorageParentDir, suggestion);
 });
