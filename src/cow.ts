@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { copyFile, cp, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, stat, symlink, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
-import { failedPrecondition, invalidArgument } from '@hikoo-core/ai-law-contracts';
+import { failedPrecondition, invalidArgument, isVortexError } from '@hikoo-core/ai-law-contracts';
 import { runProcess } from '@hikoo-core/ai-tide-core';
 import { absent, inside } from './paths.js';
 import type { CowMechanism, CowResult, CowStrategy } from './contract.js';
@@ -26,10 +26,44 @@ export interface CowRuntime {
   sameDevice?: boolean;
   symlinkRewrites?: readonly SymlinkRewrite[];
   forceCopy?: boolean;
+  cp?: typeof cp;
+  copyFile?: typeof copyFile;
 }
 
 export const FORCE_COPY_REASON = 'Workspace CoW policy is set to standard copy.';
 const FALLBACK_CODES = new Set(['EXDEV', 'ENOTSUP', 'EOPNOTSUPP', 'EINVAL', 'ENOSYS', 'EPERM']);
+const specialCopyMessages = new Map([
+  ['ERR_FS_CP_FIFO_PIPE', '无法复制命名管道（FIFO）。'],
+  ['ERR_FS_CP_SOCKET', '无法复制套接字文件。'],
+  ['ERR_FS_CP_SYMLINK_TO_SUBDIRECTORY', '无法将符号链接复制到它指向目录的子目录。'],
+  ['ERR_FS_CP_EINVAL', '无法复制此文件或目录结构。'],
+]);
+
+function wrapCopyError(error: unknown, { srcReal, stage, targetPath, fallbackReason }: {
+  srcReal: string; stage: string; targetPath: string; fallbackReason: string;
+}) {
+  if (isVortexError(error)) return error;
+  const err = error as (NodeJS.ErrnoException & { dest?: string }) | undefined;
+  const fsCode = err?.code;
+  const rawPath = err?.path ?? err?.dest;
+  const stagePath = rawPath && inside(stage, rawPath);
+  const relativePath = stagePath ? relative(stage, rawPath) :
+    rawPath && inside(srcReal, rawPath) ? relative(srcReal, rawPath) : undefined;
+  const specialMessage = fsCode && specialCopyMessages.get(fsCode);
+  const noSpace = fsCode === 'ENOSPC' || fsCode === 'EDQUOT';
+  const copyRoot = noSpace || fsCode === 'EROFS' || (stagePath && !specialMessage) ? targetPath : srcReal;
+  const details = {
+    fsCode, path: relativePath === undefined ? (rawPath ?? copyRoot) : join(copyRoot, relativePath),
+    ...(relativePath && { relativePath }), sourcePath: srcReal, targetPath, fallbackReason,
+  };
+  if (specialMessage) return failedPrecondition(specialMessage, { ...details, code: 'COW_COPY_SPECIAL_FILE' });
+  if (fsCode === 'EACCES' || fsCode === 'EPERM' || fsCode === 'EROFS') {
+    const message = fsCode === 'EROFS' ? '目标存放位置位于只读卷上。' : '无法访问复制所需的文件或目录，请检查读写权限。';
+    return failedPrecondition(message, { ...details, code: 'COW_COPY_PERMISSION_DENIED' });
+  }
+  if (noSpace) return failedPrecondition('目标存放位置空间不足或已达到磁盘配额。', { ...details, code: 'COW_COPY_NO_SPACE' });
+  return failedPrecondition('普通复制失败，请检查问题路径。', { ...details, code: 'COW_COPY_FAILED' });
+}
 
 export async function copyFileCowBestEffort(source: string, target: string): Promise<void> {
   try {
@@ -200,9 +234,11 @@ export async function cowClone(
   const platform = runtime.platform ?? process.platform;
   const run = runtime.run ?? runProcess;
   const stage = join(parentReal, `.hikoo-clone-${randomUUID()}`);
+  const copyPaths = { srcReal, stage, targetPath };
 
   try {
     if (srcStat.isFile()) {
+      const cloneFile = runtime.copyFile ?? copyFile;
       let fallbackReason: string | undefined;
       if (runtime.forceCopy) {
         fallbackReason = FORCE_COPY_REASON;
@@ -214,7 +250,7 @@ export async function cowClone(
         if (!attempt.ok) fallbackReason = attempt.reason;
       } else if (platform === 'linux') {
         try {
-          await copyFile(srcReal, stage, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE_FORCE);
+          await cloneFile(srcReal, stage, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE_FORCE);
         } catch (error) {
           fallbackReason = summarizeFailure(error instanceof Error ? error.message : String(error));
         }
@@ -222,8 +258,12 @@ export async function cowClone(
         fallbackReason = `Native CoW is unavailable on platform "${platform}"; used standard copy.`;
       }
       if (fallbackReason) {
-        await rm(stage, { force: true });
-        await copyFile(srcReal, stage, constants.COPYFILE_EXCL);
+        try {
+          await rm(stage, { force: true });
+          await cloneFile(srcReal, stage, constants.COPYFILE_EXCL);
+        } catch (error) {
+          throw wrapCopyError(error, { ...copyPaths, fallbackReason });
+        }
       }
       await rename(stage, targetPath);
       if (fallbackReason) return { path: targetPath, strategy: 'copy', mechanism: 'standard-copy', fallbackReason };
@@ -253,14 +293,18 @@ export async function cowClone(
       return { path: targetPath, strategy: 'cow', mechanism: attempt.mechanism };
     }
 
-    await rm(stage, { recursive: true, force: true });
-    await cp(srcReal, stage, {
-      recursive: true,
-      force: false,
-      errorOnExist: true,
-      verbatimSymlinks: true,
-      preserveTimestamps: true,
-    });
+    try {
+      await rm(stage, { recursive: true, force: true });
+      await (runtime.cp ?? cp)(srcReal, stage, {
+        recursive: true,
+        force: false,
+        errorOnExist: true,
+        verbatimSymlinks: true,
+        preserveTimestamps: true,
+      });
+    } catch (error) {
+      throw wrapCopyError(error, { ...copyPaths, fallbackReason: attempt.reason });
+    }
     await applySymlinkRewrites(stage, runtime.symlinkRewrites);
     await rename(stage, targetPath);
     return {
@@ -269,7 +313,9 @@ export async function cowClone(
       mechanism: 'standard-copy',
       fallbackReason: attempt.reason,
     };
-  } finally {
-    await rm(stage, { recursive: true, force: true });
+  } catch (error) {
+    // A cleanup failure must not hide the original copy error.
+    await rm(stage, { recursive: true, force: true }).catch(() => {});
+    throw error;
   }
 }

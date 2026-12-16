@@ -240,7 +240,11 @@ export const createLibraryOfAiPlugin = (
       }),
       'workspaces.inspectTargets': rpcMethod({
         access: ownUiOrGroupAccess,
-        input: z.strictObject({ paths: z.array(z.string()).max(MAX_WORKSPACE_CLONED_PATHS), mode: targetModeSchema.optional() }),
+        input: z.strictObject({
+          paths: z.array(z.string()).max(MAX_WORKSPACE_CLONED_PATHS),
+          mode: targetModeSchema.optional(),
+          storageParentDir: z.string().optional(),
+        }),
         handler: input => service.inspectTargets(input),
       }),
       'workspaces.create': rpcMethod({

@@ -2,6 +2,10 @@ import type { ErrorRegistryEntry } from '@hikoo-core/ai-law-contracts';
 
 export const PLUGIN_ERROR_REGISTRY: readonly ErrorRegistryEntry[] = [
   { code: 'CLEANUP_PLAN_CHANGED', ref: 'LB-1002', categories: ['FAILED_PRECONDITION'], retryable: false },
+  { code: 'COW_COPY_FAILED', ref: 'LB-1306', categories: ['FAILED_PRECONDITION'], retryable: false },
+  { code: 'COW_COPY_NO_SPACE', ref: 'LB-1295', categories: ['FAILED_PRECONDITION'], retryable: false },
+  { code: 'COW_COPY_PERMISSION_DENIED', ref: 'LB-1284', categories: ['FAILED_PRECONDITION'], retryable: false },
+  { code: 'COW_COPY_SPECIAL_FILE', ref: 'LB-1273', categories: ['FAILED_PRECONDITION'], retryable: false },
   { code: 'DOCUMENT_TOO_LARGE', ref: 'LB-1015', categories: ['FAILED_PRECONDITION'], retryable: false },
   { code: 'FILE_CONFLICT', ref: 'LB-1020', categories: ['FAILED_PRECONDITION'], retryable: false },
   { code: 'FILE_TOO_LARGE', ref: 'LB-1034', categories: ['FAILED_PRECONDITION'], retryable: false },

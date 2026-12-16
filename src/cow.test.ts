@@ -1,9 +1,13 @@
 import { strict as assert } from 'node:assert';
-import { lstat, mkdir, mkdtemp, readFile, readlink, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
-import { join, parse, relative } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { dirname, join, parse, relative } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import type { PluginHostBridge } from '@hikoo-core/ai-law-contracts';
-import { inspectSourceSymlinks } from './cow.js';
+import { failedPrecondition, type PluginHostBridge } from '@hikoo-core/ai-law-contracts';
+import { cowClone, FORCE_COPY_REASON, inspectSourceSymlinks } from './cow.js';
 import { git } from './git.js';
 import { Workspaces } from './workspaces.js';
 
@@ -36,6 +40,80 @@ async function assertLink(path: string, target: string) {
   assert.equal((await lstat(path)).isSymbolicLink(), true);
   assert.equal(await readlink(path), target);
 }
+
+async function copyFixture(t: TestContext) {
+  const base = await mkdtemp(join(tmpdir(), 'cow-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const source = join(base, 'src');
+  await mkdir(source);
+  return { source, srcReal: await realpath(source), targetPath: join(base, 'out', 'clone') };
+}
+
+test('fallback reports the source paths of real named pipes and Unix sockets', { skip: process.platform === 'win32' }, async t => {
+  const { source, srcReal, targetPath } = await copyFixture(t);
+  const pipe = join(source, 'pipe');
+  execFileSync('mkfifo', [pipe]);
+  const expectSpecial = (fsCode: string, relativePath: string) => assert.rejects(
+    cowClone(source, targetPath, { forceCopy: true }),
+    { code: 'FAILED_PRECONDITION', details: { code: 'COW_COPY_SPECIAL_FILE', fsCode, path: join(srcReal, relativePath),
+      relativePath, sourcePath: srcReal, targetPath, fallbackReason: FORCE_COPY_REASON } },
+  );
+  await expectSpecial('ERR_FS_CP_FIFO_PIPE', 'pipe');
+  await unlink(pipe);
+  await t.test('Unix socket', async () => {
+    const server = createServer().listen(join(source, 'socket'));
+    await once(server, 'listening');
+    try {
+      await expectSpecial('ERR_FS_CP_SOCKET', 'socket');
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+  assert.deepEqual(await readdir(dirname(targetPath)), []);
+});
+
+test('single-file fallback reports a real read permission failure', {
+  skip: process.platform === 'win32' || process.getuid?.() === 0,
+}, async t => {
+  const { source, srcReal, targetPath } = await copyFixture(t);
+  await writeFile(join(source, 'denied'), 'data', { mode: 0o000 });
+  const sourcePath = join(srcReal, 'denied');
+  await assert.rejects(cowClone(sourcePath, targetPath, { forceCopy: true }), {
+    code: 'FAILED_PRECONDITION',
+    details: { code: 'COW_COPY_PERMISSION_DENIED', fsCode: 'EACCES', path: sourcePath,
+      sourcePath, targetPath, fallbackReason: FORCE_COPY_REASON },
+  });
+  assert.deepEqual(await readdir(dirname(targetPath)), []);
+});
+
+test('directory fallback classifies native errors and removes partial copies', async t => {
+  const { source, srcReal, targetPath } = await copyFixture(t);
+  const relativePath = join('nested', 'file');
+  for (const [fsCode, code, side] of [
+    ['ERR_FS_CP_SYMLINK_TO_SUBDIRECTORY', 'COW_COPY_SPECIAL_FILE', 'source'],
+    ['ERR_FS_CP_EINVAL', 'COW_COPY_SPECIAL_FILE', 'source'],
+    ['ENOSPC', 'COW_COPY_NO_SPACE', 'target'],
+    ['EROFS', 'COW_COPY_PERMISSION_DENIED', 'target'],
+    ['EIO', 'COW_COPY_FAILED', 'source'],
+  ]) {
+    await t.test(fsCode, async () => {
+      await assert.rejects(cowClone(source, targetPath, {
+        forceCopy: true,
+        cp: async (_, stage) => {
+          const dest = join(String(stage), relativePath);
+          await mkdir(dirname(dest), { recursive: true });
+          const path = fsCode === 'EROFS' ? undefined
+            : fsCode.startsWith('ERR_FS_CP_') ? dest : join(srcReal, relativePath);
+          throw Object.assign(new Error(fsCode), { code: fsCode, path, dest });
+        },
+      }), { code: 'FAILED_PRECONDITION', details: { code, fsCode, path: join(side === 'source' ? srcReal : targetPath, relativePath),
+        relativePath, sourcePath: srcReal, targetPath, fallbackReason: FORCE_COPY_REASON } });
+      assert.deepEqual(await readdir(dirname(targetPath)), []);
+    });
+  }
+  const error = failedPrecondition('copy rejected');
+  await assert.rejects(cowClone(source, targetPath, { forceCopy: true, cp: async () => { throw error; } }), actual => actual === error);
+});
 
 test('source inspection requires a strict ancestor to preserve relative sibling links', async t => {
   const { base, root, repo, sibling } = await fixture(t);

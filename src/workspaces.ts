@@ -1,7 +1,7 @@
 import { lstat, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path';
 import { failedPrecondition, hasAsciiWorkspaceSlug, invalidArgument, isValidHikooId, isVortexError, notFound, type CoreIdentityItem, type GlobalHistorianConfig,
-  type IdentitiesListResult, type PluginHostBridge, type PluginLogger, type WorkspaceServicesRpc } from '@hikoo-core/ai-law-contracts';
+  type IdentitiesListResult, type PluginHostBridge, type PluginLogger, type WorkspaceInspectTargetsInput, type WorkspaceServicesRpc } from '@hikoo-core/ai-law-contracts';
 import { canonicalSandboxPath, createWorkspace, createWorkspaceInDefaultDir, findAvailableWorkspaceId, inspectRelayCleanupGuard, MAX_WORKSPACE_CLONED_PATHS, normalizeUserTags, otherWorkspaceLocations, readCatalog, readDefaultWorkspacesDir, readGlobalHistorianConfig, readGroup, readResource, readUserTagsFile, readWorkspaceFile,
   removeResource, resolveEffectiveHistorianConfig, resolveResourceUserTags, resolveSessionRoute, resolveWorkspaceArchived, resolveWorkspaceExtraWritePaths,
   validateDefaultWorkspacesDir, validateWorkspaceFile, validateWorkspaceSandboxPolicy, workspaceLocationPaths, workspacePaths, workspaceRelativePath, worktreePath, writeGroup, writeResource, writeWorkspaceFile,
@@ -15,7 +15,7 @@ import { legacyWorkspaceCleanup } from './workspace-cleanup.js';
 import { cloneProvenance, relativeTo } from './workspace-tree.js';
 import { containsTargetPath, inspectTargets, reservedTargetNames, reserveTargetName, scanTargetRepositories, targetPathsOverlap } from './target-inspector.js';
 import type { ActiveSession, LaunchIdentitiesResponse, LaunchIdentityRouteMode, WorkspaceAdapterCapabilities, WorkspaceCreateInput,
-  WorkspaceDetailData as WorkspaceDetail, WorkspaceGroupSummary, WorkspaceIdentitySummary, WorkspaceInspectTargetsResult, WorkspaceTargetMode } from './contract.js';
+  WorkspaceDetailData as WorkspaceDetail, WorkspaceGroupSummary, WorkspaceIdentitySummary, WorkspaceInspectTargetsResult } from './contract.js';
 
 export type { WorkspaceGroupSummary };
 
@@ -214,13 +214,17 @@ export class Workspaces {
     }
     return this.detail(entry, location.root, location.document);
   }
-  inspectTargets({ paths, mode }: { paths: string[]; mode?: WorkspaceTargetMode }) {
-    return inspectTargets(this.home, paths, mode);
+  inspectTargets({ paths, mode, storageParentDir }: WorkspaceInspectTargetsInput) {
+    return inspectTargets(this.home, paths, mode, storageParentDir);
   }
   private async createTargets(input: WorkspaceCreateInput, rootPath: string | undefined, afterRegister?: (id: string) => Promise<void>) {
     const targets = input.targets ?? [];
     const mode = input.targetMode ?? 'isolated-copy';
-    const inspected = await this.inspectTargets({ paths: targets.map(target => target.sourcePath), mode });
+    const storageParentDir = input.storageParentDir;
+    const inspected = await this.inspectTargets({
+      paths: targets.map(target => target.sourcePath), mode,
+      storageParentDir: storageParentDir ?? (rootPath ? dirname(rootPath) : undefined),
+    });
     const firstError = inspected.errors[0];
     if (firstError?.code === 'TARGET_NOT_FOUND') throw notFound(firstError.message,
       { sourcePath: firstError.sourcePath, errors: inspected.errors });
@@ -247,7 +251,6 @@ export class Workspaces {
       if (!names.has(row.sourcePath)) names.set(row.sourcePath, reserveTargetName(row.suggestedName, used));
     }
 
-    const storageParentDir = input.storageParentDir;
     const single = rows.length === 1 ? rows[0].sourcePath : undefined;
     const direct = mode === 'in-place' && storageParentDir === undefined && single &&
       (rootPath === undefined || await realpath(rootPath).catch(() => undefined) === single) ? single : undefined;

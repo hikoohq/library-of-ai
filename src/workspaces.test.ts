@@ -401,7 +401,8 @@ test('target inspection resolves aliases, describes nested choices and creates i
   await symlink(a, alias, 'junction');
   await writeFile(join(a, 'source.txt'), 'original');
   const call = await activate(t, home);
-  const inspect = (paths: string[], mode?: string) => call<WorkspaceInspectTargetsResult>('workspaces.inspectTargets', { paths, mode }, groups);
+  const inspect = (paths: string[], mode?: string, storageParentDir?: string) =>
+    call<WorkspaceInspectTargetsResult>('workspaces.inspectTargets', { paths, mode, storageParentDir }, groups);
   const result = await inspect([mono, child, aggregate, a, alias, b, linked, home, join(base, 'missing')]);
   const target = (path: string) => result.normalizedTargets.find(row => row.sourcePath === path);
   assert.equal(target(mono)?.relation, 'monorepo-parent');
@@ -413,6 +414,9 @@ test('target inspection resolves aliases, describes nested choices and creates i
   assert.ok(result.warnings.length);
   assert.deepEqual(result.errors.map(error => error.code), ['TARGET_GIT_POINTER', 'TARGET_PROTECTED', 'TARGET_NOT_FOUND']);
   assert.deepEqual((await inspect([linked], 'in-place')).errors, []);
+  const sameVolume = await inspect([a], 'isolated-copy', storageParentDir);
+  assert.equal(sameVolume.crossVolume, undefined);
+  assert.equal(sameVolume.normalizedTargets[0].crossVolume, undefined);
   const create = (targets: string[], overrides = {}) => call<{ id: string; rootPath: string }>('workspaces.create', {
     name: 'Project', targets: targets.map(sourcePath => ({ sourcePath })), storageParentDir, ...overrides,
   }, groups);
