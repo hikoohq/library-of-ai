@@ -1,41 +1,57 @@
-# 友AI之馆 · Library of AI
+简体中文 | [English](./README_EN.md)
 
-Hikoo 工作区插件。依赖 AI之卷的开放格式和 AI之座的活动会话能力，单独开窗，不搬动原始项目。
+[![Hikoo](https://img.shields.io/badge/Project-Hikoo-blue)](https://github.com/hikoohq/hikoo)
+[![Releases](https://img.shields.io/badge/Desktop-Releases-blue)](https://github.com/hikoohq/hikoo/releases)
+[![Website](https://img.shields.io/badge/Hikoo-Website-555)](https://hikoohq.com)
+[![License](https://img.shields.io/badge/License-AGPL--3.0--only-green)](./LICENSE)
+
+# 友AI之馆 · Library of AI — 开放工作区与 Git Worktree
+
+友AI之馆管理 Hikoo 工作区中的现有仓库和本地文件。它可以在 Hikoo 主应用中使用，也提供独立桌面窗口。
+
+## 核心能力
+
+- 用开放工作区元数据登记现有目录与仓库，保留原有文件位置。
+- 通过 Git 分支与 Worktree 隔离并行任务。在文件系统支持时用写时复制加快准备，并可配置沙箱的写入范围。
+- 浏览和编辑工作区文件树，将可移除文件移入回收站。
+- 工作区清理前先检查目标，拦截涉及活跃会话或含未提交改动的 Worktree。
+- 导出选定工作区内容，默认排除工作区内的 Harness 数据目录、本地浏览器数据以及指向工作区外的链接，并可另设排除规则。
 
 ## 下载安装
 
-友AI之馆（Library of AI）既内置于 **Hikoo** 主应用，也提供独立桌面应用安装包（`Library-of-AI-*`），请前往 [Hikoo Releases](https://github.com/hikoohq/hikoo/releases) 或 [Hikoo 官网下载页](https://hikoohq.com/download) 下载（macOS / Windows / Linux）。
+从 [Hikoo Releases](https://github.com/hikoohq/hikoo/releases) 或 [Hikoo 下载页](https://hikoohq.com/download) 选择适合系统与架构的安装包。独立窗口请选择文件名以 `Library-of-AI-` 开头的安装包。在 Hikoo 内使用时选择 `Hikoo-` 主应用安装包。
 
-> 所有 6 款 Hikoo 桌面应用均统一由 [`hikoohq/hikoo`](https://github.com/hikoohq/hikoo/releases) 发版，本仓不单独重复上传安装包。
+Hikoo 的六款桌面应用统一在 `hikoohq/hikoo` 发布，本仓提供插件源码。
 
-```text
-src/
-├─ workspaces.ts  登记、修改、清理和能力调用
-├─ git.ts         Git 分支、worktree 与改动检查
-├─ export.ts      选中内容、链接与敏感目录过滤
-└─ plugin.ts      workspaces 能力与调用权限
-ui/              AI的织者列表/详情及表单抽屉
-```
+## 从源码构建
 
-所有方法通过宿主、插件或本插件窗口调用。ID 使用开放规范的小写资源 ID，目录由宿主选择器提供。
+使用 Git、Node.js 22.12 或更新版本与 pnpm 10.31.0。从本仓根目录开始。
 
-| 方法 | 参数 |
-| --- | --- |
-| `workspaces.list` | `{}` |
-| `workspaces.get` | `{workspaceId}` |
-| `workspaces.create` | `{id?, name, rootPath, repos}` |
-| `workspaces.update` | `{workspaceId, name?, repos?}` |
-| `branches.create` | `{workspaceId, repoId, name, from?}` |
-| `worktrees.create` | `{workspaceId, memberId, repoId, branch}`（已存在的本地分支） |
-| `worktrees.list` | `{workspaceId}` |
-| `worktrees.remove` | `{workspaceId, memberId, repoId}` |
-| `workspaces.export` | `{workspaceId, selections, destination}`（相对路径数组、已存在的绝对目标目录） |
-| `workspaces.cleanup` | `{workspaceId}` |
+1. 在相邻目录检出底座，以 `vortex.ref` 指定的提交为准。已有相邻副本时跳过克隆。
 
-清理和删除 worktree 拒绝活动成员或任何 Git 改动（包含未跟踪文件），在错误详情中给出清单。删除用 Git 正常执行，不强制删除。清理保留原始仓库、根目录文档及其他文件。
+   ```sh
+   git clone https://github.com/hikoohq/vortex-of-ai.git ../vortex-of-ai
+   git -C ../vortex-of-ai checkout --detach "$(cat vortex.ref)"
+   ```
 
-`workspaces.get` 同时返回 `activeSessions` 和含 `changes` 的 `worktrees`；页面先列出阻挡项，后台在实际清理时重新检查。
+2. 在相邻的 `vortex-of-ai` 目录安装依赖并构建底座。
 
-导出不覆盖目标文件，不保留外部链接；内部链接复制内容，循环链接跳过。成员 Harness 目录和当前开放目录中的浏览器资料始终排除。工作区目录中的特殊文件或不安全的目标目录会报错。
+   ```sh
+   (cd ../vortex-of-ai && pnpm install --frozen-lockfile && pnpm run build)
+   ```
 
-开发：`pnpm install --frozen-lockfile`、`pnpm typecheck`、`pnpm build`、`pnpm test`、`pnpm check:boundaries`。实际 Git/文件测试在本仓 `.tmp` 创建并回收自己的目录。签名发行：`pnpm pack:release -- --key <Ed25519-private.pem> --out <output>`；私钥不可提交。
+3. 在本仓安装依赖并构建插件与界面产物。
+
+   ```sh
+   pnpm install --frozen-lockfile && pnpm run build
+   ```
+
+运行 `pnpm run verify` 检查仓库健康、类型与依赖边界，并执行测试。
+
+单独运行时可用 `pnpm run build` 构建插件、`pnpm run typecheck` 检查类型、`pnpm run test` 运行测试，或用 `pnpm run check:boundaries` 检查依赖边界。
+
+## 相关仓库与许可
+
+- [Hikoo 主仓](https://github.com/hikoohq/hikoo) 提供产品总览与桌面发版。
+- [Vortex of AI](https://github.com/hikoohq/vortex-of-ai) 提供桌面基座与插件运行时。
+- 本仓采用 [AGPL-3.0-only](./LICENSE) 许可。
