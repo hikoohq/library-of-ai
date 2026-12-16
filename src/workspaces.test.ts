@@ -530,6 +530,47 @@ test('workspace creation rolls back a partial copy and a failed tag write', asyn
   assert.equal(await readWorkspaceFile(first), undefined);
 });
 
+test('multi-target isolated-copy preserves relative symlinks between sibling repos under the same parent while rejecting forbidden escapes', async t => {
+  const base = await realpath(await temporary(t)), home = join(base, 'home'), storageParentDir = join(base, 'managed');
+  const groupDir = join(base, 'rc');
+  const coreRepo = join(groupDir, 'vortex-of-ai'), appRepo = join(groupDir, 'path-of-ai');
+  const outsideFile = join(base, 'outside.txt');
+  await mkdir(join(coreRepo, 'packages', 'ui'), { recursive: true });
+  await mkdir(join(appRepo, 'node_modules', '@hikoo-core'), { recursive: true });
+  await mkdir(home, { recursive: true });
+  await writeFile(join(coreRepo, 'packages', 'ui', 'index.js'), 'export const ok = true;\n');
+  await writeFile(join(appRepo, 'README.md'), '# app\n');
+  await writeFile(outsideFile, 'secret\n');
+  for (const repo of [coreRepo, appRepo]) {
+    await git(repo, ['init', '-q']);
+    await git(repo, ['config', 'user.email', 'test@example.com']);
+    await git(repo, ['config', 'user.name', 'Test']);
+    await git(repo, ['add', '.']);
+    await git(repo, ['commit', '-qm', 'init']);
+  }
+  await symlink('../../../vortex-of-ai/packages/ui', join(appRepo, 'node_modules', '@hikoo-core', 'ui'));
+  const call = await activate(t, home);
+  const { rootPath } = await call<{ id: string; rootPath: string }>('workspaces.create', {
+    name: 'MultiRepo',
+    targets: [{ sourcePath: coreRepo }, { sourcePath: appRepo }],
+    targetMode: 'isolated-copy',
+    storageParentDir,
+  });
+  const linked = await realpath(join(rootPath, 'path-of-ai', 'node_modules', '@hikoo-core', 'ui', 'index.js'));
+  assert.equal(linked, join(rootPath, 'vortex-of-ai', 'packages', 'ui', 'index.js'));
+
+  // A symlink escaping above the sibling parent (or into Hikoo home) must still be rejected.
+  const badRepo = join(groupDir, 'bad-repo');
+  await mkdir(badRepo, { recursive: true });
+  await symlink('../../outside.txt', join(badRepo, 'escape'));
+  await assert.rejects(call('workspaces.create', {
+    name: 'Escaping',
+    targets: [{ sourcePath: badRepo }],
+    targetMode: 'isolated-copy',
+    storageParentDir,
+  }), /escaping its directory/);
+});
+
 test('in-place and old workspaces keep original content out of cleanup and multi-target mounts record write scope', async t => {
   const base = await realpath(await temporary(t)), home = join(base, 'home'), source = join(base, 'source');
   await mkdir(source);

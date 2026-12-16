@@ -263,12 +263,18 @@ export class Workspaces {
       const clonedPaths: NonNullable<WorkspaceFile['clonedPaths']> = [];
       const mountedPaths: string[] = [];
       const repoIds = new Set(names.values());
+      const homeReal = await realpath(this.home).catch(() => resolve(this.home));
+      const wsHikooReal = await realpath(workspacePaths(root).hikoo).catch(() => workspacePaths(root).hikoo);
       for (const row of rows) {
         const source = row.sourcePath;
         const targetName = names.get(source)!;
         if (mode === 'isolated-copy') {
           const target = join(root, targetName);
-          const symlinkRewrites = await inspectSourceSymlinks(source, { requireSelfContainedGit: true });
+          const symlinkRewrites = await inspectSourceSymlinks(source, {
+            requireSelfContainedGit: true,
+            allowedSymlinkRoot: dirname(source),
+            forbiddenRoots: [homeReal, wsHikooReal],
+          });
           await cowClone(source, target, { symlinkRewrites });
           clonedPaths.push({ path: targetName, clonedFrom: source, clonedAt: new Date().toISOString() });
           await this.addTargetRepos(row, target, targetName, true, repos, repoIds);
