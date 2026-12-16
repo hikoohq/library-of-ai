@@ -1271,7 +1271,6 @@ export function LibraryApp() {
       <section
         className="library-shell"
         id="panel"
-        inert={modalOpen}
         onFocusCapture={(event) => {
           if (!modalOpen && event.target instanceof HTMLElement) {
             lastPanelFocusRef.current = event.target;

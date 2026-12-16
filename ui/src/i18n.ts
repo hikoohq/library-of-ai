@@ -117,7 +117,7 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.subtab.filesSessions": { "zh-CN": "目录与会话", en: "Files & Sessions" },
   "library.detail.sessionsCard": { "zh-CN": "活跃会话与快捷入口", en: "Active Sessions & Shortcuts" },
   "library.detail.sessionsSub": { "zh-CN": "查看当前成员会话、项目组关联与忆庭配置入口。", en: "Inspect running sessions, group binding, and workspace shortcuts." },
-  "library.detail.reposSub": { "zh-CN": "原地增删改登记仓库，原始目录始终保持原位；修改后点击下方「保存」生效。", en: "Edit registered Git repositories in place. Original folders stay untouched; click Save below to persist." },
+  "library.detail.reposSub": { "zh-CN": "原地增删改登记仓库，原始目录始终保持原位；修改后点击底部「保存」统一生效。", en: "Edit registered Git repositories in place. Original folders stay untouched; click Save in the bottom bar to persist." },
   "library.detail.rootMissingLocked": { "zh-CN": "原工作区根目录无法访问，请先在「概览与清理」重绑根目录后再编辑此区块。", en: "Workspace root is inaccessible. Rebind the root path in Overview & Cleanup first." },
 
   "library.detail.basicCard": { "zh-CN": "基础与根目录配置", en: "Workspace Basics & Root Path" },
@@ -894,7 +894,6 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.dirty.tags": { "zh-CN": "我的标签", en: "My Tags" },
   "library.dirty.portRange": { "zh-CN": "工作区端口段", en: "Workspace Port Range" },
   "library.sandbox.shortTitle": { "zh-CN": "写边界沙箱", en: "Write Sandbox" },
-  "library.detail.savedAll": { "zh-CN": "工作区配置已保存。", en: "Workspace settings saved." },
   "library.ws.tagsHintUnified": {
     "zh-CN": "随底部「保存」一并落盘本机，同步出现在工作区选择器与项目组/多身份工作台，升级不覆盖、导出不外泄。",
     en: "Saved locally via the bottom save bar and synced across workspace selectors and workbenches. Never overwritten on upgrade or leaked on export.",

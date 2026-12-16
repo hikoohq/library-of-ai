@@ -118,6 +118,7 @@ export const HistorianTab = memo(function HistorianTab({
   const identityDraft = usePageDraftState(savedIdentityKey, {
     entityKey: state ? "library-global-historian-identity" : "loading",
   });
+  const { reset: resetIdentityDraft, setDraft: setIdentityDraft } = identityDraft;
   const identityDirty = Boolean(state && identityDraft.dirty);
 
   useEffect(() => {
@@ -133,15 +134,15 @@ export const HistorianTab = memo(function HistorianTab({
   useEffect(() => {
     if (discardSignal === lastDiscardRef.current) return;
     lastDiscardRef.current = discardSignal;
-    identityDraft.reset();
+    resetIdentityDraft();
     setIdentitySaveError(null);
-  }, [discardSignal, identityDraft]);
+  }, [discardSignal, resetIdentityDraft]);
 
   const handleIdentityChange = useCallback(
     (nextKey: string) => {
-      identityDraft.setDraft(nextKey);
+      setIdentityDraft(nextKey);
     },
-    [identityDraft],
+    [setIdentityDraft],
   );
 
   const hydrateJobSnapshot = useCallback(

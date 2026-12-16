@@ -35,12 +35,13 @@ async function activate(t: TestContext, home: string, bridge = host, module = en
   return async <T>(method: string, params = {}, caller = ui) => await plugin.methods![method](params, caller) as T;
 }
 
-test('workspace save validates the whole draft and restores settings if Core rejects the port write', async t => {
+test('workspace save validates the whole draft and preserves the Core error during local recovery', async t => {
   const base = await temporary(t), home = join(base, 'home'), root = join(base, 'workspace'), workspaceId = 'lab';
+  const movedRoot = join(base, 'moved'), portError = unavailable('Port range unavailable.');
   await mkdir(root);
   await createWorkspace(home, { id: workspaceId, name: 'Lab', rootPath: root, repos: [] });
   const methods: string[] = [];
-  let rejectPortWrite = false;
+  let portFailure: 'unavailable' | 'workspace-moved' | undefined;
   const call = await activate(t, home, { ...host, async callCapability<T>(capability: string, method: string, params?: Record<string, unknown>) {
     if (method === 'tags.set') {
       assert.equal(capability, 'hikoo.core');
@@ -53,7 +54,8 @@ test('workspace save validates the whole draft and restores settings if Core rej
     if (method === 'workspace.services.save') {
       assert.equal(capability, 'hikoo.core');
       methods.push(method);
-      if (rejectPortWrite) throw unavailable('Port range unavailable.');
+      if (portFailure === 'workspace-moved') await rename(root, movedRoot);
+      if (portFailure) throw portError;
       const workspace = (await readWorkspaceFile(root))!;
       const portRange = params?.portRange as WorkspacePortRange | null;
       await writeWorkspaceFile(root, { ...workspace, portRange: portRange ?? undefined });
@@ -78,13 +80,14 @@ test('workspace save validates the whole draft and restores settings if Core rej
   assert.deepEqual([saved.name, saved.userTags, saved.workspace.historian, saved.workspace.portRange],
     ['Renamed', ['one'], { enabled: false, repoDocsRelPath: 'knowledge' }, portRange]);
   assert.deepEqual(await get(), saved);
-  rejectPortWrite = true;
-  await assert.rejects(update({ name: 'Unusable', historian: null, portRange: null, userTags: ['failed'] }), { code: 'UNAVAILABLE' });
+  portFailure = 'unavailable';
+  await assert.rejects(update({ historian: null, portRange: null }), error => error === portError);
   assert.deepEqual(await get(), saved);
-  rejectPortWrite = false;
+  portFailure = undefined;
   const cleared = await update({ historian: null, portRange: null, userTags: [] });
   assert.deepEqual([cleared.workspace.historian, cleared.workspace.portRange, cleared.userTags], [undefined, undefined, []]);
-  await rename(root, join(base, 'moved'));
+  portFailure = 'workspace-moved';
+  await assert.rejects(update({ description: 'Failed draft', portRange }), error => error === portError);
   const missing = await update({ userTags: ['missing-root'] });
   assert.deepEqual([missing.rootMissing, missing.userTags], [true, ['missing-root']]);
   await assert.rejects(update({ userTags: ['blocked'], name: 'Blocked' }));

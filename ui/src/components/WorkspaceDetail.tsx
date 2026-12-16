@@ -314,7 +314,6 @@ export function WorkspaceDetail({
     setSaveError(null);
     setPortRangeError(null);
     setPendingRelaxConfirm(null);
-    setLoadedPortRange(null);
   }, [detail.id]);
   const [cleanupInspect, setCleanupInspect] = useState<WorkspaceCleanupInspectResponse | null>(null);
   const cleanupInspectRef = useRef(cleanupInspect);
@@ -515,8 +514,48 @@ export function WorkspaceDetail({
     entityKey: detail.id,
     isEqual: (a, b) => sameWorkspacePageDraft(a, b, Boolean(detail.rootMissing)),
   });
+  const { setDraft: setPageDraft, reset: resetPageDraft } = pageDraft;
   const latestDraftRef = useRef(pageDraft.draft);
   latestDraftRef.current = pageDraft.draft;
+  const lastMissingBaselineRef = useRef<{ id: string; baseline: WorkspacePageDraft } | null>(null);
+  const awaitingRecoveryPortRangeRef = useRef<string | null>(null);
+  if (detail.rootMissing) {
+    lastMissingBaselineRef.current = { id: detail.id, baseline: pageDraft.baseline };
+    awaitingRecoveryPortRangeRef.current = null;
+  } else if (lastMissingBaselineRef.current && lastMissingBaselineRef.current.id !== detail.id) {
+    lastMissingBaselineRef.current = null;
+    awaitingRecoveryPortRangeRef.current = null;
+  }
+
+  useEffect(() => {
+    if (detail.rootMissing) return;
+    const prevMissing = lastMissingBaselineRef.current;
+    if (!prevMissing || prevMissing.id !== detail.id) return;
+    lastMissingBaselineRef.current = null;
+    const prevBase = prevMissing.baseline;
+    if (detail.workspace.portRange === undefined && !(loadedPortRange && loadedPortRange.workspaceId === detail.id)) {
+      awaitingRecoveryPortRangeRef.current = detail.id;
+    } else {
+      awaitingRecoveryPortRangeRef.current = null;
+    }
+    setPageDraft((prev) => ({
+      ...serverDraft,
+      name: prev.name !== prevBase.name ? prev.name : serverDraft.name,
+      rootPath: prev.rootPath !== prevBase.rootPath ? prev.rootPath : serverDraft.rootPath,
+      userTags: !sameList(prev.userTags, prevBase.userTags) ? prev.userTags : serverDraft.userTags,
+    }));
+  }, [detail.id, detail.rootMissing, detail.workspace.portRange, loadedPortRange, serverDraft, setPageDraft]);
+
+  useEffect(() => {
+    if (detail.rootMissing) return;
+    if (awaitingRecoveryPortRangeRef.current !== detail.id) return;
+    if (!loadedPortRange || loadedPortRange.workspaceId !== detail.id) return;
+    awaitingRecoveryPortRangeRef.current = null;
+    const nextPortRange = formatPortRangeDraft(loadedPortRange.range);
+    setPageDraft((prev) =>
+      samePortRangeDraft(prev.portRange, nextPortRange) ? prev : { ...prev, portRange: nextPortRange },
+    );
+  }, [detail.id, detail.rootMissing, loadedPortRange, setPageDraft]);
 
   useEffect(() => {
     setSaveError(null);
@@ -530,6 +569,11 @@ export function WorkspaceDetail({
   const reposDirty = !rootMissing && !sameRepoRows(pageDraft.draft.repos, pageDraft.baseline.repos);
   const sandboxDirty = !rootMissing && !sameSandbox(pageDraft.draft.sandbox, pageDraft.baseline.sandbox);
   const portRangeDirty = !rootMissing && !samePortRangeDraft(pageDraft.draft.portRange, pageDraft.baseline.portRange);
+  const livePortRangeError = useMemo(() => {
+    if (rootMissing || !portRangeDirty) return null;
+    const check = validatePortRangeDraft(pageDraft.draft.portRange.start, pageDraft.draft.portRange.end);
+    return check.ok ? null : check.error;
+  }, [pageDraft.draft.portRange.end, pageDraft.draft.portRange.start, portRangeDirty, rootMissing]);
   const overviewConfigDirty = basicDirty || tagsDirty || cowDirty || reposDirty || sandboxDirty;
   const pageConfigDirty = pageDraft.dirty;
   const anyDirty = pageConfigDirty || filesEditorDirty || servicesModalDirty;
@@ -663,11 +707,6 @@ export function WorkspaceDetail({
       setReposSubmitAttempted(false);
       setPortRangeError(null);
       onSaved(updated);
-      toast.push({
-        tone: "ok",
-        text: t("library.detail.savedAll", "工作区配置已保存。"),
-        sound: "knock",
-      });
       if (flags.rootPath || flags.repos || flags.sandbox) {
         void loadCleanupInspect(workspaceId);
       }
@@ -857,8 +896,8 @@ export function WorkspaceDetail({
     setBasicSubmitAttempted(false);
     setReposSubmitAttempted(false);
     setSandboxResetSeq((n) => n + 1);
-    pageDraft.reset();
-  }, [pageDraft]);
+    resetPageDraft();
+  }, [resetPageDraft]);
 
   const handleRefreshAll = useCallback(() => {
     onRefresh();
@@ -1591,11 +1630,12 @@ export function WorkspaceDetail({
             active={subTab === "services"}
             portRangeDraft={pageDraft.draft.portRange}
             onPortRangeDraftChange={(next) => {
+              awaitingRecoveryPortRangeRef.current = null;
               setPortRangeError(null);
               pageDraft.patchDraft({ portRange: next });
             }}
             hidePortRangeSaveBar
-            portRangeError={portRangeError}
+            portRangeError={portRangeError ?? livePortRangeError}
             onPortRangeLoaded={handlePortRangeLoaded}
             onSummaryChange={handleServicesSummaryChange}
             onDirtyChange={setServicesModalDirty}

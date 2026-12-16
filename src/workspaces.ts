@@ -4,7 +4,7 @@ import { failedPrecondition, hasAsciiWorkspaceSlug, invalidArgument, isValidHiko
   type IdentitiesListResult, type PluginHostBridge, type PluginLogger, type WorkspaceInspectTargetsInput, type WorkspacePortRange, type WorkspaceServicesRpc } from '@hikoo-core/ai-law-contracts';
 import { canonicalSandboxPath, createWorkspace, createWorkspaceInDefaultDir, findAvailableWorkspaceId, inspectRelayCleanupGuard, MAX_WORKSPACE_CLONED_PATHS, normalizeUserTags, otherWorkspaceLocations, readCatalog, readDefaultWorkspacesDir, readGlobalHistorianConfig, readGroup, readResource, readUserTagsFile, readWorkspaceFile,
   removeResource, resolveEffectiveHistorianConfig, resolveResourceUserTags, resolveSessionRoute, resolveWorkspaceArchived, resolveWorkspaceExtraWritePaths,
-  userTagKey, validateDefaultWorkspacesDir, validateWorkspaceFile, validateWorkspaceHistorianConfig, validateWorkspacePortRange, validateWorkspaceSandboxPolicy,
+  validateDefaultWorkspacesDir, validateWorkspaceFile, validateWorkspaceHistorianConfig, validateWorkspacePortRange, validateWorkspaceSandboxPolicy,
   workspaceLocationPaths, workspacePaths, workspaceRelativePath, worktreePath, writeGroup, writeResource, writeWorkspaceFile,
   type Document, type WorkspaceDocumentInput, type WorkspaceEntry, type WorkspaceFile, type WorkspaceRepo } from '@hikoo-core/ai-scroll-spec';
 import { cowClone, inspectSourceSymlinks, type SymlinkRewrite } from './cow.js';
@@ -446,59 +446,36 @@ export class Workspaces {
     }
     const { name } = validateWorkspaceFile({ ...document, ...patch });
     const registration = { name, ...(rebound && { rootPath: root }) };
-    const priorGroup = p.archived === undefined ? undefined : await readGroup(root).catch(() => undefined);
-    const previousFields = Object.fromEntries(Object.keys(patch).map(key => [key, document[key]]));
-    const restoreWorkspace = async () => {
-      const latest = await matchingWorkspace(root, entry.id);
-      await writeWorkspaceFile(root, { ...latest, ...previousFields });
-    };
-    const tagStore = userTags === undefined ? undefined : await readUserTagsFile(this.home);
-    const undo: (() => Promise<unknown>)[] = [];
+    await this.prepareArchive(p, entry.id, root, rebound);
+    const previous = await matchingWorkspace(root, entry.id);
+    const changedFields = Object.keys(patch);
+    if (changedFields.length) await writeWorkspaceFile(root, { ...previous, ...patch });
     let savedTags: string[] | undefined;
     let savedRange: WorkspacePortRange | undefined;
     try {
-      const delegatedArchive = await this.prepareArchive(p, entry.id, root, rebound);
-      if (delegatedArchive) {
-        undo.push(restoreWorkspace);
-        if (priorGroup) undo.push(() => writeGroup(root, priorGroup));
-      }
-      const latest = await matchingWorkspace(root, entry.id);
-      await writeWorkspaceFile(root, { ...latest, ...patch });
-      if (!delegatedArchive) undo.push(restoreWorkspace);
       if (p.archived !== undefined) {
         const lifecycle = p.archived ? 'completed' : 'active';
         const group = await readGroup(root).catch(() => undefined);
-        if (group && group.lifecycle !== lifecycle) {
-          await writeGroup(root, { ...group, lifecycle });
-          undo.push(() => writeGroup(root, group));
-        }
+        if (group && group.lifecycle !== lifecycle) await writeGroup(root, { ...group, lifecycle });
       }
-      if (rebound || name !== entry.name) {
-        await writeResource(this.home, 'workspace', entry.id, registration);
-        undo.push(() => writeResource(this.home, 'workspace', entry.id, { name: entry.name, rootPath: entry.rootPath }));
-      }
-      if (userTags !== undefined && tagStore) {
-        savedTags = await this.writeUserTags(entry.id, userTags);
-        const key = userTagKey('workspace', entry.id);
-        undo.push(() => Object.hasOwn(tagStore.items, key) || Object.hasOwn(tagStore.categories ?? {}, key)
-          ? this.writeUserTags(entry.id, resolveResourceUserTags(tagStore, 'workspace', entry.id))
-          : this.host.callCapability('hikoo.core', 'tags.remove', { kind: 'workspace', id: entry.id }, { pluginId: 'vortex.core' }));
-      }
+      if (rebound || name !== entry.name) await writeResource(this.home, 'workspace', entry.id, registration);
+      if (userTags !== undefined) savedTags = await this.writeUserTags(entry.id, userTags);
       if (portRange !== undefined) {
         const result = await this.host.callCapability<WorkspaceServicesRpc['workspace.services.save']['result']>(
           'hikoo.core', 'workspace.services.save', { workspaceId: entry.id, portRange }, { pluginId: 'vortex.core' });
         savedRange = result.portRange;
       }
     } catch (error) {
-      let restoreFailed = false;
-      for (const restore of undo.reverse()) {
-        try { await restore(); }
+      if (changedFields.length) {
+        try {
+          const latest = await matchingWorkspace(root, entry.id);
+          const priorFields = Object.fromEntries(changedFields.map(key => [key, previous[key]]));
+          await writeWorkspaceFile(root, { ...latest, ...priorFields });
+        }
         catch (rollback) {
-          restoreFailed = true;
-          this.logger.warn('Could not restore workspace settings.', { workspaceId, error: String(rollback) });
+          this.logger.warn('Could not restore workspace.json after a failed save.', { workspaceId, error: String(rollback) });
         }
       }
-      if (restoreFailed) throw failedPrecondition('工作区保存失败，无法完整恢复先前的配置。', { code: 'WORKSPACE_SAVE_RESTORE_FAILED' });
       throw error;
     }
     const saved = await matchingWorkspace(root, entry.id);
@@ -510,7 +487,7 @@ export class Workspaces {
     return savedTags === undefined ? detail : { ...detail, userTags: savedTags };
   }
   private async prepareArchive(p: WorkspaceUpdate, workspaceId: string, root: string, rebound: boolean) {
-    if (p.archived !== true) return false;
+    if (p.archived !== true) return;
     const confirmedArchive = p.stopActive === true;
     const delegatedArchive = !rebound && (confirmedArchive ||
       this.host.listCapabilityProviders?.('groups').some(provider => provider.pluginId === 'hikoo.as-ai-has-written')) &&
@@ -531,7 +508,6 @@ export class Workspaces {
       }
       await this.reclaimServices(workspaceId, true);
     }
-    return Boolean(delegatedArchive);
   }
   private async repoPaths(repos: WorkspaceRepo[]): Promise<Set<string>> {
     return new Set(await Promise.all(repos.map(r => realpath(r.path).catch(() => resolve(r.path)))));
