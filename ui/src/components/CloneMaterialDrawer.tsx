@@ -5,6 +5,8 @@ import {
   Field,
   LightDialog,
   Notice,
+  focusFormField,
+  usePaperToast,
   useUiBridge,
 } from "@hikoo-core/ai-weaver-ui/react";
 import {
@@ -12,7 +14,6 @@ import {
   cowPolicyLabel,
   errorText,
   type CloneResult,
-  type NoticeMessage,
   type WorkspaceDetailData,
 } from "../library-types.js";
 
@@ -36,19 +37,20 @@ export function CloneMaterialDrawer({
   onCloned: (workspaceId: string, result: CloneResult) => void;
 }) {
   const bridge = useUiBridge();
+  const toast = usePaperToast();
   const idPrefix = useId();
   const [sourcePath, setSourcePath] = useState("");
   const [targetPath, setTargetPath] = useState("");
   const [targetEdited, setTargetEdited] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [feedback, setFeedback] = useState<NoticeMessage | null>(null);
+  const [submitAttempted, setSubmitAttempted] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setSourcePath("");
     setTargetPath("");
     setTargetEdited(false);
-    setFeedback(null);
+    setSubmitAttempted(false);
     setBusy(false);
   }, [open, openSeq]);
 
@@ -59,8 +61,18 @@ export function CloneMaterialDrawer({
 
   const handleSubmit = async () => {
     if (!bridge || !detail || busy) return;
+    setSubmitAttempted(true);
+    if (!sourcePath.trim()) {
+      toast.push({ tone: "error", text: "请先选择源资料目录。" });
+      focusFormField(`${idPrefix}-source`);
+      return;
+    }
+    if (!targetPath.trim()) {
+      toast.push({ tone: "error", text: "请填写工作区内目标相对路径。" });
+      focusFormField(`${idPrefix}-target`);
+      return;
+    }
     setBusy(true);
-    setFeedback(null);
     try {
       const targetWorkspaceId = detail.id;
       const result = await bridge.invoke<CloneResult>("workspaces.clone", {
@@ -68,10 +80,16 @@ export function CloneMaterialDrawer({
         sourcePath: sourcePath.trim(),
         targetPath: targetPath.trim(),
       });
-      setFeedback(cloneResultNotice(result));
+      const notice = cloneResultNotice(result);
+      toast.push({
+        tone: notice.tone,
+        ...(notice.title ? { title: notice.title } : {}),
+        text: notice.text,
+        ...(notice.tone === "ok" ? { sound: "stamp" as const } : {}),
+      });
       onCloned(targetWorkspaceId, result);
     } catch (err) {
-      setFeedback({ tone: "error", text: errorText(err) });
+      toast.push({ tone: "error", text: errorText(err) });
     } finally {
       setBusy(false);
     }
@@ -99,6 +117,7 @@ export function CloneMaterialDrawer({
         <form
           className="sp-form"
           id="clone-drawer-form"
+          noValidate
           onSubmit={(event) => {
             event.preventDefault();
             void handleSubmit();
@@ -112,8 +131,16 @@ export function CloneMaterialDrawer({
                 : "优先通过文件系统写时复制（macOS APFS / Linux reflink）为大资料目录建可写副本；若卷不支持或跨卷，将透明降级为普通复制并提示，绝不覆盖已有目录。"
             }
           />
-          <Field label="源资料目录" required>
+          <Field
+            label="源资料目录"
+            htmlFor={`${idPrefix}-source`}
+            required
+            reserveMessageSlot
+            error={submitAttempted && !sourcePath.trim() ? "请先选择源资料目录。" : undefined}
+          >
             <DirectoryPickerField
+              id={`${idPrefix}-source`}
+              invalid={Boolean(submitAttempted && !sourcePath.trim())}
               value={sourcePath}
               title="选择要零拷贝的大资料目录"
               placeholder="选择本地大资料或数据集目录"
@@ -125,7 +152,9 @@ export function CloneMaterialDrawer({
             label="工作区内目标相对路径"
             htmlFor={`${idPrefix}-target`}
             required
+            reserveMessageSlot
             hint="落盘在当前工作区根目录下，不能指向 .hikoo 或已存在的目录。"
+            error={submitAttempted && !targetPath.trim() ? "请填写工作区内目标相对路径。" : undefined}
           >
             <input
               id={`${idPrefix}-target`}
@@ -133,6 +162,7 @@ export function CloneMaterialDrawer({
               name="targetPath"
               value={targetPath}
               required
+              aria-invalid={submitAttempted && !targetPath.trim() ? "true" : undefined}
               placeholder="例如 materials/dataset"
               onChange={(event) => {
                 const next = event.target.value;
@@ -141,11 +171,6 @@ export function CloneMaterialDrawer({
               }}
             />
           </Field>
-          {feedback && (
-            <div className="library-drawer-feedback" role="status" aria-live="polite">
-              <Notice tone={feedback.tone} title={feedback.title} text={feedback.text} />
-            </div>
-          )}
         </form>
       </div>
     </LightDialog>

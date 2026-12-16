@@ -8,15 +8,18 @@ import {
   DetailBar,
   Field,
   LockedPreviewGrid,
-  Notice,
+  ResourceIdField,
   SaveBoundaryPill,
   UserTagEditor,
   WorkspaceTargetsEditor,
   buildWorkspaceCreateTargetsPayload,
+  focusFormField,
   getTargetsBlockingError,
   resolveEffectiveTargetPreview,
+  usePaperToast,
   useUiBridge,
   useUiLocale,
+  validateHikooIdInput,
   type WorkspaceTargetsInspectionState,
 } from "@hikoo-core/ai-weaver-ui/react";
 import { shouldIgnoreFormEsc, type DraftPreview } from "../draft-motion.js";
@@ -35,6 +38,7 @@ export function WorkspaceCreatePane({
   exiting = false,
   allUserTags = [],
   existingRootPaths = [],
+  existingWorkspaceIds = [],
   onBack,
   onCancel,
   onDirtyChange,
@@ -44,6 +48,7 @@ export function WorkspaceCreatePane({
   exiting?: boolean;
   allUserTags?: readonly string[];
   existingRootPaths?: readonly string[];
+  existingWorkspaceIds?: readonly string[];
   onBack?: () => void;
   onCancel: () => void;
   onDirtyChange: (dirty: boolean) => void;
@@ -52,6 +57,7 @@ export function WorkspaceCreatePane({
 }) {
   const locale = useUiLocale();
   const bridge = useUiBridge();
+  const toast = usePaperToast();
   const idPrefix = useId();
   const shellRef = useRef<HTMLDivElement | null>(null);
 
@@ -69,7 +75,7 @@ export function WorkspaceCreatePane({
   const [nameEdited, setNameEdited] = useState(false);
   const [userTags, setUserTags] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [submitAttempted, setSubmitAttempted] = useState(false);
 
   const dirty = useMemo(
     () =>
@@ -113,19 +119,30 @@ export function WorkspaceCreatePane({
 
   const handleSubmit = async () => {
     if (!bridge || busy) return;
+    setSubmitAttempted(true);
     const blockingMsg = getTargetsBlockingError(targetInspection, targetPaths.length);
     if (blockingMsg) {
-      setError(blockingMsg);
+      toast.push({ tone: "error", text: blockingMsg });
+      focusFormField(`${idPrefix}-targets`);
       return;
     }
     const trimmedName = name.trim();
     if (!trimmedName) {
-      setError(t("library.create.nameRequired", "请填写工作区名称。"));
+      toast.push({ tone: "error", text: t("library.create.nameRequired", "请填写工作区名称。") });
+      focusFormField(`${idPrefix}-name`);
+      return;
+    }
+    const idCheck = validateHikooIdInput(wsId, {
+      required: false,
+      existingIds: existingWorkspaceIds,
+    });
+    if (!idCheck.valid) {
+      toast.push({ tone: "error", text: idCheck.message });
+      focusFormField(`${idPrefix}-id`);
       return;
     }
 
     setBusy(true);
-    setError(null);
     const sourceRect = shellRef.current?.getBoundingClientRect() ?? null;
     try {
       const trimmedId = wsId.trim();
@@ -157,7 +174,7 @@ export function WorkspaceCreatePane({
         sourceRect,
       });
     } catch (err) {
-      setError(errorText(err));
+      toast.push({ tone: "error", text: errorText(err) });
     } finally {
       setBusy(false);
     }
@@ -197,7 +214,7 @@ export function WorkspaceCreatePane({
               size="small"
               variant="primary"
               busy={busy}
-              disabled={!name.trim() || blockingTargetError}
+              disabled={busy || blockingTargetError}
               data-action="submit-create-workspace"
               onClick={() => void handleSubmit()}
             >
@@ -210,6 +227,7 @@ export function WorkspaceCreatePane({
       <form
         className="spc-panel library-detail-cards library-create-form"
         id="workspace-inline-create-form"
+        noValidate
         onSubmit={(event) => {
           event.preventDefault();
           void handleSubmit();
@@ -250,17 +268,14 @@ export function WorkspaceCreatePane({
               paths={targetPaths}
               onPathsChange={(next) => {
                 setTargetPaths(next);
-                setError(null);
               }}
               targetMode={targetMode}
               onTargetModeChange={(mode) => {
                 setTargetMode(mode);
-                setError(null);
               }}
               storageParentDir={storageParentDir}
               onStorageParentDirChange={(nextDir) => {
                 setStorageParentDir(nextDir);
-                setError(null);
               }}
               nameOrIdSeed={wsId.trim() || name.trim()}
               existingRootPaths={existingRootPaths}
@@ -274,41 +289,43 @@ export function WorkspaceCreatePane({
             />
 
             <div className="sp-form-row">
-              <Field label={t("library.detail.fieldName", "工作区名称")} htmlFor={`${idPrefix}-name`} required>
+              <Field
+                label={t("library.detail.fieldName", "工作区名称")}
+                htmlFor={`${idPrefix}-name`}
+                required
+                reserveMessageSlot
+                error={submitAttempted && !name.trim() ? t("library.create.nameRequired", "请填写工作区名称。") : undefined}
+              >
                 <input
                   id={`${idPrefix}-name`}
                   className="sp-input"
                   name="name"
                   value={name}
                   required
+                  aria-invalid={submitAttempted && !name.trim() ? "true" : undefined}
                   disabled={busy}
                   placeholder="Website Redesign"
                   onChange={(event) => {
                     const val = event.target.value;
                     setName(val);
                     setNameEdited(Boolean(val.trim()));
-                    if (error) setError(null);
                   }}
                 />
               </Field>
-              <Field
+              <ResourceIdField
+                id={`${idPrefix}-id`}
+                name="id"
                 label={t("library.create.idLabel", "工作区 ID（可选）")}
-                htmlFor={`${idPrefix}-id`}
-                hint={t("library.create.idHint", "留空时由名称自动生成")}
-              >
-                <input
-                  id={`${idPrefix}-id`}
-                  className="sp-input sp-input--mono"
-                  name="id"
-                  value={wsId}
-                  disabled={busy}
-                  placeholder="my-workspace"
-                  onChange={(event) => {
-                    setWsId(event.target.value);
-                    if (error) setError(null);
-                  }}
-                />
-              </Field>
+                value={wsId}
+                onChange={setWsId}
+                sourceName={name}
+                fallbackPrefix="ws"
+                existingIds={existingWorkspaceIds}
+                required={false}
+                disabled={busy}
+                placeholder="my-workspace"
+                hint={t("library.create.idHint", "仅小写字母、数字与连字符 -，留空或随名称自动生成")}
+              />
             </div>
 
             <UserTagEditor
@@ -323,12 +340,6 @@ export function WorkspaceCreatePane({
             />
           </div>
         </ConfigSectionCard>
-
-        {error && (
-          <div role="alert">
-            <Notice tone="error" text={error} />
-          </div>
-        )}
 
         <LockedPreviewGrid
           lockedLabel={t("library.pill.afterCreate", "创建后可配置")}

@@ -181,7 +181,7 @@ const LIBRARY_MESSAGES: MessageBundle = {
     en: "Enter a name to allocate a subfolder under your default workspaces directory (or pick any folder) and optionally link Git repos (source files stay in place; only .hikoo metadata is written). Unlocks parallel branch copies and safe export.",
   },
   "library.create.idLabel": { "zh-CN": "工作区 ID（可选）", en: "Workspace ID (optional)" },
-  "library.create.idHint": { "zh-CN": "留空时由名称自动生成", en: "Auto-generated from name if left blank" },
+  "library.create.idHint": { "zh-CN": "仅小写字母、数字与连字符 -，留空或随名称自动生成", en: "Lowercase letters, digits, and hyphens (-); leave blank or auto-derived from name" },
   "library.create.rootLabel": { "zh-CN": "工作区根目录", en: "Workspace Root Directory" },
   "library.create.rootAutoHint": {
     "zh-CN": "将自动在默认工作区目录下新建子目录（可在「设置 → 常规与对话」自定义）；也可随时点击「选择目录…」指定其他路径。",
@@ -887,6 +887,10 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.reason.NOT_FOUND": { "zh-CN": "目标路径已不存在。", en: "Target path no longer exists." },
   "library.reason.TRASH_UNAVAILABLE": { "zh-CN": "当前环境无法调用系统废纸篓，未删除任何文件。", en: "System Trash is unavailable; nothing was deleted." },
   "library.reason.FAILED": { "zh-CN": "移入系统废纸篓失败。", en: "Failed to move item to Trash." },
+  "library.git.memberRequired": { "zh-CN": "请填写成员 ID。", en: "Please enter a member ID." },
+  "library.git.branchRequired": { "zh-CN": "请选择或填写检出分支。", en: "Please choose or enter a branch to check out." },
+  "library.git.newBranchRequired": { "zh-CN": "请填写新分支名称。", en: "Please enter a new branch name." },
+  "library.detail.repoPathRequired": { "zh-CN": "请选择原始 Git 仓库目录。", en: "Please choose the source Git repository folder." },
 };
 
 i18n.register(LIBRARY_MESSAGES);

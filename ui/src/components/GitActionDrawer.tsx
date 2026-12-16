@@ -5,10 +5,16 @@ import {
   Field,
   Notice,
   PaperSelect,
+  ResourceIdField,
+  focusFormField,
+  usePaperToast,
   useUiBridge,
   useUiLocale,
+  validateHikooIdInput,
   type PaperSelectOption,
 } from "@hikoo-core/ai-weaver-ui/react";
+
+const RESERVED_MEMBER_IDS = ["user", "system", "secretary"] as const;
 import { t } from "../i18n.js";
 import {
   cowPolicyLabel,
@@ -39,6 +45,7 @@ export function GitActionDrawer({
 }) {
   const locale = useUiLocale();
   const bridge = useUiBridge();
+  const toast = usePaperToast();
   const idPrefix = useId();
   const branchesSeqRef = useRef(0);
   const [repoId, setRepoId] = useState("");
@@ -51,7 +58,7 @@ export function GitActionDrawer({
   const [loadingBranches, setLoadingBranches] = useState(false);
   const [manualBranch, setManualBranch] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [submitAttempted, setSubmitAttempted] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -63,7 +70,7 @@ export function GitActionDrawer({
     setBranches([]);
     setCheckedOutBranches([]);
     setManualBranch(false);
-    setError(null);
+    setSubmitAttempted(false);
     setBusy(false);
     // Reset only on drawer open.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -150,11 +157,32 @@ export function GitActionDrawer({
 
   const handleSubmit = async () => {
     if (!bridge || !detail || busy || worktreeSubmitBlocked) return;
+    setSubmitAttempted(true);
+    const trimmedBranch = branch.trim();
+    if (worktree) {
+      const idCheck = validateHikooIdInput(memberId, {
+        required: true,
+        reservedIds: RESERVED_MEMBER_IDS,
+      });
+      if (!idCheck.valid) {
+        toast.push({ tone: "error", text: idCheck.message });
+        focusFormField(`${idPrefix}-member`);
+        return;
+      }
+    }
+    if (!trimmedBranch) {
+      toast.push({
+        tone: "error",
+        text: worktree
+          ? t("library.git.branchRequired", "请选择或填写检出分支。")
+          : t("library.git.newBranchRequired", "请填写新分支名称。"),
+      });
+      focusFormField(`${idPrefix}-branch`);
+      return;
+    }
     const targetWorkspaceId = detail.id;
     setBusy(true);
-    setError(null);
     try {
-      const trimmedBranch = branch.trim();
       const trimmedFrom = from.trim();
       const clonePaths = parsePathList(clonePathsText);
       const res = await bridge.invoke<WorktreeCreateResult | undefined>(
@@ -182,7 +210,7 @@ export function GitActionDrawer({
           : undefined;
       onDone(targetWorkspaceId, worktree, worktree ? res : undefined, createdTree);
     } catch (err) {
-      setError(errorText(err));
+      toast.push({ tone: "error", text: errorText(err) });
     } finally {
       setBusy(false);
     }
@@ -217,6 +245,7 @@ export function GitActionDrawer({
         <form
           className="sp-form"
           id="git-drawer-form"
+          noValidate
           onSubmit={(event) => {
             event.preventDefault();
             void handleSubmit();
@@ -255,15 +284,18 @@ export function GitActionDrawer({
           {worktree ? (
             <>
               <div className="sp-form-row">
-                <Field label={t("library.git.memberId", "成员 ID")} htmlFor={`${idPrefix}-member`} required>
-                  <input
+                <div className="sp-field">
+                  <ResourceIdField
                     id={`${idPrefix}-member`}
-                    className="sp-input sp-input--mono"
                     name="memberId"
+                    label={t("library.git.memberId", "成员 ID")}
                     value={memberId}
+                    onChange={setMemberId}
                     required
+                    reservedIds={RESERVED_MEMBER_IDS}
+                    showEmptyError={submitAttempted}
+                    resetKey={`${openSeq}:${detail?.id ?? ""}`}
                     placeholder={t("library.git.memberPh", "例如 author")}
-                    onChange={(e) => setMemberId(e.target.value)}
                   />
                   {memberSuggestions.length > 0 && (
                     <div className="paper-chips">
@@ -280,11 +312,17 @@ export function GitActionDrawer({
                       ))}
                     </div>
                   )}
-                </Field>
+                </div>
                 <Field
                   label={t("library.git.checkoutBranch", "检出已有分支")}
                   htmlFor={`${idPrefix}-branch`}
                   required
+                  reserveMessageSlot
+                  error={
+                    submitAttempted && !branch.trim()
+                      ? t("library.git.branchRequired", "请选择或填写检出分支。")
+                      : undefined
+                  }
                   hint={
                     branchOptions.length > 0
                       ? manualBranch
@@ -371,13 +409,24 @@ export function GitActionDrawer({
             </>
           ) : (
             <div className="sp-form-row">
-              <Field label={t("library.git.newBranchName", "新分支名称")} htmlFor={`${idPrefix}-branch`} required>
+              <Field
+                label={t("library.git.newBranchName", "新分支名称")}
+                htmlFor={`${idPrefix}-branch`}
+                required
+                reserveMessageSlot
+                error={
+                  submitAttempted && !branch.trim()
+                    ? t("library.git.newBranchRequired", "请填写新分支名称。")
+                    : undefined
+                }
+              >
                 <input
                   id={`${idPrefix}-branch`}
                   className="sp-input sp-input--mono"
                   name="branch"
                   value={branch}
                   required
+                  aria-invalid={submitAttempted && !branch.trim() ? "true" : undefined}
                   placeholder={t("library.git.phBranch", "例如 feature/home")}
                   onChange={(event) => setBranch(event.target.value)}
                 />
@@ -392,11 +441,6 @@ export function GitActionDrawer({
                   onChange={(event) => setFrom(event.target.value)}
                 />
               </Field>
-            </div>
-          )}
-          {error && (
-            <div className="library-drawer-feedback" role="alert">
-              <Notice tone="error" text={error} />
             </div>
           )}
         </form>

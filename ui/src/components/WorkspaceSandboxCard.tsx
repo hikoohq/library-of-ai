@@ -9,6 +9,8 @@ import {
   Notice,
   SaveBoundaryPill,
   StatusBadge,
+  focusFormField,
+  usePaperToast,
   useUiLocale,
 } from "@hikoo-core/ai-weaver-ui/react";
 import { t } from "../i18n.js";
@@ -69,6 +71,8 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
 }: WorkspaceSandboxCardProps) {
   useUiLocale();
   const idPrefix = useId();
+  const toast = usePaperToast();
+  const extraDirInputId = `${idPrefix}-extra-dir`;
 
   const [pendingPath, setPendingPath] = useState("");
   const [addError, setAddError] = useState<string | null>(null);
@@ -83,20 +87,26 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
   const unsupported = sandboxInspect !== undefined && !sandboxInspect.supported;
   const controlsDisabled = Boolean(detail.rootMissing) || unsupported;
 
+  const failAdd = (msg: string) => {
+    setAddError(msg);
+    toast.push({ tone: "error", text: msg });
+    focusFormField(extraDirInputId);
+  };
+
   const tryAddExtraPath = (raw: string): boolean => {
     setAddError(null);
     const normalized = normalizeExtraPath(raw);
     if (!normalized) return false;
     if (!isValidAbsolutePath(normalized)) {
-      setAddError(t("library.sandbox.errInvalidPath", "请输入有效的绝对目录路径（例如 /path/to/cache）。"));
+      failAdd(t("library.sandbox.errInvalidPath", "请输入有效的绝对目录路径（例如 /path/to/cache）。"));
       return false;
     }
     if (draft.extraWritePaths.includes(normalized)) {
-      setAddError(t("library.sandbox.errDuplicate", "该目录已在额外允许列表中。"));
+      failAdd(t("library.sandbox.errDuplicate", "该目录已在额外允许列表中。"));
       return false;
     }
     if (draft.extraWritePaths.length >= MAX_EXTRA_WRITE_PATHS) {
-      setAddError(t("library.sandbox.errMaxPaths", "最多支持配置 32 个额外允许写入目录。"));
+      failAdd(t("library.sandbox.errMaxPaths", "最多支持配置 32 个额外允许写入目录。"));
       return false;
     }
     onPatchDraft({ extraWritePaths: [...draft.extraWritePaths, normalized] });
@@ -306,6 +316,8 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
             )}
 
             <Field
+              htmlFor={extraDirInputId}
+              reserveMessageSlot
               label={
                 <span className="library-sandbox-extra-label">
                   <span>{t("library.sandbox.extraPathsLabel", "额外允许写入目录（可选，最多 32 项）")}</span>
@@ -360,6 +372,8 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
                     }}
                   >
                     <DirectoryPickerField
+                      id={extraDirInputId}
+                      invalid={Boolean(addError)}
                       value={pendingPath}
                       title={t("library.sandbox.addDirTitle", "选择额外允许写入目录")}
                       placeholder={t("library.sandbox.addDirPh", "选择或输入额外允许写入的绝对目录路径…")}

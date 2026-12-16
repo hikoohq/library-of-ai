@@ -32,7 +32,6 @@ import { t } from "../i18n.js";
 import {
   cowPolicyLabel,
   type CoreIdentityRef,
-  type NoticeMessage,
   type Tree,
   type WorkspaceCleanupExecuteResponse,
   type WorkspaceDetailData,
@@ -67,7 +66,6 @@ export interface WorkspacesTabProps {
   archivingWorkspaceId?: string | null;
   selected: string;
   detail?: WorkspaceDetailData;
-  detailNotice: NoticeMessage | null;
   embedded: boolean;
   listHeaderExtra?: ReactNode;
   revealSeq: number;
@@ -122,7 +120,6 @@ export const WorkspacesTab = memo(function WorkspacesTab({
   archivingWorkspaceId = null,
   selected,
   detail,
-  detailNotice,
   embedded,
   listHeaderExtra,
   revealSeq,
@@ -385,6 +382,10 @@ export const WorkspacesTab = memo(function WorkspacesTab({
   const archivedCount = useMemo(() => entries.filter((item) => item.archived).length, [entries]);
   const existingRootPaths = useMemo(
     () => entries.map((item) => item.rootPath).filter(Boolean),
+    [entries],
+  );
+  const existingWorkspaceIds = useMemo(
+    () => entries.map((item) => item.id).filter(Boolean),
     [entries],
   );
   const visibleScopeEntries = useMemo(
@@ -794,6 +795,7 @@ export const WorkspacesTab = memo(function WorkspacesTab({
                 exiting={createExiting}
                 allUserTags={allUserTags}
                 existingRootPaths={existingRootPaths}
+                existingWorkspaceIds={existingWorkspaceIds}
                 onBack={tier === "mobile" ? requestCancelCreate : undefined}
                 onCancel={requestCancelCreate}
                 onDirtyChange={handleCreateDirtyChange}
@@ -806,7 +808,6 @@ export const WorkspacesTab = memo(function WorkspacesTab({
                 detail={detail}
                 allUserTags={allUserTags}
                 archiving={archivingWorkspaceId === detail.id}
-                detailNotice={detailNotice}
                 embedded={embedded}
                 justCreated={justCreatedId === detail.id}
                 requestedSubTab={requestedSubTab}

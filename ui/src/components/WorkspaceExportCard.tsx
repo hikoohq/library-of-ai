@@ -6,11 +6,12 @@ import {
   Field,
   Notice,
   SaveBoundaryPill,
+  usePaperToast,
   useUiBridge,
   useUiLocale,
 } from "@hikoo-core/ai-weaver-ui/react";
 import { t } from "../i18n.js";
-import { errorText, type NoticeMessage, type WorkspaceDetailData } from "../library-types.js";
+import { errorText, type WorkspaceDetailData } from "../library-types.js";
 
 export interface WorkspaceExportCardProps {
   detail: WorkspaceDetailData;
@@ -25,15 +26,14 @@ export const WorkspaceExportCard = memo(function WorkspaceExportCard({
 }: WorkspaceExportCardProps) {
   useUiLocale();
   const bridge = useUiBridge();
+  const toast = usePaperToast();
 
   const [selections, setSelections] = useState<string[]>([]);
   const [destination, setDestination] = useState("");
   const [exportBusy, setExportBusy] = useState(false);
-  const [exportFeedback, setExportFeedback] = useState<NoticeMessage | null>(null);
 
   useEffect(() => {
     setSelections((detail.entries ?? []).filter((p) => p === "docs" || p === "worktrees"));
-    setExportFeedback(null);
   }, [detail.id]);
 
   if (detail.rootMissing) return null;
@@ -49,23 +49,23 @@ export const WorkspaceExportCard = memo(function WorkspaceExportCard({
   const handleExport = async () => {
     if (!bridge || exportBusy) return;
     setExportBusy(true);
-    setExportFeedback(null);
     try {
       const result = await bridge.invoke<{ files: string[]; skipped: string[] }>("workspaces.export", {
         workspaceId: detail.id,
         selections,
         destination: destination.trim(),
       });
-      setExportFeedback({
+      toast.push({
         tone: "ok",
         title: t("library.export.exportedTitle", "已导出 {count} 个文件", { count: result.files.length }),
         text: result.skipped.length
           ? t("library.export.exportedSkipped", "已按规则安全跳过：{items}", { items: result.skipped.join(", ") })
           : t("library.export.exportedNone", "没有需要跳过的条目。"),
+        sound: "stamp",
       });
       onExported(result.files.length);
     } catch (err) {
-      setExportFeedback({ tone: "error", text: errorText(err) });
+      toast.push({ tone: "error", text: errorText(err) });
     } finally {
       setExportBusy(false);
     }
@@ -135,9 +135,6 @@ export const WorkspaceExportCard = memo(function WorkspaceExportCard({
             onChange={setDestination}
           />
         </Field>
-        {exportFeedback && (
-          <Notice tone={exportFeedback.tone} title={exportFeedback.title} text={exportFeedback.text} />
-        )}
         <div className="sp-form-actions">
           <Button
             size="small"

@@ -12,6 +12,7 @@ import {
   StatusBadge,
   TranscriptReaderPage,
   buildQuickLaunchRequest,
+  usePaperToast,
   useUiBridge,
   useUiLocale,
   useUiPreferences,
@@ -220,7 +221,7 @@ export const WorkspaceHistoryPane = memo(function WorkspaceHistoryPane({
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
   const [query, setQuery] = useState("");
   const [resumingKey, setResumingKey] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const toast = usePaperToast();
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(() => new Set());
 
   const loadSeqRef = useRef(0);
@@ -248,22 +249,26 @@ export const WorkspaceHistoryPane = memo(function WorkspaceHistoryPane({
         setWarnings(res?.warnings ?? []);
       } catch (err) {
         if (seq !== loadSeqRef.current) return;
-        setItems([]);
-        setAdapterCapabilities({});
-        setNameCatalog({});
-        setWarnings([]);
-        setLoadError(errorText(err));
+        const msg = errorText(err);
+        if (loadedWorkspaceRef.current === workspaceId) {
+          toast.push({ tone: "error", text: msg });
+        } else {
+          setItems([]);
+          setAdapterCapabilities({});
+          setNameCatalog({});
+          setWarnings([]);
+          setLoadError(msg);
+        }
       } finally {
         if (seq === loadSeqRef.current) setLoading(false);
       }
     },
-    [bridge],
+    [bridge, toast],
   );
 
   useEffect(() => {
     setSourceFilter("all");
     setQuery("");
-    setActionError(null);
     setExpandedGroups(new Set());
     loadedWorkspaceRef.current = null;
   }, [detail.id]);
@@ -352,7 +357,6 @@ export const WorkspaceHistoryPane = memo(function WorkspaceHistoryPane({
       if (!bridge || resumingKey) return;
       if (!resolveWorkspaceTuiResumeState(item.targetId, adapterCapabilities).supported) return;
       setResumingKey(key);
-      setActionError(null);
       try {
         const result = await invokeResumeWorkbench(
           bridge,
@@ -364,7 +368,7 @@ export const WorkspaceHistoryPane = memo(function WorkspaceHistoryPane({
         onResumedWorkbench(result);
       } catch (err) {
         const msg = errorText(err);
-        setActionError(msg);
+        toast.push({ tone: "error", text: msg });
         onStatus(msg, true);
       } finally {
         setResumingKey(null);
@@ -379,6 +383,7 @@ export const WorkspaceHistoryPane = memo(function WorkspaceHistoryPane({
       preferences.defaultTerminalApp,
       resumingKey,
       speakerCatalog,
+      toast,
     ],
   );
 
@@ -452,8 +457,9 @@ export const WorkspaceHistoryPane = memo(function WorkspaceHistoryPane({
           />
         </div>
 
-        {loadError && <Notice tone="error" title={t("library.history.loadFailed", "读取历史会话失败")} text={loadError} />}
-        {actionError && <Notice tone="error" text={actionError} />}
+        {loadError && loadedWorkspaceRef.current !== detail.id && (
+          <Notice tone="error" title={t("library.history.loadFailed", "读取历史会话失败")} text={loadError} />
+        )}
         {warnings.length > 0 && (
           <Notice
             tone="warn"
@@ -763,11 +769,13 @@ export const WorkspaceHistoryReader = memo(function WorkspaceHistoryReader({
 
   const [selectedGenKey, setSelectedGenKey] = useState<string>("");
   const [historyState, setHistoryState] = useState<{ key: string; data: WorkspaceSessionHistory } | null>(null);
+  const historyStateRef = useRef(historyState);
+  historyStateRef.current = historyState;
   const [loading, setLoading] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [errorState, setErrorState] = useState<{ key: string; message: string } | null>(null);
   const [resuming, setResuming] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const toast = usePaperToast();
   const readSeqRef = useRef(0);
 
   const requestOpenSignature = request ? `${request.workspaceId}:${request.groupKey}:${request.initialKey}` : "";
@@ -823,7 +831,13 @@ export const WorkspaceHistoryReader = memo(function WorkspaceHistoryReader({
         });
       } catch (err) {
         if (seq !== readSeqRef.current) return;
-        setErrorState({ key: targetLoadKey, message: errorText(err) });
+        const msg = errorText(err);
+        const hasLoaded = Boolean(historyStateRef.current && historyStateRef.current.key === targetLoadKey);
+        if (beforeId || hasLoaded) {
+          toast.push({ tone: "error", text: msg });
+        } else {
+          setErrorState({ key: targetLoadKey, message: msg });
+        }
       } finally {
         if (seq === readSeqRef.current) {
           setLoading(false);
@@ -831,7 +845,7 @@ export const WorkspaceHistoryReader = memo(function WorkspaceHistoryReader({
         }
       }
     },
-    [bridge],
+    [bridge, toast],
   );
 
   const sessionLoadKey = request && activeKey ? `${request.workspaceId}:${activeKey}` : "";
@@ -847,7 +861,6 @@ export const WorkspaceHistoryReader = memo(function WorkspaceHistoryReader({
     readSeqRef.current += 1;
     setHistoryState(null);
     setErrorState(null);
-    setActionError(null);
     setLoading(false);
     setLoadingOlder(false);
     if (workspaceIdRef.current && activeItemRef.current && sessionLoadKey) {
@@ -859,7 +872,6 @@ export const WorkspaceHistoryReader = memo(function WorkspaceHistoryReader({
     if (!bridge || !request || !activeItem || resuming) return;
     if (!resolveWorkspaceTuiResumeState(activeItem.targetId, request.adapterCapabilities).supported) return;
     setResuming(true);
-    setActionError(null);
     try {
       const result = await invokeResumeWorkbench(
         bridge,
@@ -871,12 +883,12 @@ export const WorkspaceHistoryReader = memo(function WorkspaceHistoryReader({
       onResumedWorkbench(result);
     } catch (err) {
       const msg = errorText(err);
-      setActionError(msg);
+      toast.push({ tone: "error", text: msg });
       onStatus(msg, true);
     } finally {
       setResuming(false);
     }
-  }, [activeItem, bridge, onResumedWorkbench, onStatus, preferences.defaultTerminalApp, request, resuming]);
+  }, [activeItem, bridge, onResumedWorkbench, onStatus, preferences.defaultTerminalApp, request, resuming, toast]);
 
   const generationOptions = useMemo<PaperSelectOption[]>(() => {
     const total = generations.length;
@@ -1094,10 +1106,9 @@ export const WorkspaceHistoryReader = memo(function WorkspaceHistoryReader({
           )}
         </div>
       )}
-      {actionError && <Notice tone="error" text={actionError} />}
       {isLoadingCurrent && !activeHistory ? (
         <EmptyState center text={t("library.history.transcriptLoading", "正在读取对话内容…")} />
-      ) : activeError ? (
+      ) : activeError && !activeHistory ? (
         <Notice tone="error" text={activeError} />
       ) : activeHistory ? (
         <SessionTranscriptView

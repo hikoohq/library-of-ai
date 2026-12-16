@@ -155,15 +155,9 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   const [editMode, setEditMode] = useState(false);
   const [editDraft, setEditDraft] = useState("");
   const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
-  const [saveConflict, setSaveConflict] = useState(false);
 
   const [pendingTrash, setPendingTrash] = useState<PendingTrashState | null>(null);
   const [trashing, setTrashing] = useState(false);
-  const [trashResultNotice, setTrashResultNotice] = useState<{
-    title: string;
-    skipped: WorkspaceFilesTrashResponse["skipped"];
-  } | null>(null);
   const [pendingDiscard, setPendingDiscard] = useState<PendingDiscardAction | null>(null);
 
   const listSeqRef = useRef(0);
@@ -172,6 +166,26 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   const lastRefreshSignalRef = useRef(refreshSignal);
   const selfMutateUntilRef = useRef(0);
   const treeRef = useRef<HTMLDivElement | null>(null);
+  const rootDataRef = useRef(rootData);
+  rootDataRef.current = rootData;
+  const activePathRef = useRef(activePath);
+  activePathRef.current = activePath;
+  const detailIdRef = useRef(detail.id);
+  detailIdRef.current = detail.id;
+  const conflictToastIdRef = useRef<string | null>(null);
+  const dismissConflictToast = useCallback(() => {
+    if (conflictToastIdRef.current) {
+      toast.dismiss(conflictToastIdRef.current);
+      conflictToastIdRef.current = null;
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    dismissConflictToast();
+    return () => {
+      dismissConflictToast();
+    };
+  }, [detail.id, activePath, dismissConflictToast]);
 
   const editorDirty = Boolean(
     editMode &&
@@ -216,14 +230,21 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         } else {
           setDirEntries((prev) => ({ ...prev, [relativePath]: res.entries }));
         }
+        onStatus?.("", false);
         return res;
       } catch (err) {
         if (isRoot && seq !== listSeqRef.current) return null;
         const msg = errorText(err);
         if (isRoot) {
-          setRootError(msg);
+          if (rootDataRef.current) {
+            onStatus?.(msg, true);
+            toast.push({ tone: "error", text: msg });
+          } else {
+            setRootError(msg);
+          }
         } else {
           onStatus?.(msg, true);
+          toast.push({ tone: "error", text: msg });
         }
         return null;
       } finally {
@@ -239,15 +260,12 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         }
       }
     },
-    [bridge, onStatus],
+    [bridge, onStatus, toast],
   );
 
   const openFile = useCallback(
     async (workspaceId: string, relativePath: string, opts?: { deleted?: boolean }) => {
       if (!workspaceId || !relativePath) return;
-      if (saveConflict) {
-        onStatus?.("", false);
-      }
       if (opts?.deleted) {
         readSeqRef.current += 1;
         setActivePath(relativePath);
@@ -255,8 +273,6 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         setFileLoading(false);
         setFileData(null);
         setFileError(null);
-        setSaveError(null);
-        setSaveConflict(false);
         setEditMode(false);
         setEditDraft("");
         return;
@@ -267,8 +283,6 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       setActiveDeleted(false);
       setFileLoading(true);
       setFileError(null);
-      setSaveError(null);
-      setSaveConflict(false);
       setEditMode(false);
       try {
         const res = await bridge.invoke<WorkspaceFileReadResponse>("workspaces.files.read", {
@@ -278,6 +292,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         if (seq !== readSeqRef.current) return;
         setFileData(res);
         setEditDraft(res.content ?? "");
+        onStatus?.("", false);
       } catch (err) {
         if (seq !== readSeqRef.current) return;
         setFileData(null);
@@ -287,7 +302,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         if (seq === readSeqRef.current) setFileLoading(false);
       }
     },
-    [bridge, onStatus, saveConflict],
+    [bridge, onStatus],
   );
 
   const guardEditorThen = useCallback(
@@ -300,6 +315,8 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     },
     [editorDirty, fileData],
   );
+  const guardEditorThenRef = useRef(guardEditorThen);
+  guardEditorThenRef.current = guardEditorThen;
 
   const reloadAll = useCallback(
     async (opts?: { showHidden?: boolean; onlyChanged?: boolean; keepExpanded?: boolean }) => {
@@ -310,8 +327,8 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         !nextOnlyChanged && opts?.keepExpanded !== false
           ? Object.keys(expandedDirs).filter((k) => expandedDirs[k])
           : [];
-      setDirEntries({});
-      await loadDirectory(detail.id, "", { showHidden: nextShowHidden, onlyChanged: nextOnlyChanged });
+      const rootRes = await loadDirectory(detail.id, "", { showHidden: nextShowHidden, onlyChanged: nextOnlyChanged });
+      if (!rootRes) return;
       if (expandedToReload.length > 0) {
         await Promise.all(
           expandedToReload.map((dir) =>
@@ -341,10 +358,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     setFileError(null);
     setEditMode(false);
     setEditDraft("");
-    setSaveError(null);
-    setSaveConflict(false);
     setPendingTrash(null);
-    setTrashResultNotice(null);
     setPendingDiscard(null);
     if (!detail.rootMissing) {
       void loadDirectory(detail.id, "", { showHidden: false, onlyChanged: false });
@@ -455,8 +469,6 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   const handleSave = useCallback(async () => {
     if (!bridge || !fileData || !fileData.editable || !fileData.etag || saving || !editorDirty) return;
     setSaving(true);
-    setSaveError(null);
-    setSaveConflict(false);
     selfMutateUntilRef.current = Date.now() + 1500;
     try {
       const saved = await bridge.invoke<WorkspaceFileWriteResponse>("workspaces.files.write", {
@@ -471,19 +483,42 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
           : prev,
       );
       const msg = t("library.files.savedToast", "已保存 {path}", { path: saved.relativePath });
+      dismissConflictToast();
       onStatus?.(msg, false);
       toast.push({ tone: "ok", text: msg, sound: "knock" });
       void reloadAll({ keepExpanded: true });
     } catch (err) {
       const code = getErrorDetailCode(err);
       const msg = errorText(err);
-      setSaveError(msg);
-      if (code === "FILE_CONFLICT") setSaveConflict(true);
+      const conflictWsId = detail.id;
+      const conflictPath = fileData.relativePath;
       onStatus?.(msg, true);
+      if (code === "FILE_CONFLICT") dismissConflictToast();
+      const id = toast.push({
+        tone: "error",
+        text: msg,
+        ...(code === "FILE_CONFLICT"
+          ? {
+              action: {
+                label: t("library.files.reloadLatest", "刷新最新内容"),
+                onClick: () => {
+                  conflictToastIdRef.current = null;
+                  if (detailIdRef.current !== conflictWsId || activePathRef.current !== conflictPath) return;
+                  guardEditorThenRef.current(() => {
+                    onStatus?.("", false);
+                    void openFile(conflictWsId, conflictPath);
+                  });
+                },
+              },
+              durationMs: 6000,
+            }
+          : {}),
+      });
+      if (code === "FILE_CONFLICT" && id) conflictToastIdRef.current = id;
     } finally {
       setSaving(false);
     }
-  }, [bridge, detail.id, editDraft, editorDirty, fileData, onStatus, reloadAll, saving, toast]);
+  }, [bridge, detail.id, dismissConflictToast, editDraft, editorDirty, fileData, onStatus, openFile, reloadAll, saving, toast]);
 
   // Cmd/Ctrl+S shortcut while editing (blocked whenever any confirm dialog is open)
   useEffect(() => {
@@ -513,7 +548,6 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     if (!bridge || !pendingTrash || trashing) return;
     const { paths, dirtyConfirm } = pendingTrash;
     setTrashing(true);
-    setTrashResultNotice(null);
     selfMutateUntilRef.current = Date.now() + 1500;
     try {
       const res = await bridge.invoke<WorkspaceFilesTrashResponse>("workspaces.files.trash", {
@@ -530,8 +564,6 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         setFileData(null);
         setEditMode(false);
         setEditDraft("");
-        setSaveError(null);
-        setSaveConflict(false);
       }
       if (res.trashed.length > 0) {
         const sizeText = formatByteSize(res.freedBytes);
@@ -547,9 +579,14 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         toast.push({ tone: "ok", text: msg, sound: "thud" });
       }
       if (res.skipped.length > 0) {
-        setTrashResultNotice({
+        const skippedSummary = res.skipped
+          .map((item) => `${item.path}（${localizeWorkspaceReason(item.reasonCode, item.code, item.reason)}）`)
+          .join("；");
+        toast.push({
+          tone: "warn",
           title: t("library.files.trashSkippedTitle", "部分条目已跳过"),
-          skipped: res.skipped,
+          text: skippedSummary,
+          durationMs: 6000,
         });
       }
       await reloadAll({ keepExpanded: true });
@@ -947,7 +984,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         </div>
       )}
 
-      {rootError && (
+      {rootError && !rootData && (
         <Notice
           tone="error"
           title={t("library.files.loadFailed", "读取文件目录失败")}
@@ -958,27 +995,6 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
             </Button>
           }
         />
-      )}
-
-      {trashResultNotice && (
-        <Notice
-          tone="warn"
-          title={trashResultNotice.title}
-          actions={
-            <Button size="small" variant="quiet" onClick={() => setTrashResultNotice(null)}>
-              {t("library.artifacts.dismissResult", "知道了")}
-            </Button>
-          }
-        >
-          <ul className="library-files-skip-list">
-            {trashResultNotice.skipped.map((item) => (
-              <li key={item.path}>
-                <span className="sp-mono">{item.path}</span> ·{" "}
-                {localizeWorkspaceReason(item.reasonCode, item.code, item.reason)}
-              </li>
-            ))}
-          </ul>
-        </Notice>
       )}
 
       <div className="library-files-split">
@@ -1047,13 +1063,10 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                     className="library-files-mobile-back"
                     onClick={() =>
                       guardEditorThen(() => {
-                        if (saveConflict) onStatus?.("", false);
                         setActivePath(null);
                         setActiveDeleted(false);
                         setFileData(null);
                         setEditMode(false);
-                        setSaveError(null);
-                        setSaveConflict(false);
                       })
                     }
                   >
@@ -1091,8 +1104,6 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                             guardEditorThen(() => {
                               setEditDraft(fileData.content ?? "");
                               setEditMode(false);
-                              setSaveError(null);
-                              setSaveConflict(false);
                             });
                           } else {
                             setEditMode(false);
@@ -1109,8 +1120,6 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                           if (editMode) return;
                           setEditDraft(fileData.content ?? "");
                           setEditMode(true);
-                          setSaveError(null);
-                          setSaveConflict(false);
                         }}
                       >
                         {t("library.files.modeEdit", "编辑")}
@@ -1136,8 +1145,6 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                           disabled={saving}
                           onClick={() => {
                             setEditDraft(fileData.content ?? "");
-                            setSaveError(null);
-                            setSaveConflict(false);
                           }}
                         >
                           {t("library.files.discard", "放弃改动")}
@@ -1178,31 +1185,6 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                   </Button>
                 </div>
               </div>
-
-              {saveError && (
-                <div className="library-files-viewer-alert">
-                  <Notice
-                    tone="error"
-                    text={saveError}
-                    actions={
-                      saveConflict ? (
-                        <Button
-                          size="small"
-                          variant="quiet"
-                          onClick={() => {
-                            setSaveError(null);
-                            setSaveConflict(false);
-                            onStatus?.("", false);
-                            void openFile(detail.id, activePath);
-                          }}
-                        >
-                          {t("library.files.reloadLatest", "刷新最新内容")}
-                        </Button>
-                      ) : undefined
-                    }
-                  />
-                </div>
-              )}
 
               <div className="library-files-viewer-body">
                 {activeDeleted ? (
@@ -1327,8 +1309,6 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
           setPendingDiscard(null);
           setEditDraft(fileData?.content ?? "");
           setEditMode(false);
-          setSaveError(null);
-          setSaveConflict(false);
           action?.();
         }}
       />

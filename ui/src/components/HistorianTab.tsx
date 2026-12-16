@@ -7,11 +7,11 @@ import {
   HistorianDistillDrawer,
   IdentitySelect,
   KnowledgeBrowser,
-  Notice,
   SaveBoundaryPill,
   StatusBadge,
   WorkspaceSelect,
   recordRecentWorkspace,
+  usePaperToast,
   useUiBridge,
   useUiLocale,
   type HistorianDistillRunParams,
@@ -31,7 +31,6 @@ import {
   encodeIdentityKey,
   errorText,
   type HistorianStateResponse,
-  type NoticeMessage,
   type WorkspaceDetailData,
   type WorkspaceListItem,
 } from "../library-types.js";
@@ -98,8 +97,8 @@ export const HistorianTab = memo(function HistorianTab({
   const [loadingEntries, setLoadingEntries] = useState(false);
 
   const [configOpen, setConfigOpen] = useState(false);
-  const [configNotice, setConfigNotice] = useState<NoticeMessage | null>(null);
   const [identityKey, setIdentityKey] = useState("");
+  const toast = usePaperToast();
   const [identityTouched, setIdentityTouched] = useState(false);
   const [savingIdentity, setSavingIdentity] = useState(false);
 
@@ -120,7 +119,6 @@ export const HistorianTab = memo(function HistorianTab({
       identityTouchedRef.current = touched;
       setIdentityTouched(touched);
       setIdentityKey(nextKey);
-      setConfigNotice(null);
     },
     [savedIdentityKey],
   );
@@ -250,7 +248,6 @@ export const HistorianTab = memo(function HistorianTab({
   const handleSaveIdentity = async () => {
     if (!bridge || savingIdentity || !identityDirty) return;
     setSavingIdentity(true);
-    setConfigNotice(null);
     onBeforeWrite?.("identity");
     try {
       const ref = decodeIdentityKey(identityKey);
@@ -265,12 +262,12 @@ export const HistorianTab = memo(function HistorianTab({
       setState(saved);
       setIdentityKey(encodeIdentityKey(saved.global ?? saved.historian ?? {}));
       const msg = t("library.historian.savedIdentity", "已更新全局默认忆庭身份。");
-      setConfigNotice({ tone: "ok", text: msg });
+      toast.push({ tone: "ok", text: msg, sound: "knock" });
       onStatus(msg);
       onChanged();
     } catch (err) {
       onWriteFailed?.("identity");
-      setConfigNotice({ tone: "error", text: errorText(err) });
+      toast.push({ tone: "error", text: errorText(err) });
     } finally {
       setSavingIdentity(false);
     }
@@ -487,7 +484,6 @@ export const HistorianTab = memo(function HistorianTab({
 
       {configOpen && (
         <div className="library-historian-config">
-          {configNotice && <Notice tone={configNotice.tone} text={configNotice.text} />}
           <div className="library-historian-identity-row">
             <div className="library-historian-identity-field">
               <Field

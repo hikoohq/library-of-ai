@@ -19,18 +19,29 @@ import {
   Notice,
   PaperSelect,
   PropList,
+  ResourceIdField,
   SaveBoundaryPill,
   StatusBadge,
   UserTagEditor,
   WorkspaceServicesPanel,
+  focusFormField,
   summarizeWorkspaceServices,
+  usePaperToast,
   useSectionCardState,
   useUiBridge,
   useUiEvent,
   useUiLocale,
+  validateHikooIdInput,
   type PaperSelectOption,
   type WorkspaceServicesSummary,
 } from "@hikoo-core/ai-weaver-ui/react";
+
+const RESERVED_REPO_IDS = ["worktrees", "artifacts"] as const;
+
+function pathBasename(rawPath: string): string {
+  const trimmed = rawPath.trim().replace(/[\\/]+$/, "");
+  return trimmed.split(/[\\/]/).filter(Boolean).at(-1) ?? "";
+}
 import { t } from "../i18n.js";
 import {
   cowPolicyLabel,
@@ -40,7 +51,6 @@ import {
   parsePathList,
   readWorkspaceSandboxPolicy,
   type CoreIdentityRef,
-  type NoticeMessage,
   type Tree,
   type WorkspaceCleanupExecuteResponse,
   type WorkspaceCleanupInspectResponse,
@@ -62,6 +72,7 @@ type WorkspaceSavingCard = null | "basic" | "cow" | "repos" | "sandbox";
 
 interface RepoDraft {
   uid: number;
+  persistedId?: string;
   id: string;
   path: string;
   defaultBranch: string;
@@ -92,7 +103,6 @@ export interface WorkspaceDetailProps {
   detail: WorkspaceDetailData;
   allUserTags?: readonly string[];
   archiving?: boolean;
-  detailNotice: NoticeMessage | null;
   embedded: boolean;
   justCreated?: boolean;
   requestedSubTab?: WorkspaceSubTabRequest | null;
@@ -169,7 +179,6 @@ export function WorkspaceDetail({
   detail,
   allUserTags = [],
   archiving = false,
-  detailNotice,
   embedded,
   justCreated = false,
   requestedSubTab,
@@ -228,8 +237,17 @@ export function WorkspaceDetail({
   const [servicesSummary, setServicesSummary] = useState<WorkspaceServicesSummary | null>(null);
   const servicesSummarySeqRef = useRef(0);
   const [savingCard, setSavingCard] = useState<WorkspaceSavingCard>(null);
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const [basicSubmitAttempted, setBasicSubmitAttempted] = useState(false);
+  const [reposSubmitAttempted, setReposSubmitAttempted] = useState(false);
+  const toast = usePaperToast();
+
+  useEffect(() => {
+    setBasicSubmitAttempted(false);
+    setReposSubmitAttempted(false);
+  }, [detail.id]);
   const [cleanupInspect, setCleanupInspect] = useState<WorkspaceCleanupInspectResponse | null>(null);
+  const cleanupInspectRef = useRef(cleanupInspect);
+  cleanupInspectRef.current = cleanupInspect;
   const [cleanupLoading, setCleanupLoading] = useState(false);
   const [cleanupError, setCleanupError] = useState<string | null>(null);
   const inspectSeqRef = useRef(0);
@@ -248,15 +266,21 @@ export function WorkspaceDetail({
         });
         if (seq !== inspectSeqRef.current) return;
         setCleanupInspect(res);
+        onStatus("", false);
       } catch (err) {
         if (seq !== inspectSeqRef.current) return;
-        inspectLoadedWsRef.current = null;
-        setCleanupError(errorText(err));
+        const msg = errorText(err);
+        if (cleanupInspectRef.current) {
+          toast.push({ tone: "error", title: t("library.cleanup.loadFailed", "盘点工作区失败"), text: msg });
+        } else {
+          inspectLoadedWsRef.current = null;
+          setCleanupError(msg);
+        }
       } finally {
         if (seq === inspectSeqRef.current) setCleanupLoading(false);
       }
     },
-    [bridge],
+    [bridge, onStatus, toast],
   );
 
   useEffect(() => {
@@ -393,6 +417,7 @@ export function WorkspaceDetail({
     () =>
       detail.workspace.repos.map((r) => ({
         uid: uidRef.current++,
+        persistedId: r.id,
         id: r.id,
         path: r.path,
         defaultBranch: r.defaultBranch ?? "",
@@ -429,10 +454,6 @@ export function WorkspaceDetail({
   const anyDirty = configAnyDirty || filesEditorDirty || servicesDirty;
 
   useEffect(() => {
-    setSaveError(null);
-  }, [detail.id]);
-
-  useEffect(() => {
     const label =
       servicesDirty && !configAnyDirty && !filesEditorDirty
         ? t("library.dirty.services", "服务与端口配置")
@@ -464,7 +485,6 @@ export function WorkspaceDetail({
     if (!bridge || savingCard !== null) return;
     const workspaceId = detail.id;
     setSavingCard(card);
-    setSaveError(null);
     onBeforeSave?.(workspaceId);
     try {
       const updated = await bridge.invoke<WorkspaceDetailData>("workspaces.update", { workspaceId, ...payload });
@@ -472,15 +492,25 @@ export function WorkspaceDetail({
       onSaved(updated);
     } catch (err) {
       onSaveFailed?.(workspaceId);
-      setSaveError(errorText(err));
+      toast.push({
+        tone: "error",
+        title: t("library.detail.saveFailed", "保存工作区配置失败"),
+        text: errorText(err),
+      });
     } finally {
       setSavingCard(null);
     }
   };
 
   const handleSaveBasic = async () => {
+    setBasicSubmitAttempted(true);
     const snap = basicCard.draft;
     const pristine = basicPristineRef.current.slice;
+    if (!snap.name.trim()) {
+      toast.push({ tone: "error", text: t("library.create.nameRequired", "请填写工作区名称。") });
+      focusFormField(`${idPrefix}-name`);
+      return;
+    }
     const workspaceId = detail.id;
     const payload: Record<string, unknown> = {};
     if (snap.name.trim() !== pristine.name.trim()) payload.name = snap.name.trim();
@@ -504,6 +534,7 @@ export function WorkspaceDetail({
       }));
       basicCard.commit(nextServer, workspaceId);
       basicPristineRef.current = { id: workspaceId, slice: nextServer };
+      setBasicSubmitAttempted(false);
       if ("rootPath" in payload) {
         void loadCleanupInspect(workspaceId);
       }
@@ -544,15 +575,44 @@ export function WorkspaceDetail({
 
   const handleSaveRepos = async () => {
     if (detail.rootMissing) return;
+    setReposSubmitAttempted(true);
     const snap = reposCard.draft;
     const workspaceId = detail.id;
+    const seenIds = new Set<string>();
+    for (const row of snap) {
+      const isLegacySelf = row.persistedId !== undefined && row.id.trim() === row.persistedId;
+      const reservedForRow = isLegacySelf ? undefined : RESERVED_REPO_IDS;
+      const idCheck = validateHikooIdInput(row.id, {
+        required: true,
+        existingIds: seenIds,
+        reservedIds: reservedForRow,
+      });
+      if (!idCheck.valid) {
+        toast.push({ tone: "error", text: idCheck.message });
+        focusFormField(`${idPrefix}-repo-id-${row.uid}`);
+        return;
+      }
+      seenIds.add(row.id.trim());
+      if (!row.path.trim()) {
+        toast.push({ tone: "error", text: t("library.detail.repoPathRequired", "请选择原始 Git 仓库目录。") });
+        focusFormField(`${idPrefix}-repo-path-${row.uid}`);
+        return;
+      }
+    }
     const normalized = snap.map((row) => ({
       id: row.id.trim(),
       path: row.path.trim(),
       ...(row.defaultBranch.trim() ? { defaultBranch: row.defaultBranch.trim() } : {}),
     }));
     await submitPatch("repos", { repos: normalized }, () => {
-      reposCard.commit(snap, workspaceId);
+      const committed = snap.map((row) => ({
+        ...row,
+        persistedId: row.id.trim(),
+        id: row.id.trim(),
+        path: row.path.trim(),
+      }));
+      reposCard.commit(committed, workspaceId);
+      setReposSubmitAttempted(false);
       void loadCleanupInspect(workspaceId);
     });
   };
@@ -775,8 +835,6 @@ export function WorkspaceDetail({
             })}
           />
         )}
-        {saveError && <Notice tone="error" title={t("library.detail.saveFailed", "保存工作区配置失败")} text={saveError} />}
-        {detailNotice && <Notice tone={detailNotice.tone} title={detailNotice.title} text={detailNotice.text} />}
 
         <ConfigSubTabPanel id="files" activeValue={subTab} idPrefix={`${idPrefix}-sub`}>
           <WorkspaceFilesPane
@@ -1070,19 +1128,32 @@ export function WorkspaceDetail({
                         </Button>
                       </div>
                       <div className="sp-form-row">
-                        <Field label={t("library.detail.colRepoId", "仓库 ID")} required>
-                          <input
-                            className="sp-input sp-input--mono"
-                            value={row.id}
-                            placeholder="web / api"
-                            onChange={(e) =>
-                              reposCard.setDraft((prev) =>
-                                prev.map((it) => (it.uid === row.uid ? { ...it, id: e.target.value } : it)),
-                              )
-                            }
-                          />
-                        </Field>
-                        <Field label={t("library.detail.repoBranchOpt", "默认分支（可选）")}>
+                        <ResourceIdField
+                          id={`${idPrefix}-repo-id-${row.uid}`}
+                          label={t("library.detail.colRepoId", "仓库 ID")}
+                          value={row.id}
+                          onChange={(nextId) =>
+                            reposCard.setDraft((prev) =>
+                              prev.map((it) => (it.uid === row.uid ? { ...it, id: nextId } : it)),
+                            )
+                          }
+                          sourceName={row.persistedId === undefined ? pathBasename(row.path) : undefined}
+                          fallbackPrefix="repo"
+                          existingIds={reposCard.draft
+                            .filter((it) => it.uid !== row.uid)
+                            .map((it) => it.id.trim())
+                            .filter(Boolean)}
+                          reservedIds={
+                            row.persistedId !== undefined && row.id.trim() === row.persistedId
+                              ? undefined
+                              : RESERVED_REPO_IDS
+                          }
+                          required
+                          showEmptyError={reposSubmitAttempted}
+                          resetKey={`${detail.id}:${row.uid}`}
+                          placeholder="web / api"
+                        />
+                        <Field label={t("library.detail.repoBranchOpt", "默认分支（可选）")} reserveMessageSlot>
                           <input
                             className="sp-input sp-input--mono"
                             value={row.defaultBranch}
@@ -1095,8 +1166,20 @@ export function WorkspaceDetail({
                           />
                         </Field>
                       </div>
-                      <Field label={t("library.detail.repoPathReq", "原始 Git 仓库目录")} required>
+                      <Field
+                        label={t("library.detail.repoPathReq", "原始 Git 仓库目录")}
+                        htmlFor={`${idPrefix}-repo-path-${row.uid}`}
+                        required
+                        reserveMessageSlot
+                        error={
+                          reposSubmitAttempted && !row.path.trim()
+                            ? t("library.detail.repoPathRequired", "请选择原始 Git 仓库目录。")
+                            : undefined
+                        }
+                      >
                         <DirectoryPickerField
+                          id={`${idPrefix}-repo-path-${row.uid}`}
+                          invalid={Boolean(reposSubmitAttempted && !row.path.trim())}
                           value={row.path}
                           title={t("library.detail.repoPathReq", "原始 Git 仓库目录")}
                           placeholder="/path/to/git-repo"
@@ -1158,17 +1241,28 @@ export function WorkspaceDetail({
           >
             <div className="library-config-form">
               <div className="sp-form-row">
-                <Field label={t("library.detail.fieldName", "工作区名称")} htmlFor={`${idPrefix}-name`} required>
+                <Field
+                  label={t("library.detail.fieldName", "工作区名称")}
+                  htmlFor={`${idPrefix}-name`}
+                  required
+                  reserveMessageSlot
+                  error={
+                    basicSubmitAttempted && !basicCard.draft.name.trim()
+                      ? t("library.create.nameRequired", "请填写工作区名称。")
+                      : undefined
+                  }
+                >
                   <input
                     id={`${idPrefix}-name`}
                     className="sp-input"
                     value={basicCard.draft.name}
                     required
+                    aria-invalid={basicSubmitAttempted && !basicCard.draft.name.trim() ? "true" : undefined}
                     onChange={(e) => basicCard.patchDraft({ name: e.target.value })}
                   />
                 </Field>
                 {!detail.rootMissing && (
-                  <Field label={t("library.detail.fieldDesc", "工作区简介（可选）")} htmlFor={`${idPrefix}-desc`}>
+                  <Field label={t("library.detail.fieldDesc", "工作区简介（可选）")} htmlFor={`${idPrefix}-desc`} reserveMessageSlot>
                     <input
                       id={`${idPrefix}-desc`}
                       className="sp-input"

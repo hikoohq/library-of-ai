@@ -232,15 +232,11 @@ export const WorkspaceCleanupPanel = memo(function WorkspaceCleanupPanel({
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [archiveAck, setArchiveAck] = useState(false);
   const [executing, setExecuting] = useState(false);
-  const [executeError, setExecuteError] = useState<string | null>(null);
-  const [lastResult, setLastResult] = useState<WorkspaceCleanupExecuteResponse | null>(null);
 
   useEffect(() => {
     setConfirmOpen(false);
     setArchiveAck(false);
     setExecuting(false);
-    setExecuteError(null);
-    setLastResult(null);
   }, [detail.id]);
 
   // Initialize default checks & expanded categories whenever a new inspect snapshot arrives
@@ -313,7 +309,6 @@ export const WorkspaceCleanupPanel = memo(function WorkspaceCleanupPanel({
   const openExecuteConfirm = () => {
     if (selection.effectiveIds.length === 0 || executing) return;
     setArchiveAck(false);
-    setExecuteError(null);
     setConfirmOpen(true);
   };
 
@@ -327,7 +322,6 @@ export const WorkspaceCleanupPanel = memo(function WorkspaceCleanupPanel({
     if (!bridge || !inspect || executing || selection.effectiveIds.length === 0) return;
     if (selection.includesChatArchive && !archiveAck) return;
     setExecuting(true);
-    setExecuteError(null);
     const includesArchive = selection.includesChatArchive;
     if (includesArchive) {
       onBeforeArchiveCleanup?.(detail.id);
@@ -361,13 +355,39 @@ export const WorkspaceCleanupPanel = memo(function WorkspaceCleanupPanel({
       if (includesArchive) {
         onArchiveCleanupAborted?.(detail.id);
       }
-      setLastResult(res);
       const title = t("library.cleanup.doneToastTitle", "已移入废纸篓 · 释放约 {size}", { size: freedText });
-      const msg = t("library.cleanup.doneToastText", "共处理 {count} 项；未勾选的聊天记录与原仓均原样保留。", {
-        count: res.trashed.length,
-      });
+      const extraParts: string[] = [
+        t("library.cleanup.doneToastText", "共处理 {count} 项；未勾选的聊天记录与原仓均原样保留。", {
+          count: res.trashed.length,
+        }),
+      ];
+      if (res.prunedRepoIds.length > 0) {
+        extraParts.push(
+          t("library.cleanup.prunedRepos", "已同步清理 {count} 条失效仓库登记：{ids}", {
+            count: res.prunedRepoIds.length,
+            ids: res.prunedRepoIds.join(", "),
+          }),
+        );
+      }
+      if (res.skipped.length > 0) {
+        extraParts.push(
+          `${t("library.files.trashSkippedTitle", "部分条目已跳过")}：${res.skipped
+            .map((entry) => `${entry.label}（${localizeWorkspaceReason(entry.reasonCode, entry.code, entry.reason)}）`)
+            .join("；")}`,
+        );
+      }
+      if (res.warnings.length > 0) {
+        extraParts.push(`${t("library.artifacts.warningsHead", "提示：")}${res.warnings.join("；")}`);
+      }
+      const msg = extraParts.join(" ");
       onStatus?.(title, false);
-      toast.push({ tone: res.trashed.length > 0 ? "ok" : "info", title, text: msg, sound: "stamp" });
+      toast.push({
+        tone: res.skipped.length > 0 || res.warnings.length > 0 ? "warn" : res.trashed.length > 0 ? "ok" : "info",
+        title,
+        text: msg,
+        durationMs: res.skipped.length > 0 || res.warnings.length > 0 ? 6000 : undefined,
+        sound: "stamp",
+      });
       onAfterCleanup();
     } catch (err) {
       if (includesArchive) {
@@ -376,7 +396,6 @@ export const WorkspaceCleanupPanel = memo(function WorkspaceCleanupPanel({
       const code = getErrorDetailCode(err);
       const msg = errorText(err);
       setConfirmOpen(false);
-      setExecuteError(msg);
       onStatus?.(msg, true);
       toast.push({ tone: "error", text: msg });
       if (code === "CLEANUP_PLAN_CHANGED") {
@@ -486,7 +505,7 @@ export const WorkspaceCleanupPanel = memo(function WorkspaceCleanupPanel({
             />
           )}
 
-          {error && (
+          {error && !inspect && (
             <Notice
               tone="error"
               title={t("library.cleanup.loadFailed", "盘点工作区失败")}
@@ -497,65 +516,6 @@ export const WorkspaceCleanupPanel = memo(function WorkspaceCleanupPanel({
                 </Button>
               }
             />
-          )}
-
-          {executeError && <Notice tone="error" text={executeError} />}
-
-          {lastResult && (
-            <Notice
-              tone="ok"
-              title={t("library.cleanup.doneToastTitle", "已移入废纸篓 · 释放约 {size}", {
-                size: formatByteSize(lastResult.freedBytes) || "0 B",
-              })}
-              actions={
-                <Button size="small" variant="quiet" onClick={() => setLastResult(null)}>
-                  {t("library.artifacts.dismissResult", "知道了")}
-                </Button>
-              }
-            >
-              <div className="library-cleanup-result">
-                <p style={{ margin: 0 }}>
-                  {t("library.cleanup.doneToastText", "共处理 {count} 项；未勾选的聊天记录与原仓均原样保留。", {
-                    count: lastResult.trashed.length,
-                  })}
-                </p>
-                {lastResult.prunedRepoIds.length > 0 && (
-                  <p style={{ margin: "4px 0 0" }}>
-                    {t("library.cleanup.prunedRepos", "已同步清理 {count} 条失效仓库登记：{ids}", {
-                      count: lastResult.prunedRepoIds.length,
-                      ids: lastResult.prunedRepoIds.join(", "),
-                    })}
-                  </p>
-                )}
-                {lastResult.skipped.length > 0 && (
-                  <div className="library-artifacts-result-list">
-                    <span className="library-artifacts-result-head">
-                      {t("library.files.trashSkippedTitle", "部分条目已跳过")}
-                    </span>
-                    <ul>
-                      {lastResult.skipped.map((entry) => (
-                        <li key={entry.id}>
-                          <span className="sp-mono">{entry.label}</span> ·{" "}
-                          {localizeWorkspaceReason(entry.reasonCode, entry.code, entry.reason)}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-                {lastResult.warnings.length > 0 && (
-                  <div className="library-artifacts-result-list">
-                    <span className="library-artifacts-result-head">
-                      {t("library.artifacts.warningsHead", "提示：")}
-                    </span>
-                    <ul>
-                      {lastResult.warnings.map((w, idx) => (
-                        <li key={`${idx}-${w}`}>{w}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </div>
-            </Notice>
           )}
 
           {loading && !inspect ? (

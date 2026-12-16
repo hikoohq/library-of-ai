@@ -140,7 +140,7 @@ export function LibraryApp() {
   const [lastSync, setLastSync] = useState<Date | null>(null);
   const [statusMessage, setStatusMessage] = useState("");
   const [statusIsError, setStatusIsError] = useState(false);
-  const [detailNotice, setDetailNotice] = useState<NoticeMessage | null>(null);
+  const statusIsErrorRef = useRef(false);
   const [drawer, setDrawer] = useState<ActiveDrawer>(null);
   const [launchModal, setLaunchModal] = useState<{ open: boolean; target: WorkspaceLaunchTarget } | null>(null);
   const [cliRunningCount, setCliRunningCount] = useState(0);
@@ -212,6 +212,14 @@ export function LibraryApp() {
   }, [confirmState?.open, modalOpen]);
 
   const setStatus = useCallback((text: string, isError = false) => {
+    if (!text && !isError) {
+      if (!statusIsErrorRef.current) return;
+      statusIsErrorRef.current = false;
+      setStatusMessage("");
+      setStatusIsError(false);
+      return;
+    }
+    statusIsErrorRef.current = isError;
     setStatusMessage(text);
     setStatusIsError(isError);
   }, []);
@@ -247,7 +255,7 @@ export function LibraryApp() {
   );
 
   const show = useCallback(
-    async (id: string, options: { keepNotice?: boolean } = {}): Promise<WorkspaceDetailData | undefined> => {
+    async (id: string): Promise<WorkspaceDetailData | undefined> => {
       if (!bridge || !id) return undefined;
       if (selectedRef.current !== id) {
         selectedRef.current = id;
@@ -263,17 +271,17 @@ export function LibraryApp() {
         setDetail(nextDetail);
         setEntries((prev) => patchWorkspaceEntries(prev, nextDetail));
         setLastSync(new Date());
-        if (!options.keepNotice) setDetailNotice(null);
+        setStatus("", false);
         return nextDetail;
       } catch (err) {
         if (seq !== showSeqRef.current) return undefined;
         const message = errorText(err);
         setStatus(message, true);
-        setDetailNotice({ tone: "error", text: message });
+        toast.push({ tone: "error", text: message });
         return undefined;
       }
     },
-    [bridge, setStatus],
+    [bridge, setStatus, toast],
   );
 
   const refresh = useCallback(
@@ -294,6 +302,8 @@ export function LibraryApp() {
         setLastSync(new Date());
         if (result.issues.length) {
           setStatus(`有 ${result.issues.length} 个工作区登记文件读取异常`, true);
+        } else {
+          setStatus("", false);
         }
         loadedOnceRef.current = true;
         const pendingFocus = pendingFocusRef.current;
@@ -307,23 +317,22 @@ export function LibraryApp() {
             ? preferred
             : (fallbackVisible?.id ?? "");
         if (targetId) {
-          await show(targetId, { keepNotice: options.keepNotice });
+          await show(targetId);
         } else {
           showSeqRef.current += 1;
           selectedRef.current = "";
           setSelected("");
           setDetail(undefined);
-          setDetailNotice(null);
           setDrawer(null);
         }
       } catch (err) {
         if (seq !== refreshSeqRef.current) return;
         const message = errorText(err);
         setStatus(message, true);
-        setDetailNotice({ tone: "error", text: message });
+        toast.push({ tone: "error", text: message });
       }
     },
-    [bridge, setStatus, show],
+    [bridge, setStatus, show, toast],
   );
 
   useEffect(() => {
@@ -638,7 +647,7 @@ export function LibraryApp() {
             } catch (err) {
               const message = errorText(err);
               setStatus(message, true);
-              setDetailNotice({ tone: "error", text: message });
+              toast.push({ tone: "error", text: message });
             }
           })();
         },
@@ -647,11 +656,9 @@ export function LibraryApp() {
     [bridge, refresh, requestConfirm, setStatus, toast],
   );
 
-  const refreshActionDetail = (workspaceId: string, notice: NoticeMessage | null) => {
+  const refreshActionDetail = (workspaceId: string) => {
     if (selectedRef.current !== workspaceId) return;
-    void refresh({ nextSelected: workspaceId }).then(() => {
-      if (selectedRef.current === workspaceId && notice) setDetailNotice(notice);
-    });
+    void refresh({ nextSelected: workspaceId });
   };
 
   const handleNavigateGroup = useCallback(
@@ -733,7 +740,6 @@ export function LibraryApp() {
       if (selectedRef.current === updated.id) {
         showSeqRef.current += 1;
         setDetail(updated);
-        setDetailNotice({ tone: "ok", text: t("library.toast.updated", "工作区配置已更新。") });
       }
       setLastSync(new Date());
       const savedMsg = t("library.toast.saved", "工作区配置已保存。");
@@ -750,10 +756,8 @@ export function LibraryApp() {
     if (selectedRef.current) void refresh({ nextSelected: selectedRef.current });
   }, [refresh]);
   const handleExported = useCallback((count: number) => {
-    const msg = `已安全导出 ${count} 个文件。`;
-    setStatus(msg);
-    toast.push({ tone: "ok", title: "安全导出完成", text: msg, sound: "stamp" });
-  }, [setStatus, toast]);
+    setStatus(`已安全导出 ${count} 个文件。`);
+  }, [setStatus]);
   const handleConsumeSubTabRequest = useCallback((seq: number) => {
     setRequestedSubTab((prev) => (prev?.seq === seq ? null : prev));
   }, []);
@@ -802,7 +806,7 @@ export function LibraryApp() {
       const msg = errorText(err);
       setUnregisterTarget(null);
       setStatus(msg, true);
-      setDetailNotice({ tone: "error", title: "无法移除工作区登记", text: msg });
+      toast.push({ tone: "error", title: "无法移除工作区登记", text: msg });
     } finally {
       setUnregisterBusy(false);
     }
@@ -926,7 +930,6 @@ export function LibraryApp() {
         archivingWorkspaceId={archivingWorkspaceId}
         selected={selected}
         detail={detail}
-        detailNotice={detailNotice}
         embedded={embedded}
         listHeaderExtra={embeddedGuideButton}
         revealSeq={revealSeq}
@@ -969,7 +972,6 @@ export function LibraryApp() {
       archivingWorkspaceId,
       createRequestSeq,
       detail,
-      detailNotice,
       discardSignal,
       embedded,
       embeddedGuideButton,
@@ -1309,18 +1311,20 @@ export function LibraryApp() {
         onDone={(workspaceId, wasWorktree, res, createdTree) => {
           setDrawer(null);
           const notice = wasWorktree && res ? worktreeResultNotice(res) : null;
-          refreshActionDetail(workspaceId, notice);
+          refreshActionDetail(workspaceId);
           const summary = notice ? notice.title ?? notice.text : wasWorktree ? "已创建成员 worktree。" : "已创建 Git 分支。";
           setStatus(summary);
           if (wasWorktree && createdTree) {
             const wsName =
               (detail?.id === workspaceId ? detail.name : entries.find((e) => e.id === workspaceId)?.name) ?? workspaceId;
+            const readySummary = `${createdTree.memberId} / ${createdTree.repoId}（分支 ${createdTree.branch}）已就绪`;
+            const toastText = notice?.text ? `${readySummary}。${notice.text}` : readySummary;
             toast.push({
               tone: notice?.tone === "warn" ? "warn" : "ok",
               title: notice?.title ?? "已创建 worktree",
-              text: `${createdTree.memberId} / ${createdTree.repoId}（分支 ${createdTree.branch}）已就绪`,
+              text: toastText,
               sound: "stamp",
-              durationMs: 5500,
+              durationMs: notice?.tone === "warn" ? 7000 : 5500,
               action: {
                 label: "立即启动…",
                 onClick: () => {
@@ -1336,7 +1340,12 @@ export function LibraryApp() {
               },
             });
           } else {
-            toast.push({ tone: "ok", text: summary, sound: "stamp" });
+            toast.push({
+              tone: notice?.tone === "warn" ? "warn" : "ok",
+              ...(notice?.title ? { title: notice.title } : {}),
+              text: notice?.text ?? summary,
+              sound: "stamp",
+            });
           }
         }}
       />
@@ -1361,7 +1370,7 @@ export function LibraryApp() {
         onClose={() => setDrawer(null)}
         onCloned={(workspaceId, res) => {
           const notice = cloneResultNotice(res);
-          refreshActionDetail(workspaceId, notice);
+          refreshActionDetail(workspaceId);
           setStatus(notice.title ?? notice.text);
         }}
       />
