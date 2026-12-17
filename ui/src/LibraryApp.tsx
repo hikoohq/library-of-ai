@@ -128,6 +128,9 @@ export function LibraryApp() {
   const [entries, setEntries] = useState<WorkspaceListItem[]>([]);
   const [selected, setSelected] = useState("");
   const [detail, setDetail] = useState<WorkspaceDetailData | undefined>();
+  const [loadedOnce, setLoadedOnce] = useState(false);
+  const [listLoading, setListLoading] = useState(true);
+  const [detailLoading, setDetailLoading] = useState(false);
   const [requestedSubTab, setRequestedSubTab] = useState<WorkspaceSubTabRequest | null>(null);
   const [revealSeq, setRevealSeq] = useState(0);
   const [createRequestSeq, setCreateRequestSeq] = useState(0);
@@ -277,24 +280,27 @@ export function LibraryApp() {
   const show = useCallback(
     async (id: string): Promise<WorkspaceDetailData | undefined> => {
       if (!bridge || !id) return undefined;
-      if (selectedRef.current !== id) {
+      if (selectedRef.current !== id || detailRef.current?.id !== id) {
         selectedRef.current = id;
         setSelected(id);
         setDetail(undefined);
       }
       const seq = ++showSeqRef.current;
+      setDetailLoading(true);
       try {
         const nextDetail = await bridge.invoke<WorkspaceDetailData>("workspaces.get", { workspaceId: id });
         if (seq !== showSeqRef.current) return undefined;
         selectedRef.current = id;
         setSelected(id);
         setDetail(nextDetail);
+        setDetailLoading(false);
         setEntries((prev) => patchWorkspaceEntries(prev, nextDetail));
         setLastSync(new Date());
         setStatus("", false);
         return nextDetail;
       } catch (err) {
         if (seq !== showSeqRef.current) return undefined;
+        setDetailLoading(false);
         const message = errorText(err);
         setStatus(message, true);
         toast.push({ tone: "error", text: message });
@@ -313,12 +319,15 @@ export function LibraryApp() {
         selectedRef.current = "";
         setSelected("");
         setDetail(undefined);
+        setDetailLoading(false);
       }
       const seq = ++refreshSeqRef.current;
+      setListLoading(true);
       try {
         const result = await bridge.invoke<{ workspaces: WorkspaceListItem[]; issues: unknown[] }>("workspaces.list");
         if (seq !== refreshSeqRef.current) return;
         setEntries(result.workspaces);
+        setListLoading(false);
         setLastSync(new Date());
         if (result.issues.length) {
           setStatus(`有 ${result.issues.length} 个工作区登记文件读取异常`, true);
@@ -326,6 +335,7 @@ export function LibraryApp() {
           setStatus("", false);
         }
         loadedOnceRef.current = true;
+        setLoadedOnce(true);
         const pendingFocus = pendingFocusRef.current;
         pendingFocusRef.current = null;
         const preferred =
@@ -343,10 +353,13 @@ export function LibraryApp() {
           selectedRef.current = "";
           setSelected("");
           setDetail(undefined);
+          setDetailLoading(false);
           setDrawer(null);
         }
       } catch (err) {
         if (seq !== refreshSeqRef.current) return;
+        setListLoading(false);
+        setLoadedOnce(true);
         const message = errorText(err);
         setStatus(message, true);
         toast.push({ tone: "error", text: message });
@@ -950,6 +963,9 @@ export function LibraryApp() {
         archivingWorkspaceId={archivingWorkspaceId}
         selected={selected}
         detail={detail}
+        loadedOnce={loadedOnce}
+        listLoading={listLoading}
+        detailLoading={detailLoading}
         embedded={embedded}
         listHeaderExtra={embeddedGuideButton}
         revealSeq={revealSeq}
@@ -1029,6 +1045,9 @@ export function LibraryApp() {
       revealSeq,
       selected,
       setStatus,
+      loadedOnce,
+      listLoading,
+      detailLoading,
     ],
   );
 

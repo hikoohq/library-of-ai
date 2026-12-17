@@ -599,7 +599,13 @@ export function WorkspaceDetail({
   );
 
   const associatedIdentities = useMemo(() => extractAssociatedIdentities(detail), [detail]);
-  const activeMembers = [...new Set(detail.activeSessions.map((s) => s.memberId))].join(", ");
+  // Member display names aren't part of the workspace detail payload yet: show a readable count
+  // instead of leaking raw memberId slugs (raw IDs stay in the title tooltip).
+  const activeSessionMemberIds = [...new Set(detail.activeSessions.map((s) => s.memberId))];
+  const activeMembersLabel =
+    activeSessionMemberIds.length > 0
+      ? t("library.detail.activeMembersCount", "{count} 个成员", { count: activeSessionMemberIds.length })
+      : "";
   const dirtyCount = detail.worktrees.filter((trItem) => trItem.changes.length > 0).length;
 
   const dirtySections = useMemo<PageSaveBarDirtySection[]>(() => {
@@ -920,11 +926,11 @@ export function WorkspaceDetail({
   );
 
   const subtitleParts = [
-    detail.id,
+    detail.rootPath,
     ...(detail.archived ? [t("library.ws.archivedBadge", "已归档")] : []),
+    detail.group ? detail.group.name : t("library.filter.plain", "纯工作区"),
     t("library.ws.reposCount", "{count} 仓", { count: detail.workspace.repos.length }),
     cowPolicyLabel(detail.workspace.cowPolicy),
-    detail.group ? detail.group.name : t("library.filter.plain", "纯工作区"),
   ];
 
   const historianSummary = (() => {
@@ -1069,15 +1075,17 @@ export function WorkspaceDetail({
           />
         )}
         {detail.activeSessions.length > 0 && subTab !== "files" && (
-          <Notice
-            tone="info"
-            title={t("library.detail.activeSessionsTitle", "当前有 {count} 个运行中的成员会话", {
-              count: detail.activeSessions.length,
-            })}
-            text={t("library.detail.activeSessionsText", "活动成员：{members}。重绑根目录或清理工作区前需先停止相关会话。", {
-              members: activeMembers,
-            })}
-          />
+          <div title={activeSessionMemberIds.join(", ")}>
+            <Notice
+              tone="info"
+              title={t("library.detail.activeSessionsTitle", "当前有 {count} 个运行中的成员会话", {
+                count: detail.activeSessions.length,
+              })}
+              text={t("library.detail.activeSessionsText", "活动成员：{members}。重绑根目录或清理工作区前需先停止相关会话。", {
+                members: activeMembersLabel,
+              })}
+            />
+          </div>
         )}
 
         <ConfigSubTabPanel id="files" activeValue={subTab} idPrefix={`${idPrefix}-sub`}>
@@ -1611,6 +1619,8 @@ export function WorkspaceDetail({
           <WorkspaceBranchesPane
             detail={detail}
             externWorktrees={cleanupInspect?.externWorktrees}
+            externLoading={cleanupLoading && !cleanupInspect}
+            externError={cleanupError ?? undefined}
             onRefresh={handleRefreshAll}
             onBranch={onBranch}
             onWorktree={onWorktree}

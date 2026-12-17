@@ -11,6 +11,7 @@ import {
   StatusBadge,
   TranscriptReaderPage,
   buildQuickLaunchRequest,
+  formatTargetDisplayLabel,
   usePaperToast,
   useUiBridge,
   useUiLocale,
@@ -95,7 +96,9 @@ function historyTitle(item: WorkspaceSessionHistoryItem, catalog?: HistorySpeake
   return (
     item.title?.trim() ||
     (item.memberId
-      ? t("library.history.memberSeatTitle", "成员席位 · {member}", { member: item.memberId })
+      ? t("library.history.memberSeatTitle", "成员席位 · {member}", {
+          member: t("library.history.memberGeneric", "成员"),
+        })
       : item.nativeSessionId || item.recordId || identityLabel)
   );
 }
@@ -510,6 +513,15 @@ export const WorkspaceHistoryPane = memo(function WorkspaceHistoryPane({
                 includeSeat: false,
                 fallback: formatHistoryIdentityLabel(item),
               });
+              const engineLabel = item.targetId
+                ? formatTargetDisplayLabel(
+                    item.targetId,
+                    speakerCatalog.targetNames?.[item.targetId] ??
+                      (item.harnessId ? speakerCatalog.harnessNames?.[item.harnessId] : undefined),
+                    t("library.history.engineFallback", "本机引擎"),
+                  )
+                : "";
+              const memberLabel = t("library.history.memberGeneric", "成员");
               const identityRef = resolveHistoryIdentityRef(item);
               const canWorkbenchResume = Boolean(item.recordId?.trim() || identityRef);
               const { supported: tuiSupported, hint: tuiHint } = resolveWorkspaceTuiResumeState(
@@ -588,11 +600,11 @@ export const WorkspaceHistoryPane = memo(function WorkspaceHistoryPane({
                       {t("library.history.originIdentity", "原身份：{name}", { name: identityLabel })}
                     </span>
                     {item.targetId && (
-                      <span className="library-history-meta-pill sp-mono">{item.targetId}</span>
+                      <span className="library-history-meta-pill" title={item.targetId}>{engineLabel}</span>
                     )}
                     {item.memberId && (
-                      <span className="library-history-meta-pill sp-mono">
-                        {t("library.history.memberLabel", "席位：{member}", { member: item.memberId })}
+                      <span className="library-history-meta-pill" title={item.memberId}>
+                        {t("library.history.memberLabel", "席位：{member}", { member: memberLabel })}
                       </span>
                     )}
                     {item.relayThreadId && (

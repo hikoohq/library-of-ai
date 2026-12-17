@@ -7,6 +7,7 @@ import {
   PaperSelect,
   ResourceIdField,
   focusFormField,
+  resolveReadableName,
   usePaperToast,
   useUiBridge,
   useUiLocale,
@@ -121,7 +122,12 @@ export function GitActionDrawer({
   }, [bridge, detail?.id, open, repoId, worktree]);
 
   const repoOptions = useMemo<PaperSelectOption[]>(
-    () => (detail?.workspace.repos ?? []).map((r) => ({ value: r.id, label: `${r.id} (${r.path})` })),
+    () =>
+      (detail?.workspace.repos ?? []).map((r) => ({
+        value: r.id,
+        label: resolveReadableName((r as { name?: string }).name, r.path),
+        description: r.path,
+      })),
     [detail?.workspace.repos],
   );
 

@@ -303,7 +303,7 @@ export function extractAssociatedIdentities(detail?: WorkspaceDetailData): Works
     seen.add(key);
     out.push({
       id: item.id || item.ref.identity || item.ref.harness || key,
-      name: item.name || item.id || item.ref.identity || item.ref.harness || key,
+      name: item.name?.trim() || t("library.identity.unnamed", "未命名身份"),
       ref: item.ref,
     });
   }
@@ -316,7 +316,7 @@ export function extractAssociatedIdentities(detail?: WorkspaceDetailData): Works
     const key = ref.identity ? `identity:${ref.identity}` : `harness:${ref.harness ?? ""}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({ id: ref.identity ?? ref.harness ?? id, name: ref.identity ?? ref.harness ?? id, ref });
+    out.push({ id: ref.identity ?? ref.harness ?? id, name: t("library.identity.unnamed", "未命名身份"), ref });
   }
   return out;
 }

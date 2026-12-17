@@ -66,6 +66,9 @@ export interface WorkspacesTabProps {
   archivingWorkspaceId?: string | null;
   selected: string;
   detail?: WorkspaceDetailData;
+  loadedOnce?: boolean;
+  listLoading?: boolean;
+  detailLoading?: boolean;
   embedded: boolean;
   listHeaderExtra?: ReactNode;
   revealSeq: number;
@@ -120,6 +123,9 @@ export const WorkspacesTab = memo(function WorkspacesTab({
   archivingWorkspaceId = null,
   selected,
   detail,
+  loadedOnce = true,
+  listLoading = false,
+  detailLoading = false,
   embedded,
   listHeaderExtra,
   revealSeq,
@@ -588,9 +594,7 @@ export const WorkspacesTab = memo(function WorkspacesTab({
       toast.push({
         tone: "ok",
         title: t("library.create.title", "新建工作区"),
-        text: created.rootPath
-          ? `${created.title} (${created.id}) · ${created.rootPath}`
-          : `${created.title} (${created.id})`,
+        text: created.rootPath ? `${created.title} · ${created.rootPath}` : created.title,
         sound: "stamp",
       });
     },
@@ -627,9 +631,14 @@ export const WorkspacesTab = memo(function WorkspacesTab({
           : w.archived
             ? { tone: "idle" as const, label: t("library.ws.archivedBadge", "已归档") }
             : { tone: "ok" as const, label: t("library.ws.ready", "就绪") };
+    const metaLead = w.group?.name || w.rootPath || t("library.filter.plain", "纯工作区");
     return {
       title: w.name,
-      meta: `${w.id} · ${t("library.ws.reposCount", "{count} 仓", { count: w.repoCount ?? 0 })}`,
+      meta: (
+        <span title={w.id}>
+          {`${metaLead} · ${t("library.ws.reposCount", "{count} 仓", { count: w.repoCount ?? 0 })}`}
+        </span>
+      ),
       status,
       badge: w.group ? t("library.filter.bound", "项目组") : undefined,
       composition: w.userTags?.length ? <DualTagStrip userTags={w.userTags} max={3} nowrap /> : undefined,
@@ -654,6 +663,8 @@ export const WorkspacesTab = memo(function WorkspacesTab({
       ? String(entries.length)
       : `${filtered.length}/${entries.length}`;
   const detailSwapKey = createOpen ? `create:${createToken}` : (detail?.id ?? "empty");
+  const effectiveListLoading = listLoading || !loadedOnce;
+  const effectiveDetailLoading = detailLoading && Boolean(selected);
 
   const readerOpen = Boolean(readerSession);
 
@@ -730,6 +741,8 @@ export const WorkspacesTab = memo(function WorkspacesTab({
                 onOpen={(item) => openItem(item)}
                 density={density}
                 ariaLabel={t("library.ws.listAria", "工作区列表")}
+                loading={effectiveListLoading && !createOpen}
+                loadingLabel={t("library.ws.listLoading", "正在读取工作区…")}
                 draft={
                   createOpen ? (
                     <PaperDraftCard
@@ -744,6 +757,13 @@ export const WorkspacesTab = memo(function WorkspacesTab({
                   ) : undefined
                 }
                 empty={
+                  !loadedOnce || effectiveListLoading ? (
+                    <EmptyState
+                      center
+                      loading
+                      loadingText={t("library.ws.listLoading", "正在读取工作区…")}
+                    />
+                  ) : (
                   <EmptyState
                     center
                     title={
@@ -783,6 +803,7 @@ export const WorkspacesTab = memo(function WorkspacesTab({
                       )
                     }
                   />
+                  )
                 }
               />
             </div>
@@ -842,16 +863,24 @@ export const WorkspacesTab = memo(function WorkspacesTab({
               />
             ) : (
               <div className="library-empty-center">
-                <EmptyState
-                  center
-                  title={t("library.ws.detailEmptyTitle", "友AI之馆 · 工作区")}
-                  text={t("library.ws.detailEmptyText", "选择左侧工作区卡片即可查看与编辑根目录、登记仓、CoW 策略与导出过滤规则。")}
-                  actions={
-                    <Button size="small" variant="primary" onClick={openCreatePane}>
-                      {t("library.action.newWorkspace", "新建工作区")}
-                    </Button>
-                  }
-                />
+                {effectiveDetailLoading || (selected && !loadedOnce) ? (
+                  <EmptyState
+                    center
+                    loading
+                    loadingText={t("library.ws.detailLoading", "正在读取工作区详情…")}
+                  />
+                ) : (
+                  <EmptyState
+                    center
+                    title={t("library.ws.detailEmptyTitle", "友AI之馆 · 工作区")}
+                    text={t("library.ws.detailEmptyText", "选择左侧工作区卡片即可查看与编辑根目录、登记仓、CoW 策略与导出过滤规则。")}
+                    actions={
+                      <Button size="small" variant="primary" onClick={openCreatePane}>
+                        {t("library.action.newWorkspace", "新建工作区")}
+                      </Button>
+                    }
+                  />
+                )}
               </div>
             )
           }

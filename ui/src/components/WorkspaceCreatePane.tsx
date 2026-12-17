@@ -104,16 +104,15 @@ export function WorkspaceCreatePane({
 
   useEffect(() => {
     const title = name.trim() || t("library.ws.untitled", "未命名工作区");
-    const idLabel = wsId.trim() || t("library.ws.autoId", "自动生成 ID");
     const targetSummary =
       effectiveTargetCount > 0
         ? t("library.ws.targetsCount", "{count} 个目标目录", { count: effectiveTargetCount })
         : t("library.ws.blankWorkspace", "空白工作区");
     onPreviewChange({
       title,
-      meta: `${idLabel} · ${targetSummary}`,
+      meta: targetSummary,
     });
-  }, [effectiveTargetCount, locale, name, onPreviewChange, wsId]);
+  }, [effectiveTargetCount, locale, name, onPreviewChange]);
 
   const blockingTargetError = useMemo(
     () => Boolean(getTargetsBlockingError(targetInspection, targetPaths.length)),
@@ -172,8 +171,8 @@ export function WorkspaceCreatePane({
       onDirtyChange(false);
       const metaLabel =
         targets.length > 0
-          ? `${result.id} · ${t("library.ws.targetsCount", "{count} 个目标目录", { count: targets.length })}`
-          : `${result.id} · ${t("library.ws.blankWorkspace", "空白工作区")}`;
+          ? t("library.ws.targetsCount", "{count} 个目标目录", { count: targets.length })
+          : t("library.ws.blankWorkspace", "空白工作区");
       await onCreated({
         id: result.id,
         title: trimmedName || result.id,

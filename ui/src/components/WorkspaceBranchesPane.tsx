@@ -19,6 +19,9 @@ import {
 export interface WorkspaceBranchesPaneProps {
   detail: WorkspaceDetailData;
   externWorktrees?: readonly WorkspaceExternalWorktree[];
+  /** True while the async workspace inspection (external worktrees) is still loading. */
+  externLoading?: boolean;
+  externError?: string;
   onRefresh: () => void;
   onBranch: () => void;
   onWorktree: () => void;
@@ -36,6 +39,8 @@ const treeKey = (tree: Tree) => `${tree.memberId}/${tree.repoId}`;
 export const WorkspaceBranchesPane = memo(function WorkspaceBranchesPane({
   detail,
   externWorktrees = [],
+  externLoading = false,
+  externError,
   onRefresh,
   onBranch,
   onWorktree,
@@ -146,6 +151,13 @@ export const WorkspaceBranchesPane = memo(function WorkspaceBranchesPane({
         )}
 
         {filtered.length === 0 ? (
+          externLoading && worktrees.length === 0 ? (
+            <EmptyState
+              center
+              loading
+              loadingText={t("library.branches.loadingWorktrees", "正在读取成员工作树…")}
+            />
+          ) : (
           <EmptyState
             center
             title={
@@ -185,6 +197,7 @@ export const WorkspaceBranchesPane = memo(function WorkspaceBranchesPane({
               ) : undefined
             }
           />
+          )
         ) : (
           <div className="library-worktree-list" role="list" aria-label={t("library.branches.listAria", "成员工作树列表")}>
             {filtered.map((tree) => {
@@ -292,6 +305,17 @@ export const WorkspaceBranchesPane = memo(function WorkspaceBranchesPane({
               );
             })}
           </div>
+        )}
+
+        {externLoading && worktrees.length > 0 && (
+          <div className="library-extern-worktrees" role="status" aria-busy="true" data-loading="true">
+            <span className="sp-skeleton-line is-mid" aria-hidden="true" />
+            <span className="sp-meta">{t("library.branches.loadingWorktrees", "正在读取成员工作树…")}</span>
+          </div>
+        )}
+
+        {!externLoading && externError && externWorktrees.length === 0 && (
+          <p className="sp-meta" role="status">{t("library.branches.externLoadFailed", "关联仓库工作树读取失败，可点击「刷新」重试。")}</p>
         )}
 
         {externWorktrees.length > 0 && (
