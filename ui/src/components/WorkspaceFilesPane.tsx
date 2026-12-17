@@ -29,6 +29,17 @@ import {
   type WorkspaceFilesTrashResponse,
   type WorkspaceRepoGitSummary,
 } from "../library-types.js";
+import {
+  buildSelectionIndex,
+  collapseSelectedPaths,
+  findEntryByPath,
+  getWorkspaceFileCheckState,
+  isWorkspaceFileSelectable,
+  pruneSelectedPaths,
+  selectAllRootSelectable,
+  toggleWorkspaceFileSelection,
+  type DirectoryListingMeta,
+} from "../../../src/workspace-files-selection.js";
 
 export interface WorkspaceFilesPaneProps {
   active: boolean;
@@ -50,6 +61,58 @@ interface PendingTrashState {
 interface PendingDiscardAction {
   fileName: string;
   run: () => void;
+}
+
+interface TriStateCheckboxProps {
+  checked: boolean;
+  indeterminate: boolean;
+  covered?: boolean;
+  disabled?: boolean;
+  ariaLabel: string;
+  title?: string;
+  onChange: (checked: boolean) => void;
+}
+
+function TriStateCheckbox({
+  checked,
+  indeterminate,
+  covered = false,
+  disabled = false,
+  ariaLabel,
+  title,
+  onChange,
+}: TriStateCheckboxProps) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (inputRef.current) {
+      inputRef.current.indeterminate = indeterminate;
+    }
+  }, [indeterminate, checked]);
+
+  return (
+    <label
+      className={[
+        "library-file-check",
+        covered ? "is-covered" : "",
+        disabled ? "is-disabled" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+      title={title}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <input
+        ref={inputRef}
+        type="checkbox"
+        checked={checked}
+        disabled={disabled}
+        aria-checked={indeterminate ? "mixed" : checked}
+        aria-label={ariaLabel}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+    </label>
+  );
 }
 
 function readonlyLabel(
@@ -142,9 +205,11 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   const [rootLoading, setRootLoading] = useState(false);
   const [rootError, setRootError] = useState<string | null>(null);
   const [dirEntries, setDirEntries] = useState<Record<string, WorkspaceFileEntry[]>>({});
+  const [dirMeta, setDirMeta] = useState<Record<string, DirectoryListingMeta>>({});
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
   const [loadingDirs, setLoadingDirs] = useState<Record<string, boolean>>({});
 
+  const [batchMode, setBatchMode] = useState(false);
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const [activePath, setActivePath] = useState<string | null>(null);
   const [activeDeleted, setActiveDeleted] = useState(false);
@@ -168,6 +233,8 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   const treeRef = useRef<HTMLDivElement | null>(null);
   const rootDataRef = useRef(rootData);
   rootDataRef.current = rootData;
+  const dirEntriesRef = useRef(dirEntries);
+  dirEntriesRef.current = dirEntries;
   const activePathRef = useRef(activePath);
   activePathRef.current = activePath;
   const detailIdRef = useRef(detail.id);
@@ -224,11 +291,17 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
           onlyChanged: opts.onlyChanged,
         });
         if (isRoot && seq !== listSeqRef.current) return null;
+        const meta: DirectoryListingMeta = {
+          hiddenCount: res.hiddenCount ?? 0,
+          truncated: Boolean(res.truncated),
+        };
         if (isRoot) {
           setRootData(res);
           setDirEntries((prev) => ({ ...prev, "": res.entries }));
+          setDirMeta((prev) => ({ ...prev, "": meta }));
         } else {
           setDirEntries((prev) => ({ ...prev, [relativePath]: res.entries }));
+          setDirMeta((prev) => ({ ...prev, [relativePath]: meta }));
         }
         onStatus?.("", false);
         return res;
@@ -329,13 +402,24 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
           : [];
       const rootRes = await loadDirectory(detail.id, "", { showHidden: nextShowHidden, onlyChanged: nextOnlyChanged });
       if (!rootRes) return;
+      const freshEntries: Record<string, WorkspaceFileEntry[]> = {
+        ...dirEntriesRef.current,
+        "": rootRes.entries,
+      };
       if (expandedToReload.length > 0) {
-        await Promise.all(
-          expandedToReload.map((dir) =>
-            loadDirectory(detail.id, dir, { showHidden: nextShowHidden, onlyChanged: false }),
-          ),
+        const subResults = await Promise.all(
+          expandedToReload.map(async (dir) => {
+            const sub = await loadDirectory(detail.id, dir, { showHidden: nextShowHidden, onlyChanged: false });
+            return [dir, sub] as const;
+          }),
         );
+        for (const [dir, sub] of subResults) {
+          if (sub) freshEntries[dir] = sub.entries;
+        }
       }
+      setSelectedPaths((prev) =>
+        pruneSelectedPaths(prev, { dirEntries: freshEntries, onlyChanged: nextOnlyChanged }),
+      );
     },
     [detail.id, detail.rootMissing, expandedDirs, loadDirectory, onlyChanged, showHidden],
   );
@@ -349,8 +433,10 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     setRootData(null);
     setRootError(null);
     setDirEntries({});
+    setDirMeta({});
     setExpandedDirs({});
     setLoadingDirs({});
+    setBatchMode(false);
     setSelectedPaths([]);
     setActivePath(null);
     setActiveDeleted(false);
@@ -430,9 +516,69 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     }
   };
 
+  const selectionCtx = useMemo(
+    () => ({ dirEntries, dirMeta, showHidden, onlyChanged }),
+    [dirEntries, dirMeta, onlyChanged, showHidden],
+  );
+
+  const selectionIndex = useMemo(
+    () => buildSelectionIndex(selectedPaths, selectionCtx),
+    [selectedPaths, selectionCtx],
+  );
+
+  const selectableRootPaths = useMemo(
+    () => selectAllRootSelectable(dirEntries),
+    [dirEntries],
+  );
+
+  const allRootSelected = useMemo(
+    () =>
+      selectableRootPaths.length > 0 &&
+      selectableRootPaths.every((p) => selectionIndex.selectedSet.has(p)),
+    [selectableRootPaths, selectionIndex.selectedSet],
+  );
+
+  const handleEnterBatchMode = useCallback(() => {
+    setBatchMode(true);
+    setSelectedPaths([]);
+  }, []);
+
+  const handleExitBatchMode = useCallback(() => {
+    setBatchMode(false);
+    setSelectedPaths([]);
+  }, []);
+
+  // Escape exits batch delete mode when no confirm dialog is open
+  useEffect(() => {
+    if (!active || !batchMode) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (pendingDiscard || pendingTrash || trashing || dialogStack.size() > 0) return;
+      event.preventDefault();
+      handleExitBatchMode();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [active, batchMode, handleExitBatchMode, pendingDiscard, pendingTrash, trashing]);
+
+  const handleToggleCheck = useCallback(
+    (relativePath: string, checked: boolean) => {
+      setSelectedPaths((prev) =>
+        toggleWorkspaceFileSelection(prev, relativePath, checked, selectionCtx),
+      );
+    },
+    [selectionCtx],
+  );
+
   const handleSelectEntry = (entry: WorkspaceFileEntry) => {
     if (entry.kind === "dir") {
       handleToggleDir(entry);
+      return;
+    }
+    if (batchMode) {
+      if (!isWorkspaceFileSelectable(entry)) return;
+      const state = getWorkspaceFileCheckState(selectionIndex, entry, onlyChanged);
+      handleToggleCheck(entry.relativePath, !state.checked);
       return;
     }
     const isDeleted = entry.gitStatus === "D";
@@ -440,12 +586,6 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     guardEditorThen(() => {
       void openFile(detail.id, entry.relativePath, { deleted: isDeleted });
     });
-  };
-
-  const handleToggleCheck = (relativePath: string, checked: boolean) => {
-    setSelectedPaths((prev) =>
-      checked ? (prev.includes(relativePath) ? prev : [...prev, relativePath]) : prev.filter((p) => p !== relativePath),
-    );
   };
 
   const handleReveal = useCallback(
@@ -535,7 +675,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   }, [active, editMode, editorDirty, handleSave, pendingDiscard, pendingTrash]);
 
   const requestTrashPaths = (paths: string[]) => {
-    const clean = [...new Set(paths.filter(Boolean))];
+    const clean = collapseSelectedPaths(paths.filter(Boolean));
     if (clean.length === 0) return;
     if (activePath && editorDirty && pathMatchesDeleted(activePath, clean)) {
       guardEditorThen(() => setPendingTrash({ paths: clean }));
@@ -556,7 +696,13 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         ...(dirtyConfirm ? { confirmDirtyGit: true, confirmToken: dirtyConfirm.confirmToken } : {}),
       });
       setPendingTrash(null);
-      setSelectedPaths((prev) => prev.filter((p) => !pathMatchesDeleted(p, res.trashed)));
+      const remainingSelected = selectionIndex.effectivePaths.filter(
+        (p) => !pathMatchesDeleted(p, res.trashed),
+      );
+      setSelectedPaths(remainingSelected);
+      if (batchMode && res.trashed.length > 0 && res.skipped.length === 0 && remainingSelected.length === 0) {
+        setBatchMode(false);
+      }
       if (activePath && pathMatchesDeleted(activePath, res.trashed)) {
         readSeqRef.current += 1;
         setActivePath(null);
@@ -624,8 +770,6 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     [rootData?.repos],
   );
 
-  const selectedSet = useMemo(() => new Set(selectedPaths), [selectedPaths]);
-
   const renderTreeRows = (parentPath: string, depth: number): ReactNode[] => {
     const list = dirEntries[parentPath] ?? [];
     const nodes: ReactNode[] = [];
@@ -635,7 +779,19 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       const isExpanded = Boolean(expandedDirs[entry.relativePath]);
       const isLoadingDir = Boolean(loadingDirs[entry.relativePath]);
       const isActive = activePath === entry.relativePath;
-      const isChecked = selectedSet.has(entry.relativePath);
+      const checkState = batchMode
+        ? getWorkspaceFileCheckState(selectionIndex, entry, onlyChanged)
+        : { checked: false, indeterminate: false, coveredByParent: false };
+      const checkDisabled = Boolean(entry.protected || isDeleted);
+      const checkTitle = isDeleted
+        ? t("library.files.deletedDisabled", "该文件已在工作区删除（Git 待提交删除）")
+        : entry.protected
+          ? t("library.files.badgeProtected", "受保护")
+          : checkState.coveredByParent
+            ? t("library.files.coveredByParentTip", "已随上级目录勾选，取消勾选将保留此项")
+            : checkState.indeterminate
+              ? t("library.files.partialSelectedTip", "已勾选部分子项，点击全选该目录")
+              : undefined;
       const repoInfo = repoSummaryByPath.get(entry.relativePath);
       const displaySize = isDeleted ? "" : formatByteSize(entry.size, entry.sizePartial);
       const { fileName, dirPath } = onlyChanged
@@ -655,11 +811,14 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
           key={entry.relativePath}
           role="treeitem"
           aria-expanded={isDir ? isExpanded : undefined}
-          aria-selected={isActive}
+          aria-selected={batchMode ? checkState.checked : isActive}
           data-file-path={entry.relativePath}
           className={[
             "library-file-row",
-            isActive ? "is-active" : "",
+            !batchMode && isActive ? "is-active" : "",
+            batchMode && checkState.checked && !checkState.coveredByParent ? "is-batch-selected" : "",
+            batchMode && checkState.coveredByParent ? "is-batch-covered" : "",
+            batchMode && checkState.indeterminate ? "is-batch-partial" : "",
             entry.hidden ? "is-hidden-entry" : "",
             entry.protected ? "is-protected" : "",
             isDeleted ? "is-deleted" : "",
@@ -668,25 +827,17 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
             .join(" ")}
           style={{ "--file-depth": depth } as React.CSSProperties}
         >
-          <label
-            className="library-file-check"
-            title={
-              isDeleted
-                ? t("library.files.deletedDisabled", "该文件已在工作区删除（Git 待提交删除）")
-                : entry.protected
-                  ? t("library.files.badgeProtected", "受保护")
-                  : undefined
-            }
-            onClick={(e) => e.stopPropagation()}
-          >
-            <input
-              type="checkbox"
-              checked={isChecked}
-              disabled={Boolean(entry.protected || isDeleted)}
-              aria-label={entry.relativePath}
-              onChange={(e) => handleToggleCheck(entry.relativePath, e.target.checked)}
+          {batchMode && (
+            <TriStateCheckbox
+              checked={checkState.checked}
+              indeterminate={checkState.indeterminate}
+              covered={checkState.coveredByParent}
+              disabled={checkDisabled}
+              ariaLabel={entry.relativePath}
+              title={checkTitle}
+              onChange={(nextChecked) => handleToggleCheck(entry.relativePath, nextChecked)}
             />
-          </label>
+          )}
 
           <button
             type="button"
@@ -777,38 +928,40 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
             {displaySize || "—"}
           </span>
 
-          <span className="library-file-row-actions">
-            <button
-              type="button"
-              className="library-file-icon-btn"
-              disabled={isDeleted}
-              title={
-                isDeleted
-                  ? t("library.files.deletedDisabled", "该文件已在工作区删除（Git 待提交删除）")
-                  : t("library.files.revealItem", "在访达中显示")
-              }
-              aria-label={`${t("library.files.revealItem", "在访达中显示")} ${entry.name}`}
-              onClick={() => void handleReveal(entry.relativePath)}
-            >
-              <svg className="icon"><use href="#i-external" /></svg>
-            </button>
-            <button
-              type="button"
-              className="library-file-icon-btn is-danger"
-              disabled={Boolean(entry.protected || isDeleted)}
-              title={
-                isDeleted
-                  ? t("library.files.deletedDisabled", "该文件已在工作区删除（Git 待提交删除）")
-                  : entry.protected
-                    ? t("library.files.badgeProtected", "受保护")
-                    : t("library.files.trashItem", "移入废纸篓")
-              }
-              aria-label={`${t("library.files.trashItem", "移入废纸篓")} ${entry.name}`}
-              onClick={() => requestTrashPaths([entry.relativePath])}
-            >
-              <svg className="icon"><use href="#i-trash" /></svg>
-            </button>
-          </span>
+          {!batchMode && (
+            <span className="library-file-row-actions">
+              <button
+                type="button"
+                className="library-file-icon-btn"
+                disabled={isDeleted}
+                title={
+                  isDeleted
+                    ? t("library.files.deletedDisabled", "该文件已在工作区删除（Git 待提交删除）")
+                    : t("library.files.revealItem", "在访达中显示")
+                }
+                aria-label={`${t("library.files.revealItem", "在访达中显示")} ${entry.name}`}
+                onClick={() => void handleReveal(entry.relativePath)}
+              >
+                <svg className="icon"><use href="#i-external" /></svg>
+              </button>
+              <button
+                type="button"
+                className="library-file-icon-btn is-danger"
+                disabled={Boolean(entry.protected || isDeleted)}
+                title={
+                  isDeleted
+                    ? t("library.files.deletedDisabled", "该文件已在工作区删除（Git 待提交删除）")
+                    : entry.protected
+                      ? t("library.files.badgeProtected", "受保护")
+                      : t("library.files.trashItem", "移入废纸篓")
+                }
+                aria-label={`${t("library.files.trashItem", "移入废纸篓")} ${entry.name}`}
+                onClick={() => requestTrashPaths([entry.relativePath])}
+              >
+                <svg className="icon"><use href="#i-trash" /></svg>
+              </button>
+            </span>
+          )}
         </div>,
       );
 
@@ -880,8 +1033,13 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
 
   void locale;
 
+  const effectiveSelectedCount = selectionIndex.effectivePaths.length;
+
   return (
-    <div className={`library-files-pane${viewerOpen ? " has-active-file" : ""}`} data-workspace-files-pane="">
+    <div
+      className={`library-files-pane${viewerOpen ? " has-active-file" : ""}${batchMode ? " is-batch-mode" : ""}`}
+      data-workspace-files-pane=""
+    >
       <div className="library-files-toolbar">
         <div className="library-files-toolbar-left">
           <span className="library-files-root-path sp-mono" title={detail.rootPath}>
@@ -933,6 +1091,30 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
           >
             {t("library.action.refresh", "刷新")}
           </Button>
+
+          <Button
+            size="small"
+            variant="quiet"
+            className={`library-files-batch-trigger${batchMode ? " is-active" : ""}`}
+            aria-pressed={batchMode}
+            disabled={!batchMode && selectableRootPaths.length === 0}
+            data-batch-toggle=""
+            onClick={() => {
+              if (batchMode) handleExitBatchMode();
+              else handleEnterBatchMode();
+            }}
+          >
+            {!batchMode && (
+              <svg className="icon" aria-hidden="true">
+                <use href="#i-trash" />
+              </svg>
+            )}
+            <span>
+              {batchMode
+                ? t("library.files.exitBatch", "退出批量")
+                : t("library.files.batchDelete", "批量删除")}
+            </span>
+          </Button>
         </div>
       </div>
 
@@ -963,22 +1145,68 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         </div>
       )}
 
-      {selectedPaths.length > 0 && (
-        <div className="library-files-bulk-bar" role="region" aria-live="polite">
-          <span className="library-files-bulk-count">
-            {t("library.files.selectedCount", "已选 {count} 项", { count: selectedPaths.length })}
-          </span>
+      {batchMode && (
+        <div
+          className={`library-files-bulk-bar${effectiveSelectedCount > 0 ? " has-selection" : ""}`}
+          role="region"
+          aria-live="polite"
+          data-batch-bar=""
+        >
+          <div className="library-files-bulk-summary">
+            {effectiveSelectedCount > 0 ? (
+              <>
+                <span className="library-files-bulk-count">
+                  {t("library.files.selectedCount", "已选 {count} 项", { count: effectiveSelectedCount })}
+                </span>
+                {selectionIndex.dirCount > 0 && (
+                  <span className="library-files-bulk-dedup">
+                    {t("library.files.selectedDirDedup", "含 {dirs} 个目录，子项自动去重", {
+                      dirs: selectionIndex.dirCount,
+                    })}
+                  </span>
+                )}
+              </>
+            ) : (
+              <span className="library-files-bulk-hint">
+                {t("library.files.batchHintEmpty", "勾选要移入废纸篓的文件或目录")}
+              </span>
+            )}
+          </div>
           <div className="library-files-bulk-actions">
+            {selectableRootPaths.length > 0 && !allRootSelected && (
+              <Button
+                size="small"
+                variant="quiet"
+                disabled={trashing}
+                onClick={() => setSelectedPaths(selectableRootPaths)}
+              >
+                {t("library.files.selectAll", "全选")}
+              </Button>
+            )}
+            {effectiveSelectedCount > 0 && (
+              <Button
+                size="small"
+                variant="quiet"
+                disabled={trashing}
+                onClick={() => setSelectedPaths([])}
+              >
+                {t("library.files.clearSelection", "清空")}
+              </Button>
+            )}
             <Button
               size="small"
-              variant="danger"
+              variant="primary"
+              className="sp-button--danger"
               busy={trashing}
-              onClick={() => requestTrashPaths(selectedPaths)}
+              disabled={effectiveSelectedCount === 0 || trashing}
+              onClick={() => requestTrashPaths(selectionIndex.effectivePaths)}
             >
-              {t("library.files.trashSelected", "移入废纸篓 ({count})", { count: selectedPaths.length })}
+              {effectiveSelectedCount > 0
+                ? t("library.files.trashSelected", "移入废纸篓 ({count})", { count: effectiveSelectedCount })
+                : t("library.files.trashSelectedEmpty", "移入废纸篓")}
             </Button>
-            <Button size="small" variant="quiet" onClick={() => setSelectedPaths([])}>
-              {t("library.files.clearSelect", "取消选择")}
+            <Button size="small" variant="quiet" disabled={trashing} onClick={handleExitBatchMode}>
+              {t("library.action.cancel", "取消")}
             </Button>
           </div>
         </div>
@@ -1371,9 +1599,10 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
               <p>{t("library.files.trashConfirmBody", "所选内容将安全移入系统废纸篓，必要时可在系统废纸篓中恢复。")}</p>
               {pendingTrash && (
                 <ul className="library-confirm-path-list sp-mono">
-                  {pendingTrash.paths.slice(0, 8).map((p) => (
-                    <li key={p}>{p}</li>
-                  ))}
+                  {pendingTrash.paths.slice(0, 8).map((p) => {
+                    const isDir = findEntryByPath(p, selectionCtx)?.kind === "dir";
+                    return <li key={p}>{isDir ? `${p}/` : p}</li>;
+                  })}
                   {pendingTrash.paths.length > 8 && <li>+{pendingTrash.paths.length - 8} …</li>}
                 </ul>
               )}
