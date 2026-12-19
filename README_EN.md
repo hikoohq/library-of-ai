@@ -1,7 +1,7 @@
 [简体中文](./README.md) | English
 
 [![Hikoo](https://img.shields.io/badge/Project-Hikoo-blue)](https://github.com/hikoohq/hikoo)
-[![Releases](https://img.shields.io/badge/Desktop-Releases-blue)](https://github.com/hikoohq/hikoo/releases)
+[![Releases](https://img.shields.io/badge/Desktop-Releases-blue)](https://github.com/hikoohq/library-of-ai/releases/latest)
 [![Website](https://img.shields.io/badge/Hikoo-Website-555)](https://hikoohq.com)
 [![License](https://img.shields.io/badge/License-AGPL--3.0--only-green)](./LICENSE)
 
@@ -19,9 +19,9 @@ Library of AI manages existing repositories and local files in Hikoo workspaces.
 
 ## Download & Install
 
-Choose the installer for your operating system and architecture on [Hikoo Releases](https://github.com/hikoohq/hikoo/releases) or the [Hikoo download page](https://hikoohq.com/download). Choose an installer beginning with `Library-of-AI-` for the standalone window, or the `Hikoo-` installer to use it inside Hikoo.
+This repository publishes the standalone Library of AI installers. Choose the `Library-of-AI-` installer for your operating system and architecture from [Library of AI Releases](https://github.com/hikoohq/library-of-ai/releases/latest).
 
-All six desktop apps are released through `hikoohq/hikoo`. This repository hosts the plugin source.
+To use it inside Hikoo, choose the corresponding `Hikoo-` installer from [Hikoo Releases](https://github.com/hikoohq/hikoo/releases/latest).
 
 ## Build from Source
 
@@ -52,6 +52,6 @@ To run a step separately, use `pnpm run build` to build the plugin, `pnpm run ty
 
 ## Related Repositories & License
 
-- [Hikoo](https://github.com/hikoohq/hikoo) hosts the product overview and desktop releases.
+- [Hikoo](https://github.com/hikoohq/hikoo) hosts the product overview and main app installers.
 - [Vortex of AI](https://github.com/hikoohq/vortex-of-ai) supplies the desktop foundation and plugin runtime.
 - This repository is licensed under [AGPL-3.0-only](./LICENSE).
