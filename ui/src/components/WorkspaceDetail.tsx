@@ -8,6 +8,7 @@ import {
 } from "@hikoo-core/ai-law-contracts";
 import type { WorkspaceCowPolicy } from "@hikoo-core/ai-scroll-spec";
 import {
+  ActionableErrorNotice,
   Button,
   ConfigSectionCard,
   ConfigSubTabPanel,
@@ -34,6 +35,7 @@ import {
   useUiLocale,
   validateHikooIdInput,
   type PageSaveBarDirtySection,
+  type PageSaveValidationIssue,
   type PaperSelectOption,
   type WorkspacePortRangeDraft,
   type WorkspaceServicesSummary,
@@ -51,6 +53,7 @@ import {
   errorText,
   extractAssociatedIdentities,
   formatByteSize,
+  libraryErrorOverrides,
   parsePathList,
   readWorkspaceSandboxPolicy,
   type CoreIdentityRef,
@@ -319,7 +322,7 @@ export function WorkspaceDetail({
   const cleanupInspectRef = useRef(cleanupInspect);
   cleanupInspectRef.current = cleanupInspect;
   const [cleanupLoading, setCleanupLoading] = useState(false);
-  const [cleanupError, setCleanupError] = useState<string | null>(null);
+  const [cleanupError, setCleanupError] = useState<unknown>(null);
   const inspectSeqRef = useRef(0);
   const inspectLoadedWsRef = useRef<string | null>(null);
 
@@ -344,7 +347,7 @@ export function WorkspaceDetail({
           toast.push({ tone: "error", title: t("library.cleanup.loadFailed", "盘点工作区失败"), text: msg });
         } else {
           inspectLoadedWsRef.current = null;
-          setCleanupError(msg);
+          setCleanupError(err);
         }
       } finally {
         if (seq === inspectSeqRef.current) setCleanupLoading(false);
@@ -654,6 +657,97 @@ export function WorkspaceDetail({
     }
     return list;
   }, [basicDirty, cowDirty, jumpToOverviewCard, locale, portRangeDirty, reposDirty, sandboxDirty, tagsDirty]);
+
+  const validationIssues = useMemo<PageSaveValidationIssue[]>(() => {
+    if (!pageConfigDirty) return [];
+    const issues: PageSaveValidationIssue[] = [];
+    const snap = pageDraft.draft;
+    if (basicDirty && !snap.name.trim()) {
+      issues.push({
+        fieldId: `${idPrefix}-name`,
+        tabId: "overview",
+        label: t("library.detail.fieldName", "工作区名称"),
+        message: t("library.create.nameRequired", "请填写工作区名称。"),
+      });
+    }
+    if (tagsDirty) {
+      if (snap.userTags.length > 32) {
+        issues.push({
+          fieldId: `${idPrefix}-tags`,
+          tabId: "overview",
+          label: t("library.dirty.tags", "我的标签"),
+          message: t("library.ws.tagsOverLimit", "最多保存 32 个标签，请先移除多余项。"),
+        });
+      } else if (snap.userTags.some((tag) => tag.length > 40)) {
+        issues.push({
+          fieldId: `${idPrefix}-tags`,
+          tabId: "overview",
+          label: t("library.dirty.tags", "我的标签"),
+          message: t("library.ws.tagsTooLong", "存在超过 40 字的标签，请先移除后再保存。"),
+        });
+      }
+    }
+    if (reposDirty) {
+      const seenIds = new Set<string>();
+      for (const row of snap.repos) {
+        const isLegacySelf = row.persistedId !== undefined && row.id.trim() === row.persistedId;
+        const reservedForRow = isLegacySelf ? undefined : RESERVED_REPO_IDS;
+        const idCheck = validateHikooIdInput(row.id, {
+          required: true,
+          existingIds: seenIds,
+          reservedIds: reservedForRow,
+        });
+        if (!idCheck.valid) {
+          issues.push({
+            fieldId: `${idPrefix}-repo-id-${row.uid}`,
+            tabId: "overview",
+            label: t("library.detail.colRepoId", "仓库 ID"),
+            message: idCheck.message,
+          });
+        } else {
+          seenIds.add(row.id.trim());
+        }
+        if (!row.path.trim()) {
+          issues.push({
+            fieldId: `${idPrefix}-repo-path-${row.uid}`,
+            tabId: "overview",
+            label: t("library.detail.colRepoPath", "仓库路径"),
+            message: t("library.detail.repoPathRequired", "请选择原始 Git 仓库目录。"),
+          });
+        }
+      }
+    }
+    if (portRangeDirty && livePortRangeError) {
+      issues.push({
+        fieldId: `${idPrefix}-port-range`,
+        tabId: "services",
+        label: t("library.dirty.portRange", "工作区端口段"),
+        message: livePortRangeError,
+      });
+    }
+    return issues;
+  }, [basicDirty, idPrefix, livePortRangeError, locale, pageConfigDirty, pageDraft.draft, portRangeDirty, reposDirty, tagsDirty]);
+
+  const rootMissingText = useMemo(
+    () =>
+      detail.rootError && !detail.rootError.startsWith("ENOENT")
+        ? detail.rootError
+        : t(
+            "library.detail.rootMissingEdit",
+            "原目录不存在或无法访问（{path}），请在下方直接重绑至已迁移的新目录，或点击右上角「移除失效登记」（不删本机文件）。",
+            { path: detail.rootPath },
+          ),
+    [detail.rootError, detail.rootPath, locale],
+  );
+  const rootMissingError = useMemo(
+    () => ({
+      code: "FAILED_PRECONDITION",
+      message: detail.rootError || rootMissingText,
+      details: { code: "LOCATION_REMOVED", path: detail.rootPath },
+    }),
+    [detail.rootError, detail.rootPath, rootMissingText],
+  );
+  const cleanupErrorText = cleanupError ? errorText(cleanupError) : null;
 
   const executeUnifiedSave = async (
     payload: Record<string, unknown>,
@@ -1060,18 +1154,11 @@ export function WorkspaceDetail({
 
       <div className={panelClass}>
         {detail.rootMissing && subTab !== "files" && (
-          <Notice
-            tone="error"
+          <ActionableErrorNotice
+            error={rootMissingError}
             title={t("library.detail.rootMissingTitle", "工作区根目录异常")}
-            text={
-              detail.rootError && !detail.rootError.startsWith("ENOENT")
-                ? detail.rootError
-                : t(
-                    "library.detail.rootMissingEdit",
-                    "原目录不存在或无法访问（{path}），请在下方直接重绑至已迁移的新目录，或点击右上角「移除失效登记」（不删本机文件）。",
-                    { path: detail.rootPath },
-                  )
-            }
+            overrides={{ ...libraryErrorOverrides(), LOCATION_REMOVED: rootMissingText }}
+            onPickDirectory={handleGoRebindRoot}
           />
         )}
         {detail.activeSessions.length > 0 && subTab !== "files" && (
@@ -1453,7 +1540,7 @@ export function WorkspaceDetail({
               detail={detail}
               sandboxInspect={cleanupInspect?.sandbox}
               inspectLoading={cleanupLoading}
-              inspectError={cleanupError}
+              inspectError={cleanupErrorText}
               draft={pageDraft.draft.sandbox}
               dirty={sandboxDirty}
               resetSignal={sandboxResetSeq}
@@ -1476,6 +1563,7 @@ export function WorkspaceDetail({
                 <Field
                   label={t("library.detail.fieldName", "工作区名称")}
                   htmlFor={`${idPrefix}-name`}
+                  fieldId={`${idPrefix}-name`}
                   required
                   reserveMessageSlot
                   error={
@@ -1620,7 +1708,8 @@ export function WorkspaceDetail({
             detail={detail}
             externWorktrees={cleanupInspect?.externWorktrees}
             externLoading={cleanupLoading && !cleanupInspect}
-            externError={cleanupError ?? undefined}
+            externError={cleanupErrorText ?? undefined}
+            onGoRebindRoot={handleGoRebindRoot}
             onRefresh={handleRefreshAll}
             onBranch={onBranch}
             onWorktree={onWorktree}
@@ -1660,6 +1749,8 @@ export function WorkspaceDetail({
         saving={saving}
         canSave={!saving}
         dirtySections={dirtySections}
+        validationIssues={validationIssues}
+        onSwitchTab={(tabId) => setSubTab(tabId as WorkspaceSubTabId)}
         errorText={saveError}
         changeToken={pageDraft.changeToken}
         onSave={handleSaveAll}

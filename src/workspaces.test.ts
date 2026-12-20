@@ -1,10 +1,11 @@
 import { strict as assert } from 'node:assert';
 import { EventEmitter, once } from 'node:events';
+import { realpathSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { failedPrecondition, HISTORIAN_COMING_SOON_CODE, isVortexError, notFound, unavailable, type CoreIdentityItem, type HistorianJobSnapshot, type IdentitiesListResult, type PluginHostBridge, type RpcCallContext, type WorkspacePortRange } from '@hikoo-core/ai-law-contracts';
+import { DETAIL_CODES, failedPrecondition, HISTORIAN_COMING_SOON_CODE, isVortexError, notFound, unavailable, type CoreIdentityItem, type HistorianJobSnapshot, type IdentitiesListResult, type PluginHostBridge, type RpcCallContext, type WorkspacePortRange } from '@hikoo-core/ai-law-contracts';
 import { appendEvent, createWorkspace, globalKnowledgeDir, readCatalog, readGroup, readResource, readUserTagsFile, readWorkspaceFile, relayThreadPaths, userTagsPath, workspacePaths, writeGlobalHistorianConfig, writeGroup, writeResource, writeWorkspaceFile } from '@hikoo-core/ai-scroll-spec';
 import { PLUGIN_ID, type WorkspaceAdapterCapabilities, type WorkspaceCleanupExecuteResponse, type WorkspaceCleanupInspectResponse, type WorkspaceDetailData, type WorkspaceInspectTargetsResult,
   type WorkspaceFileReadResponse, type WorkspaceFilesListResponse, type WorkspaceFilesTrashResponse, type WorkspaceSessionsListResponse } from './contract.js';
@@ -73,6 +74,9 @@ test('workspace save validates the whole draft and preserves the Core error duri
     { historian: { repoDocsRelPath: '../escape' } }]) {
     await assert.rejects(update({ ...draft, archived: true, ...invalid }), { code: 'INVALID_ARGUMENT' });
   }
+  await assert.rejects(update({ ...draft, repos: [{ id: 'repo', path: 'relative' }] }), {
+    code: 'INVALID_ARGUMENT', message: '工作区的仓库配置无效。请检查仓库标识和目录后重试。',
+  });
   await assert.rejects(update({ ...draft, historian: { identityId: 'not-registered' } }), { code: 'NOT_FOUND' });
   assert.equal((await get()).name, 'Lab');
   assert.deepEqual(methods, []);
@@ -90,7 +94,10 @@ test('workspace save validates the whole draft and preserves the Core error duri
   await assert.rejects(update({ description: 'Failed draft', portRange }), error => error === portError);
   const missing = await update({ userTags: ['missing-root'] });
   assert.deepEqual([missing.rootMissing, missing.userTags], [true, ['missing-root']]);
-  await assert.rejects(update({ userTags: ['blocked'], name: 'Blocked' }));
+  assert.ok(missing.rootError?.includes('重新选择目录'));
+  const removed = { code: 'FAILED_PRECONDITION', details: { code: DETAIL_CODES.LOCATION_REMOVED, sysCode: 'ENOENT' } };
+  await assert.rejects(update({ userTags: ['blocked'], name: 'Blocked' }), removed);
+  await assert.rejects(update({ rootPath: root }), removed);
   assert.deepEqual((await get()).userTags, ['missing-root']);
 });
 
@@ -135,6 +142,31 @@ test('workspace file RPCs report hidden files and previews, and save only the cu
   assert.equal(await readFile(join(root, relativePath), 'utf8'), 'changed');
   const { skipped } = await rpc<WorkspaceFilesTrashResponse>('trash', { paths: ['.hikoo'] });
   assert.equal(skipped[0]?.code, 'PROTECTED');
+});
+
+test('workspace clone resolves a symlinked root parent and rejects a destination outside the real root', async t => {
+  const base = await temporary(t, tmpdir());
+  const storage = join(base, 'storage'), alias = join(base, 'storage-link');
+  const workspace = join(storage, 'workspace'), outside = join(storage, 'workspace-neighbor');
+  await mkdir(workspace, { recursive: true });
+  await mkdir(outside);
+  await symlink(realpathSync(storage), alias, 'junction');
+  const sourcePath = join(base, 'source.txt');
+  await writeFile(sourcePath, 'contents');
+
+  const call = await activate(t, join(base, 'home'));
+  const selected = join(alias, 'workspace');
+  const { id: workspaceId, rootPath } = await call<{ id: string; rootPath: string }>('workspaces.create', {
+    name: 'Lab', rootPath: selected,
+  });
+  assert.equal(rootPath, realpathSync(selected));
+  const clone = (targetPath: string) => call('workspaces.clone', { workspaceId, sourcePath, targetPath });
+  await clone('copy.txt');
+  assert.equal(await readFile(join(rootPath, 'copy.txt'), 'utf8'), 'contents');
+
+  await symlink(realpathSync(outside), join(rootPath, 'linked'), 'junction');
+  await assert.rejects(clone('linked/new/copy.txt'), { code: 'INVALID_ARGUMENT' });
+  assert.deepEqual(await readdir(outside), []);
 });
 
 test('cleanup replans stale selections, de-duplicates parent contents and moves an eligible archive last', async t => {

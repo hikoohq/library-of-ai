@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useState } from "react";
 import {
+  ActionableErrorNotice,
   Button,
   ConfigSectionCard,
   EmptyState,
@@ -16,6 +17,7 @@ import {
   errorText,
   formatByteSize,
   getErrorDetailCode,
+  libraryErrorOverrides,
   localizeWorkspaceReason,
   shortTime,
   type CleanupCategoryId,
@@ -41,7 +43,7 @@ export interface WorkspaceCleanupPanelProps {
   detail: WorkspaceDetailData;
   inspect: WorkspaceCleanupInspectResponse | null;
   loading: boolean;
-  error: string | null;
+  error: unknown;
   onRefreshInspect: () => void;
   onAfterCleanup: () => void;
   onBeforeArchiveCleanup?: (workspaceId: string) => void;
@@ -501,16 +503,12 @@ export const WorkspaceCleanupPanel = memo(function WorkspaceCleanupPanel({
             />
           )}
 
-          {error && !inspect && (
-            <Notice
-              tone="error"
+          {Boolean(error) && !inspect && (
+            <ActionableErrorNotice
+              error={error}
               title={t("library.cleanup.loadFailed", "盘点工作区失败")}
-              text={error}
-              actions={
-                <Button size="small" variant="quiet" onClick={onRefreshInspect}>
-                  {t("library.action.refresh", "刷新")}
-                </Button>
-              }
+              overrides={libraryErrorOverrides()}
+              onRetry={onRefreshInspect}
             />
           )}
 

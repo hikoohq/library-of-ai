@@ -1,5 +1,4 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
 import { isHistorianFeatureEnabled } from "@hikoo-core/ai-law-contracts";
 import {
   Button,
@@ -9,6 +8,7 @@ import {
   FilterBar,
   ListDetailLayout,
   PaperDraftCard,
+  PopoverPortal,
   WorkbenchList,
   useCardDensity,
   usePaperToast,
@@ -895,21 +895,16 @@ export const WorkspacesTab = memo(function WorkspacesTab({
           onStatus={onStatus}
         />
       </div>
-      {flipGhost &&
-        typeof document !== "undefined" &&
-        createPortal(
+      {flipGhost && (
+        <PopoverPortal>
           <div
             ref={flipGhostRef}
+            className="library-flip-ghost"
             style={{
-              position: "fixed",
               left: `${flipGhost.from.left}px`,
               top: `${flipGhost.from.top}px`,
               width: `${flipGhost.from.width}px`,
               height: `${flipGhost.from.height}px`,
-              zIndex: 2050,
-              pointerEvents: "none",
-              transformOrigin: "top left",
-              willChange: "transform, opacity",
             }}
           >
             <PaperDraftCard
@@ -919,9 +914,9 @@ export const WorkspacesTab = memo(function WorkspacesTab({
               meta={flipGhost.meta}
               style={{ position: "static", width: "100%", height: "100%" }}
             />
-          </div>,
-          document.body,
-        )}
+          </div>
+        </PopoverPortal>
+      )}
     </div>
   );
 });

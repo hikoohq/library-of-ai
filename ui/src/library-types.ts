@@ -6,6 +6,7 @@ import {
   supportsTuiResume,
   tuiLaunchUnsupportedHint,
   type NoticeTone,
+  type VortexErrorOverrides,
 } from "@hikoo-core/ai-weaver-ui/react";
 import type {
   ActiveSession,
@@ -628,6 +629,16 @@ const CODE_ERROR_KEYS: Record<string, [string, string]> = {
   CLEANUP_PLAN_CHANGED: ["library.err.cleanupPlanChanged", "工作区文件或 Git 状态已变化，已重新盘点，请核对后再试。"],
   GIT_DIRTY_CONFIRM_REQUIRED: ["library.err.gitDirtyConfirm", "所选目录包含未提交改动或未推送提交，需确认风险后再移入废纸篓。"],
 };
+
+export function libraryErrorOverrides(): VortexErrorOverrides {
+  const out: Record<string, string> = {
+    ALREADY_EXISTS: t("library.err.alreadyExists", "工作区 ID 已存在"),
+  };
+  for (const [code, [key, fallback]] of Object.entries(CODE_ERROR_KEYS)) {
+    out[code] = t(key, fallback);
+  }
+  return out;
+}
 
 export function errorText(error: unknown): string {
   const err = error as { details?: Record<string, unknown> } | null | undefined;

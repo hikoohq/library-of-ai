@@ -1,6 +1,6 @@
 import { lstat, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path';
-import { failedPrecondition, hasAsciiWorkspaceSlug, invalidArgument, isValidHikooId, isVortexError, notFound, type CoreIdentityItem, type GlobalHistorianConfig,
+import { DETAIL_CODES, failedPrecondition, hasAsciiWorkspaceSlug, invalidArgument, isValidHikooId, isVortexError, notFound, type CoreIdentityItem, type GlobalHistorianConfig,
   type IdentitiesListResult, type PluginHostBridge, type PluginLogger, type WorkspaceInspectTargetsInput, type WorkspacePortRange, type WorkspaceServicesRpc } from '@hikoo-core/ai-law-contracts';
 import { canonicalSandboxPath, createWorkspace, createWorkspaceInDefaultDir, findAvailableWorkspaceId, inspectRelayCleanupGuard, MAX_WORKSPACE_CLONED_PATHS, normalizeUserTags, otherWorkspaceLocations, readCatalog, readDefaultWorkspacesDir, readGlobalHistorianConfig, readGroup, readResource, readUserTagsFile, readWorkspaceFile,
   removeResource, resolveEffectiveHistorianConfig, resolveResourceUserTags, resolveSessionRoute, resolveWorkspaceArchived, resolveWorkspaceExtraWritePaths,
@@ -113,6 +113,17 @@ async function matchingWorkspace(root: string, workspaceId: string): Promise<Wor
   return document;
 }
 
+function workspaceLocationError(error: unknown) {
+  const sysCode = (error as NodeJS.ErrnoException | undefined)?.code;
+  if (sysCode === 'EACCES' || sysCode === 'EPERM') {
+    return failedPrecondition('工作区打不开，Hikoo 无法访问该文件夹。请检查目录权限后再试。', { sysCode });
+  }
+  if (sysCode === 'ENOENT' || sysCode === 'ENOTDIR') {
+    return failedPrecondition('工作区打不开，找不到该文件夹（可能已被移动）。请在工作区详情里重新选择目录。',
+      { code: DETAIL_CODES.LOCATION_REMOVED, sysCode: 'ENOENT' });
+  }
+}
+
 function withoutSource(repo: WorkspaceRepo): WorkspaceRepo {
   const { origin: _origin, clonedFrom: _source, clonedAt: _time, isCloned: _cloned, ...rest } = repo;
   return rest;
@@ -212,7 +223,7 @@ export class Workspaces {
         identityIds: [],
         associatedIdentities: [],
         rootMissing: true,
-        rootError: error instanceof Error ? error.message : String(error),
+        rootError: workspaceLocationError(error)?.message ?? '无法读取工作区配置。请检查目录后重试。',
         historianEffective: resolveEffectiveHistorianConfig(global),
       };
     }
@@ -371,22 +382,15 @@ export class Workspaces {
   }
   repos(value: unknown): WorkspaceRepo[] {
     try { return validateWorkspaceFile({ specVersion: '1', id: 'validation', name: 'Validation', repos: value }).repos.map(withoutSource); }
-    catch (e) { throw invalidArgument(String(e)); }
+    catch { throw invalidArgument('工作区的仓库配置无效。请检查仓库标识和目录后重试。'); }
   }
   private async updateLocation(entry: WorkspaceEntry, value?: string) {
-    if (value === undefined) return { ...await this.registeredLocation(entry), rebound: false };
-    const requested = text(value, 'rootPath');
-    if (!isAbsolute(requested)) throw invalidArgument('rootPath must be absolute.');
-    const root = await realpath(requested).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'EACCES' || error.code === 'EPERM') {
-        throw failedPrecondition('工作区打不开，Hikoo 无法访问该文件夹。请检查目录权限后再试。', { sysCode: error.code });
-      }
-      if (absent(error) || error.code === 'ENOTDIR') {
-        throw failedPrecondition('工作区打不开，找不到该文件夹（可能已被移动）。请在工作区详情里重新选择目录。', { sysCode: 'ENOENT' });
-      }
-      throw error;
+    const requested = value === undefined ? entry.rootPath : text(value, 'rootPath');
+    if (value !== undefined && !isAbsolute(requested)) throw invalidArgument('rootPath must be absolute.');
+    const root = await realpath(requested).catch(error => {
+      throw workspaceLocationError(error) ?? error;
     });
-    const rebound = root !== await realpath(entry.rootPath).catch(() => resolve(entry.rootPath));
+    const rebound = value !== undefined && root !== await realpath(entry.rootPath).catch(() => resolve(entry.rootPath));
     if (!rebound) return { root, document: await matchingWorkspace(root, entry.id), rebound };
 
     if (!(await stat(root)).isDirectory()) throw failedPrecondition('rootPath must be an existing directory.');

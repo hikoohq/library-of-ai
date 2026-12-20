@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  ActionableErrorNotice,
   Button,
   ConfirmDialog,
   EmptyState,
@@ -16,6 +17,7 @@ import {
   errorText,
   formatByteSize,
   getErrorDetailCode,
+  libraryErrorOverrides,
   localizeWorkspaceReason,
   parseDirtyGitConfirmation,
   shortTime,
@@ -203,7 +205,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
 
   const [rootData, setRootData] = useState<WorkspaceFilesListResponse | null>(null);
   const [rootLoading, setRootLoading] = useState(false);
-  const [rootError, setRootError] = useState<string | null>(null);
+  const [rootError, setRootError] = useState<unknown>(null);
   const [dirEntries, setDirEntries] = useState<Record<string, WorkspaceFileEntry[]>>({});
   const [dirMeta, setDirMeta] = useState<Record<string, DirectoryListingMeta>>({});
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
@@ -215,7 +217,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   const [activeDeleted, setActiveDeleted] = useState(false);
   const [fileData, setFileData] = useState<WorkspaceFileReadResponse | null>(null);
   const [fileLoading, setFileLoading] = useState(false);
-  const [fileError, setFileError] = useState<string | null>(null);
+  const [fileError, setFileError] = useState<unknown>(null);
 
   const [editMode, setEditMode] = useState(false);
   const [editDraft, setEditDraft] = useState("");
@@ -313,7 +315,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
             onStatus?.(msg, true);
             toast.push({ tone: "error", text: msg });
           } else {
-            setRootError(msg);
+            setRootError(err);
           }
         } else {
           onStatus?.(msg, true);
@@ -370,7 +372,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         if (seq !== readSeqRef.current) return;
         setFileData(null);
         setEditDraft("");
-        setFileError(errorText(err));
+        setFileError(err);
       } finally {
         if (seq === readSeqRef.current) setFileLoading(false);
       }
@@ -985,31 +987,36 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   };
 
   if (detail.rootMissing) {
+    const missingText = t(
+      "library.files.rootMissingText",
+      "原目录（{path}）不存在或无法访问，无法浏览工作区文件。请前往「概览与清理」重绑新目录，或移除该失效登记（不删磁盘文件）。",
+      { path: detail.rootPath },
+    );
     return (
       <div className="library-files-missing">
-        <Notice
-          tone="error"
+        <ActionableErrorNotice
+          error={{
+            code: "FAILED_PRECONDITION",
+            message: detail.rootError || missingText,
+            details: { code: "LOCATION_REMOVED", path: detail.rootPath },
+          }}
           title={t("library.files.rootMissingTitle", "工作区根目录不可访问")}
-          text={t(
-            "library.files.rootMissingText",
-            "原目录（{path}）不存在或无法访问，无法浏览工作区文件。请前往「概览与清理」重绑新目录，或移除该失效登记（不删磁盘文件）。",
-            { path: detail.rootPath },
-          )}
-          actions={
-            <div className="library-files-missing-actions">
-              <Button size="small" variant="primary" onClick={onGoRebindRoot}>
-                {t("library.files.goRebind", "前往重绑根目录")}
-              </Button>
-              <Button
-                size="small"
-                variant="danger"
-                onClick={() => onUnregister({ id: detail.id, name: detail.name, rootMissing: true })}
-              >
-                {t("library.action.removeInvalid", "移除失效登记")}
-              </Button>
-            </div>
-          }
+          overrides={{ ...libraryErrorOverrides(), LOCATION_REMOVED: missingText }}
+          primaryAction={{
+            label: t("library.files.goRebind", "前往重绑根目录"),
+            variant: "primary",
+            onClick: onGoRebindRoot,
+          }}
         />
+        <div className="library-files-missing-actions">
+          <Button
+            size="small"
+            variant="danger"
+            onClick={() => onUnregister({ id: detail.id, name: detail.name, rootMissing: true })}
+          >
+            {t("library.action.removeInvalid", "移除失效登记")}
+          </Button>
+        </div>
       </div>
     );
   }
@@ -1212,16 +1219,12 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         </div>
       )}
 
-      {rootError && !rootData && (
-        <Notice
-          tone="error"
+      {Boolean(rootError) && !rootData && (
+        <ActionableErrorNotice
+          error={rootError}
           title={t("library.files.loadFailed", "读取文件目录失败")}
-          text={rootError}
-          actions={
-            <Button size="small" variant="quiet" onClick={() => void reloadAll({ keepExpanded: true })}>
-              {t("library.action.refresh", "刷新")}
-            </Button>
-          }
+          overrides={libraryErrorOverrides()}
+          onRetry={() => void reloadAll({ keepExpanded: true })}
         />
       )}
 
@@ -1428,11 +1431,12 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                   <div className="library-files-placeholder">
                     <span className="sp-meta">{t("library.files.reading", "正在读取文件…")}</span>
                   </div>
-                ) : fileError ? (
-                  <Notice
-                    tone="error"
+                ) : Boolean(fileError) ? (
+                  <ActionableErrorNotice
+                    error={fileError}
                     title={t("library.files.readFailed", "读取文件失败")}
-                    text={fileError}
+                    overrides={libraryErrorOverrides()}
+                    onRetry={activePath ? () => void openFile(detail.id, activePath) : undefined}
                   />
                 ) : !fileData ? null : fileData.readonlyReason === "SYMLINK" ? (
                   <EmptyState

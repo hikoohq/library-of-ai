@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DefaultTerminalApp, ExternalOpenTuiResult, OpenTuiResult } from "@hikoo-core/ai-law-contracts";
 import {
+  ActionableErrorNotice,
   Button,
   ConfigSectionCard,
   EmptyState,
@@ -31,6 +32,7 @@ import { t } from "../i18n.js";
 import {
   errorText,
   formatHistoryIdentityLabel,
+  libraryErrorOverrides,
   resolveHistoryIdentityRef,
   resolveWorkspaceTuiResumeState,
   sessionSourceLabel,
@@ -219,7 +221,7 @@ export const WorkspaceHistoryPane = memo(function WorkspaceHistoryPane({
   const [nameCatalog, setNameCatalog] = useState<Omit<HistorySpeakerCatalog, "associatedIdentities">>({});
   const [warnings, setWarnings] = useState<Array<{ code?: string; message: string; targetId?: string }>>([]);
   const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<unknown>(null);
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
   const [query, setQuery] = useState("");
   const [resumingKey, setResumingKey] = useState<string | null>(null);
@@ -259,7 +261,7 @@ export const WorkspaceHistoryPane = memo(function WorkspaceHistoryPane({
           setAdapterCapabilities({});
           setNameCatalog({});
           setWarnings([]);
-          setLoadError(msg);
+          setLoadError(err);
         }
       } finally {
         if (seq === loadSeqRef.current) setLoading(false);
@@ -458,8 +460,13 @@ export const WorkspaceHistoryPane = memo(function WorkspaceHistoryPane({
           />
         </div>
 
-        {loadError && loadedWorkspaceRef.current !== detail.id && (
-          <Notice tone="error" title={t("library.history.loadFailed", "读取历史会话失败")} text={loadError} />
+        {Boolean(loadError) && loadedWorkspaceRef.current !== detail.id && (
+          <ActionableErrorNotice
+            error={loadError}
+            title={t("library.history.loadFailed", "读取历史会话失败")}
+            overrides={libraryErrorOverrides()}
+            onRetry={() => void loadSessions(detail.id)}
+          />
         )}
         {warnings.length > 0 && (
           <Notice
@@ -469,9 +476,7 @@ export const WorkspaceHistoryPane = memo(function WorkspaceHistoryPane({
         )}
 
         {loading && items.length === 0 ? (
-          <div className="library-history-loading">
-            <span className="sp-meta">{t("library.history.loading", "正在汇总工作区历史会话…")}</span>
-          </div>
+          <EmptyState center loading loadingText={t("library.history.loading", "正在汇总工作区历史会话…")} />
         ) : filtered.length === 0 ? (
           <EmptyState
             center
@@ -783,7 +788,7 @@ export const WorkspaceHistoryReader = memo(function WorkspaceHistoryReader({
   historyStateRef.current = historyState;
   const [loading, setLoading] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
-  const [errorState, setErrorState] = useState<{ key: string; message: string } | null>(null);
+  const [errorState, setErrorState] = useState<{ key: string; error: unknown } | null>(null);
   const [resuming, setResuming] = useState(false);
   const toast = usePaperToast();
   const readSeqRef = useRef(0);
@@ -846,7 +851,7 @@ export const WorkspaceHistoryReader = memo(function WorkspaceHistoryReader({
         if (beforeId || hasLoaded) {
           toast.push({ tone: "error", text: msg });
         } else {
-          setErrorState({ key: targetLoadKey, message: msg });
+          setErrorState({ key: targetLoadKey, error: err });
         }
       } finally {
         if (seq === readSeqRef.current) {
@@ -860,7 +865,7 @@ export const WorkspaceHistoryReader = memo(function WorkspaceHistoryReader({
 
   const sessionLoadKey = request && activeKey ? `${request.workspaceId}:${activeKey}` : "";
   const activeHistory = historyState && historyState.key === sessionLoadKey ? historyState.data : null;
-  const activeError = errorState && errorState.key === sessionLoadKey ? errorState.message : null;
+  const activeError = errorState && errorState.key === sessionLoadKey ? errorState.error : null;
   const isLoadingCurrent = loading || (Boolean(sessionLoadKey) && !activeHistory && !activeError);
   const activeItemRef = useRef(activeItem);
   activeItemRef.current = activeItem;
@@ -1117,9 +1122,13 @@ export const WorkspaceHistoryReader = memo(function WorkspaceHistoryReader({
         </div>
       )}
       {isLoadingCurrent && !activeHistory ? (
-        <EmptyState center text={t("library.history.transcriptLoading", "正在读取对话内容…")} />
-      ) : activeError && !activeHistory ? (
-        <Notice tone="error" text={activeError} />
+        <EmptyState center loading loadingText={t("library.history.transcriptLoading", "正在读取对话内容…")} />
+      ) : Boolean(activeError) && !activeHistory ? (
+        <ActionableErrorNotice
+          error={activeError}
+          overrides={libraryErrorOverrides()}
+          onRetry={() => void loadTranscript(request.workspaceId, item, sessionLoadKey)}
+        />
       ) : activeHistory ? (
         <SessionTranscriptView
           messages={activeHistory.messages}

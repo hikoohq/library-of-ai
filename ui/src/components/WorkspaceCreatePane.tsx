@@ -14,15 +14,51 @@ import {
   focusFormField,
   getTargetsBlockingError,
   resolveEffectiveTargetPreview,
+  usePageDraftState,
   usePaperToast,
   useUiBridge,
   useUiLocale,
   validateHikooIdInput,
+  type PageSaveValidationIssue,
   type WorkspaceTargetsInspectionState,
 } from "@hikoo-core/ai-weaver-ui/react";
 import { shouldIgnoreFormEsc, type DraftPreview } from "../draft-motion.js";
 import { t } from "../i18n.js";
 import { errorText } from "../library-types.js";
+
+interface WorkspaceCreateDraft {
+  targetPaths: string[];
+  targetMode: WorkspaceTargetMode;
+  storageParentDir: string;
+  wsId: string;
+  name: string;
+  userTags: string[];
+}
+
+const EMPTY_CREATE_DRAFT: WorkspaceCreateDraft = {
+  targetPaths: [],
+  targetMode: "isolated-copy",
+  storageParentDir: "",
+  wsId: "",
+  name: "",
+  userTags: [],
+};
+
+function sameCreateDraft(a: WorkspaceCreateDraft, b: WorkspaceCreateDraft): boolean {
+  if (a.wsId.trim() !== b.wsId.trim()) return false;
+  if (a.name.trim() !== b.name.trim()) return false;
+  if (a.storageParentDir.trim() !== b.storageParentDir.trim()) return false;
+  if (a.targetPaths.length !== b.targetPaths.length) return false;
+  for (let i = 0; i < a.targetPaths.length; i += 1) {
+    if (a.targetPaths[i] !== b.targetPaths[i]) return false;
+  }
+  if (a.targetPaths.length > 0 && a.targetMode !== b.targetMode) return false;
+  if (a.userTags.length !== b.userTags.length) return false;
+  for (let i = 0; i < a.userTags.length; i += 1) {
+    if (a.userTags[i] !== b.userTags[i]) return false;
+  }
+  return true;
+}
 
 export interface WorkspaceCreatedMeta {
   id: string;
@@ -59,38 +95,26 @@ export function WorkspaceCreatePane({
   const idPrefix = useId();
   const shellRef = useRef<HTMLDivElement | null>(null);
 
-  const [targetPaths, setTargetPaths] = useState<string[]>([]);
-  const [targetMode, setTargetMode] = useState<WorkspaceTargetMode>("isolated-copy");
-  const [storageParentDir, setStorageParentDir] = useState("");
+  const pageDraft = usePageDraftState(EMPTY_CREATE_DRAFT, {
+    entityKey: "workspace-create",
+    isEqual: sameCreateDraft,
+  });
+  const { targetPaths, targetMode, storageParentDir, wsId, name, userTags } = pageDraft.draft;
   const [targetInspection, setTargetInspection] = useState<WorkspaceTargetsInspectionState>({
     loading: false,
     result: null,
     error: null,
   });
-
-  const [wsId, setWsId] = useState("");
-  const [name, setName] = useState("");
   const [nameEdited, setNameEdited] = useState(false);
-  const [userTags, setUserTags] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [submitAttempted, setSubmitAttempted] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
-  const dirty = useMemo(
-    () =>
-      Boolean(
-        wsId.trim() ||
-          name.trim() ||
-          targetPaths.length > 0 ||
-          storageParentDir.trim() ||
-          userTags.length > 0,
-      ),
-    [name, storageParentDir, targetPaths.length, userTags.length, wsId],
-  );
+  const dirty = pageDraft.dirty;
 
   useEffect(() => {
     setSubmitError(null);
-  }, [name, wsId, targetPaths, targetMode, storageParentDir, userTags]);
+  }, [pageDraft.changeToken, targetInspection]);
 
   useEffect(() => {
     onDirtyChange(dirty);
@@ -114,10 +138,36 @@ export function WorkspaceCreatePane({
     });
   }, [effectiveTargetCount, locale, name, onPreviewChange]);
 
-  const blockingTargetError = useMemo(
-    () => Boolean(getTargetsBlockingError(targetInspection, targetPaths.length)),
-    [targetInspection, targetPaths.length],
-  );
+  const validationIssues = useMemo<PageSaveValidationIssue[]>(() => {
+    const issues: PageSaveValidationIssue[] = [];
+    const blockingMsg = getTargetsBlockingError(targetInspection, targetPaths.length);
+    if (blockingMsg) {
+      issues.push({
+        fieldId: `${idPrefix}-targets`,
+        label: t("library.create.targetsCard", "目标项目与工作区配置"),
+        message: blockingMsg,
+      });
+    }
+    if (!name.trim()) {
+      issues.push({
+        fieldId: `${idPrefix}-name`,
+        label: t("library.detail.fieldName", "工作区名称"),
+        message: t("library.create.nameRequired", "请填写工作区名称。"),
+      });
+    }
+    const idCheck = validateHikooIdInput(wsId, {
+      required: false,
+      existingIds: existingWorkspaceIds,
+    });
+    if (!idCheck.valid) {
+      issues.push({
+        fieldId: `${idPrefix}-id`,
+        label: t("library.create.idLabel", "工作区 ID（可选）"),
+        message: idCheck.message,
+      });
+    }
+    return issues;
+  }, [existingWorkspaceIds, idPrefix, locale, name, targetInspection, targetPaths.length, wsId]);
 
   const handleSubmit = async () => {
     if (!bridge || busy) return;
@@ -242,35 +292,38 @@ export function WorkspaceCreatePane({
           footHint={t("library.detail.footHint", "按 Esc 取消编辑，未保存改动会弹出确认。")}
         >
           <div className="library-config-form">
-            <WorkspaceTargetsEditor
-              id={`${idPrefix}-targets`}
-              paths={targetPaths}
-              onPathsChange={(next) => {
-                setTargetPaths(next);
-              }}
-              targetMode={targetMode}
-              onTargetModeChange={(mode) => {
-                setTargetMode(mode);
-              }}
-              storageParentDir={storageParentDir}
-              onStorageParentDirChange={(nextDir) => {
-                setStorageParentDir(nextDir);
-              }}
-              nameOrIdSeed={wsId.trim() || name.trim()}
-              existingRootPaths={existingRootPaths}
-              onInspectionChange={setTargetInspection}
-              onSuggestedName={(suggested) => {
-                if (!nameEdited && suggested) {
-                  setName(suggested);
-                }
-              }}
-              disabled={busy}
-            />
+            <div data-field-id={`${idPrefix}-targets`}>
+              <WorkspaceTargetsEditor
+                id={`${idPrefix}-targets`}
+                paths={targetPaths}
+                onPathsChange={(next) => {
+                  pageDraft.patchDraft({ targetPaths: next });
+                }}
+                targetMode={targetMode}
+                onTargetModeChange={(mode) => {
+                  pageDraft.patchDraft({ targetMode: mode });
+                }}
+                storageParentDir={storageParentDir}
+                onStorageParentDirChange={(nextDir) => {
+                  pageDraft.patchDraft({ storageParentDir: nextDir });
+                }}
+                nameOrIdSeed={wsId.trim() || name.trim()}
+                existingRootPaths={existingRootPaths}
+                onInspectionChange={setTargetInspection}
+                onSuggestedName={(suggested) => {
+                  if (!nameEdited && suggested) {
+                    pageDraft.patchDraft({ name: suggested });
+                  }
+                }}
+                disabled={busy}
+              />
+            </div>
 
             <div className="sp-form-row">
               <Field
                 label={t("library.detail.fieldName", "工作区名称")}
                 htmlFor={`${idPrefix}-name`}
+                fieldId={`${idPrefix}-name`}
                 required
                 reserveMessageSlot
                 error={submitAttempted && !name.trim() ? t("library.create.nameRequired", "请填写工作区名称。") : undefined}
@@ -286,7 +339,7 @@ export function WorkspaceCreatePane({
                   placeholder="Website Redesign"
                   onChange={(event) => {
                     const val = event.target.value;
-                    setName(val);
+                    pageDraft.patchDraft({ name: val });
                     setNameEdited(Boolean(val.trim()));
                   }}
                 />
@@ -296,7 +349,7 @@ export function WorkspaceCreatePane({
                 name="id"
                 label={t("library.create.idLabel", "工作区 ID（可选）")}
                 value={wsId}
-                onChange={setWsId}
+                onChange={(nextId) => pageDraft.patchDraft({ wsId: nextId })}
                 sourceName={name}
                 fallbackPrefix="ws"
                 existingIds={existingWorkspaceIds}
@@ -315,7 +368,7 @@ export function WorkspaceCreatePane({
                 "library.ws.tagsHintUnified",
                 "随底部「保存」一并落盘本机，同步出现在工作区选择器与项目组/多身份工作台，升级不覆盖、导出不外泄。",
               )}
-              onChange={setUserTags}
+              onChange={(nextTags) => pageDraft.patchDraft({ userTags: nextTags })}
             />
           </div>
         </ConfigSectionCard>
@@ -359,7 +412,9 @@ export function WorkspaceCreatePane({
         mode="create"
         dirty={dirty}
         saving={busy}
-        canSave={!busy && !blockingTargetError}
+        canSave={!busy}
+        validationIssues={validationIssues}
+        changeToken={pageDraft.changeToken}
         errorText={submitError}
         saveLabel={t("library.action.createWorkspace", "创建工作区")}
         cancelLabel={t("library.action.cancel", "取消")}

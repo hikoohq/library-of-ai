@@ -1,16 +1,17 @@
 import { memo, useEffect, useMemo, useState } from "react";
 import {
+  ActionableErrorNotice,
   Button,
   ConfigSectionCard,
   EmptyState,
   FactList,
-  Notice,
   StatusBadge,
   useUiLocale,
 } from "@hikoo-core/ai-weaver-ui/react";
 import { t } from "../i18n.js";
 import {
   cowPolicyLabel,
+  libraryErrorOverrides,
   type Tree,
   type WorkspaceDetailData,
   type WorkspaceExternalWorktree,
@@ -22,6 +23,7 @@ export interface WorkspaceBranchesPaneProps {
   /** True while the async workspace inspection (external worktrees) is still loading. */
   externLoading?: boolean;
   externError?: string;
+  onGoRebindRoot?: () => void;
   onRefresh: () => void;
   onBranch: () => void;
   onWorktree: () => void;
@@ -41,6 +43,7 @@ export const WorkspaceBranchesPane = memo(function WorkspaceBranchesPane({
   externWorktrees = [],
   externLoading = false,
   externError,
+  onGoRebindRoot,
   onRefresh,
   onBranch,
   onWorktree,
@@ -76,15 +79,21 @@ export const WorkspaceBranchesPane = memo(function WorkspaceBranchesPane({
   }, [query, stateFilter, worktrees]);
 
   if (detail.rootMissing) {
+    const missingText = t(
+      "library.detail.rootMissingView",
+      "原目录不存在或无法访问（{path}），可在「概览与仓库」原地重绑至已迁移目录，或直接「移除失效登记」（不删本机文件）。",
+      { path: detail.rootPath },
+    );
     return (
-      <Notice
-        tone="error"
+      <ActionableErrorNotice
+        error={{
+          code: "FAILED_PRECONDITION",
+          message: detail.rootError || missingText,
+          details: { code: "LOCATION_REMOVED", path: detail.rootPath },
+        }}
         title={t("library.detail.rootMissingTitle", "工作区根目录异常")}
-        text={t(
-          "library.detail.rootMissingView",
-          "原目录不存在或无法访问（{path}），可在「概览与仓库」原地重绑至已迁移目录，或直接「移除失效登记」（不删本机文件）。",
-          { path: detail.rootPath },
-        )}
+        overrides={{ ...libraryErrorOverrides(), LOCATION_REMOVED: missingText }}
+        onPickDirectory={onGoRebindRoot}
       />
     );
   }

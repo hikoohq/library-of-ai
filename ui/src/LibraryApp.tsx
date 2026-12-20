@@ -10,15 +10,14 @@ import {
   PaperTabs,
   ProgressiveGuidePanel,
   StandaloneSettingsPanel,
-  StatusBar,
   isEmbeddedHash,
   usePaperToast,
+  usePersistedSubView,
   useProgressiveGuideState,
   useUiBridge,
   useUiEvent,
   useUiLocale,
   useUiPreferences,
-  useViewportTier,
   type GuideStep,
   type HistorianJobSnapshot,
   type IdentityQuickLaunchResult,
@@ -63,6 +62,19 @@ interface WorkspaceLaunchTarget {
 }
 
 const STANDALONE_ONLY_TABS = new Set<LibraryTabId>(["historian", "identities", "cli-workbench", "settings"]);
+const LIBRARY_TABS_ALL: readonly LibraryTabId[] = [
+  "workspaces",
+  "historian",
+  "identities",
+  "cli-workbench",
+  "settings",
+];
+const LIBRARY_TABS_NO_HISTORIAN: readonly LibraryTabId[] = [
+  "workspaces",
+  "identities",
+  "cli-workbench",
+  "settings",
+];
 const SELF_WRITE_TTL_MS = 1500;
 const REFRESH_COALESCE_MS = 80;
 
@@ -120,11 +132,14 @@ export function LibraryApp() {
   const locale = useUiLocale();
   const bridge = useUiBridge();
   const toast = usePaperToast();
-  const tier = useViewportTier();
   const { preferences } = useUiPreferences();
 
   const [embedded, setEmbedded] = useState(() => isEmbeddedHash(window.location.hash));
-  const [activeTab, setActiveTab] = useState<LibraryTabId>("workspaces");
+  const [activeTab, setActiveTab] = usePersistedSubView<LibraryTabId>(
+    "hikoo.subview.library.tab",
+    historianEnabled ? LIBRARY_TABS_ALL : LIBRARY_TABS_NO_HISTORIAN,
+    "workspaces",
+  );
   const [entries, setEntries] = useState<WorkspaceListItem[]>([]);
   const [selected, setSelected] = useState("");
   const [detail, setDetail] = useState<WorkspaceDetailData | undefined>();
@@ -140,10 +155,6 @@ export function LibraryApp() {
   const [knowledgeRefreshSeq, setKnowledgeRefreshSeq] = useState(0);
   const [latestDistillJob, setLatestDistillJob] = useState<HistorianJobSnapshot | null>(null);
 
-  const [lastSync, setLastSync] = useState<Date | null>(null);
-  const [statusMessage, setStatusMessage] = useState("");
-  const [statusIsError, setStatusIsError] = useState(false);
-  const statusIsErrorRef = useRef(false);
   const [drawer, setDrawer] = useState<ActiveDrawer>(null);
   const [launchModal, setLaunchModal] = useState<{ open: boolean; target: WorkspaceLaunchTarget } | null>(null);
   const [cliRunningCount, setCliRunningCount] = useState(0);
@@ -215,18 +226,7 @@ export function LibraryApp() {
     }
   }, [confirmState?.open, modalOpen]);
 
-  const setStatus = useCallback((text: string, isError = false) => {
-    if (!text && !isError) {
-      if (!statusIsErrorRef.current) return;
-      statusIsErrorRef.current = false;
-      setStatusMessage("");
-      setStatusIsError(false);
-      return;
-    }
-    statusIsErrorRef.current = isError;
-    setStatusMessage(text);
-    setStatusIsError(isError);
-  }, []);
+  const setStatus = useCallback((_text: string, _isError = false) => {}, []);
 
   const handleWorkspacesDirtyChange = useCallback((dirty: boolean, modeLabel: string) => {
     workspacesDirtyRef.current = { dirty, modeLabel };
@@ -295,8 +295,6 @@ export function LibraryApp() {
         setDetail(nextDetail);
         setDetailLoading(false);
         setEntries((prev) => patchWorkspaceEntries(prev, nextDetail));
-        setLastSync(new Date());
-        setStatus("", false);
         return nextDetail;
       } catch (err) {
         if (seq !== showSeqRef.current) return undefined;
@@ -328,11 +326,11 @@ export function LibraryApp() {
         if (seq !== refreshSeqRef.current) return;
         setEntries(result.workspaces);
         setListLoading(false);
-        setLastSync(new Date());
-        if (result.issues.length) {
-          setStatus(`有 ${result.issues.length} 个工作区登记文件读取异常`, true);
-        } else {
-          setStatus("", false);
+        if (result.issues.length && !options.keepNotice) {
+          toast.push({
+            tone: "warn",
+            text: `有 ${result.issues.length} 个工作区登记文件读取异常`,
+          });
         }
         loadedOnceRef.current = true;
         setLoadedOnce(true);
@@ -469,23 +467,23 @@ export function LibraryApp() {
     if (!payload?.historianChanged) return;
     if (!historianEnabled) return;
     if (payload.status === "completed") {
-      setStatus(
-        t("library.status.historianDone", "忆庭沉淀已完成，新增 {count} 份开放 Markdown 知识文档。", {
+      toast.push({
+        tone: payload.error ? "warn" : "ok",
+        text: t("library.status.historianDone", "忆庭沉淀已完成，新增 {count} 份开放 Markdown 知识文档。", {
           count: payload.entriesCount ?? 0,
         }),
-        Boolean(payload.error),
-      );
+      });
       setKnowledgeRefreshSeq((n) => n + 1);
       void refreshRef.current({ keepNotice: true });
       return;
     }
     if (payload.status === "failed") {
-      setStatus(
-        t("library.status.historianFailed", "忆庭沉淀失败：{error}", {
+      toast.push({
+        tone: "error",
+        text: t("library.status.historianFailed", "忆庭沉淀失败：{error}", {
           error: payload.error || t("library.err.historianUnavailable", "忆庭当前不可启动，请稍后重试。"),
         }),
-        true,
-      );
+      });
       return;
     }
     if (!payload.workspaceId) {
@@ -519,15 +517,15 @@ export function LibraryApp() {
           ...(tab ? { tab } : {}),
         })
         .catch((err) =>
-          setStatus(
-            embeddedRef.current
+          toast.push({
+            tone: embeddedRef.current ? "error" : "info",
+            text: embeddedRef.current
               ? errorText(err)
               : t("library.status.standaloneHint", "当前为独立窗口，请到主应用对应书签查看。"),
-            embeddedRef.current,
-          ),
+          }),
         );
     },
-    [bridge, setStatus],
+    [bridge, toast],
   );
 
   useUiEvent<ShellFocusPayload>("shell.focus", (payload) => {
@@ -718,15 +716,15 @@ export function LibraryApp() {
           ...(recordId ? { intentId: recordId } : {}),
         })
         .catch((err) =>
-          setStatus(
-            embeddedRef.current
+          toast.push({
+            tone: embeddedRef.current ? "error" : "info",
+            text: embeddedRef.current
               ? errorText(err)
               : t("library.history.standaloneSeatHint", "请在 Hikoo 项目组页接管席位"),
-            embeddedRef.current,
-          ),
+          }),
         );
     },
-    [bridge, setStatus],
+    [bridge, toast],
   );
   const handleOpenBranchDrawer = useCallback(() => {
     setDrawer({ kind: "branch", seq: ++drawerSeqRef.current });
@@ -774,13 +772,11 @@ export function LibraryApp() {
         showSeqRef.current += 1;
         setDetail(updated);
       }
-      setLastSync(new Date());
       const savedMsg = t("library.toast.saved", "工作区配置已保存。");
-      setStatus(savedMsg);
       toast.push({ tone: "ok", text: savedMsg, sound: "knock" });
       setHistorianRefreshSeq((n) => n + 1);
     },
-    [setStatus, toast],
+    [toast],
   );
   const handleSelectWorkspaceSimple = useCallback((id: string) => {
     void show(id);
@@ -868,7 +864,7 @@ export function LibraryApp() {
     [bridge, setStatus, toast],
   );
 
-  const libraryEmpty = lastSync !== null && entries.length === 0;
+  const libraryEmpty = loadedOnce && entries.length === 0;
   const guide = useProgressiveGuideState("hikoo.guide.library", libraryEmpty);
   const embeddedGuideButton = useMemo(
     () => (embedded ? <GuideTriggerButton open={guide.open} onToggle={guide.toggle} attention={libraryEmpty} /> : null),
@@ -907,7 +903,6 @@ export function LibraryApp() {
         if (selectedRef.current === updated.id) {
           setDetail(updated);
         }
-        setLastSync(new Date());
         const hasGroup = Boolean(updated.group || target.hasGroup);
         const msg = nextArchived
           ? hasGroup
@@ -1312,35 +1307,6 @@ export function LibraryApp() {
             trailing={<GuideTriggerButton open={guide.open} onToggle={guide.toggle} attention={libraryEmpty} />}
           />
         )}
-        <div className="library-statusbar-wrap">
-          <StatusBar
-            start={
-              <>
-                <span>{t("library.status.workspaces", "{count} 个工作区", { count: entries.length })}</span>
-                {detail && tier !== "mobile" && <span>{t("library.status.repos", "{count} 仓库", { count: detail.workspace.repos.length })}</span>}
-                {detail && tier !== "mobile" && (
-                  <span>{t("library.status.worktrees", "{count} worktree", { count: detail.worktrees.length })}</span>
-                )}
-                {detail && detail.activeSessions.length > 0 && (
-                  <span className="sp-statusbar-warn">
-                    {t("library.status.sessions", "{count} 活动会话", { count: detail.activeSessions.length })}
-                  </span>
-                )}
-                {statusMessage && (
-                  <span
-                    className={statusIsError ? "library-status-msg sp-statusbar-warn" : "library-status-msg"}
-                    title={statusMessage}
-                  >
-                    {statusMessage}
-                  </span>
-                )}
-              </>
-            }
-            end={tier === "mobile" ? undefined : <span className="library-status-end">{t("library.status.endNote", "原有 Git 仓库保持原位")}</span>}
-            clock={tier === "mobile" ? null : lastSync}
-            clockLabel={t("library.status.syncClock", "同步时间")}
-          />
-        </div>
       </section>
 
       <GitActionDrawer
