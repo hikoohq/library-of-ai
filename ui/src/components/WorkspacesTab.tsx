@@ -658,13 +658,18 @@ export const WorkspacesTab = memo(function WorkspacesTab({
     };
   };
 
+  const hasActiveFilter = Boolean(filter.query.trim() || Object.keys(filter.values).length > 0);
+  const emptyFilteredResults = !createOpen && hasActiveFilter && filtered.length === 0;
+  const effectiveSelected = emptyFilteredResults ? "" : selected;
+  const effectiveDetail = emptyFilteredResults ? undefined : detail;
+
   const countText =
     filtered.length === visibleScopeEntries.length && visibleScopeEntries.length === entries.length
       ? String(entries.length)
       : `${filtered.length}/${entries.length}`;
-  const detailSwapKey = createOpen ? `create:${createToken}` : (detail?.id ?? "empty");
+  const detailSwapKey = createOpen ? `create:${createToken}` : (effectiveDetail?.id ?? (emptyFilteredResults ? "empty-filter" : "empty"));
   const effectiveListLoading = listLoading || !loadedOnce;
-  const effectiveDetailLoading = detailLoading && Boolean(selected);
+  const effectiveDetailLoading = detailLoading && Boolean(effectiveSelected);
 
   const readerOpen = Boolean(readerSession);
 
@@ -736,7 +741,7 @@ export const WorkspacesTab = memo(function WorkspacesTab({
                 items={filtered}
                 getKey={(item) => item.id}
                 card={toCard}
-                selectedKey={createOpen ? null : (selected || null)}
+                selectedKey={createOpen ? null : (effectiveSelected || null)}
                 justCreatedKey={justCreatedId}
                 onOpen={(item) => openItem(item)}
                 density={density}
@@ -823,14 +828,14 @@ export const WorkspacesTab = memo(function WorkspacesTab({
                 onPreviewChange={setDraftPreview}
                 onCreated={handleCreated}
               />
-            ) : detail ? (
+            ) : effectiveDetail ? (
               <WorkspaceDetail
-                key={`${detail.id}:${discardSignal}`}
-                detail={detail}
+                key={`${effectiveDetail.id}:${discardSignal}`}
+                detail={effectiveDetail}
                 allUserTags={allUserTags}
-                archiving={archivingWorkspaceId === detail.id}
+                archiving={archivingWorkspaceId === effectiveDetail.id}
                 embedded={embedded}
-                justCreated={justCreatedId === detail.id}
+                justCreated={justCreatedId === effectiveDetail.id}
                 requestedSubTab={requestedSubTab}
                 onConsumeSubTabRequest={onConsumeSubTabRequest}
                 filesRefreshSeq={filesRefreshSeq}
@@ -841,10 +846,10 @@ export const WorkspacesTab = memo(function WorkspacesTab({
                 onToggleArchive={onToggleArchive}
                 onBack={tier === "mobile" ? () => setMobileView("list") : undefined}
                 onRefresh={onRefreshSelected}
-                onOpenHistorian={onOpenHistorian ? () => onOpenHistorian(detail.id) : undefined}
+                onOpenHistorian={onOpenHistorian ? () => onOpenHistorian(effectiveDetail.id) : undefined}
                 onUnregister={onUnregister}
-                onNavigateGroup={() => onNavigateGroup(detail.id)}
-                onNavigateChat={() => onNavigateChat(detail.id)}
+                onNavigateGroup={() => onNavigateGroup(effectiveDetail.id)}
+                onNavigateChat={() => onNavigateChat(effectiveDetail.id)}
                 onNavigateRelay={onNavigateRelay}
                 onNavigateResumeSeat={onNavigateResumeSeat}
                 onResumedWorkbench={onResumedWorkbench}
@@ -862,12 +867,23 @@ export const WorkspacesTab = memo(function WorkspacesTab({
                 onStatus={onStatus}
               />
             ) : (
-              <div className="library-empty-center">
-                {effectiveDetailLoading || (selected && !loadedOnce) ? (
+              <div className="library-empty-center" data-workspace-empty-detail={emptyFilteredResults ? "filter-empty" : "idle"}>
+                {effectiveDetailLoading || (effectiveSelected && !loadedOnce) ? (
                   <EmptyState
                     center
                     loading
                     loadingText={t("library.ws.detailLoading", "正在读取工作区详情…")}
+                  />
+                ) : emptyFilteredResults ? (
+                  <EmptyState
+                    center
+                    title={t("library.ws.emptyMatch", "没有匹配的工作区")}
+                    text={t("library.ws.emptyMatchDetail", "当前搜索或筛选结果为空，已清空右侧旧选中详情；重置筛选可恢复浏览。")}
+                    actions={
+                      <Button size="small" variant="quiet" onClick={() => setFilter({ ...EMPTY_FILTER_STATE, sort: filter.sort ?? "name" })}>
+                        {t("library.action.resetFilter", "重置筛选")}
+                      </Button>
+                    }
                   />
                 ) : (
                   <EmptyState

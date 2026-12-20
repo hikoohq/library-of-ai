@@ -160,6 +160,14 @@
   opacity: 0.94;
 }
 
+.library-list-detail .paper-card-title,
+.library-workspace-detail .sp-bar-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
 .library-overview-tags {
   margin-top: 12px;
   padding-top: 12px;
