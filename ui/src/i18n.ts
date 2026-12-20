@@ -110,6 +110,12 @@ const LIBRARY_MESSAGES: MessageBundle = {
     "zh-CN": "当前搜索或筛选结果为空，已清空右侧旧选中详情；重置筛选可恢复浏览。",
     en: "No workspaces match the current search or filter. Reset filters to browse again.",
   },
+  "library.ws.emptyMatchDirtyPreserved": {
+    "zh-CN": "当前筛选结果为空，但你对「{name}」的未保存编辑已保留。重置筛选可立即继续编辑，或放弃修改。",
+    en: "No workspaces match the current filters, while your unsaved edits to “{name}” are preserved. Reset filters to continue editing, or discard changes.",
+  },
+  "library.action.resetFilterKeepDraft": { "zh-CN": "重置筛选并继续编辑", en: "Reset Filters & Resume Editing" },
+  "library.action.discardDraft": { "zh-CN": "放弃未保存修改", en: "Discard Unsaved Changes" },
   "library.ws.emptyNone": { "zh-CN": "暂无已登记工作区", en: "No registered workspaces" },
   "library.ws.emptyNoneText": { "zh-CN": "点击右上角「新建」登记本地协作工作区。", en: "Click New above to register a local collaborative workspace." },
   "library.ws.listLoading": { "zh-CN": "正在读取工作区…", en: "Loading workspaces…" },

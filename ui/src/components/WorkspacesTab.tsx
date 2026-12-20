@@ -28,6 +28,7 @@ import {
   type DraftPreview,
   type PendingFlip,
 } from "../draft-motion.js";
+import { resolveWorkspacesFilterDetailState } from "../../../src/workspace-filter-state.js";
 import { t } from "../i18n.js";
 import {
   cowPolicyLabel,
@@ -177,6 +178,8 @@ export const WorkspacesTab = memo(function WorkspacesTab({
   const [justCreatedId, setJustCreatedId] = useState<string | null>(null);
   const [flipGhost, setFlipGhost] = useState<ActiveFlipGhost | null>(null);
   const [readerSession, setReaderSession] = useState<WorkspaceHistoryReaderRequest | null>(null);
+  const [editDirty, setEditDirty] = useState(false);
+  const [localDiscardSeq, setLocalDiscardSeq] = useState(0);
   const shellRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -243,6 +246,7 @@ export const WorkspacesTab = memo(function WorkspacesTab({
     (dirty: boolean, label?: string) => {
       if (createOpenRef.current) return;
       editDirtyRef.current = dirty;
+      setEditDirty(dirty);
       onDirtyChange(dirty, label || t("library.dirty.workspaceConfig", "工作区配置"));
     },
     [onDirtyChange],
@@ -317,6 +321,7 @@ export const WorkspacesTab = memo(function WorkspacesTab({
     setFlipGhost(null);
     createDirtyRef.current = false;
     editDirtyRef.current = false;
+    setEditDirty(false);
     onDirtyChange(false, "");
   }, [discardSignal, onDirtyChange]);
 
@@ -659,17 +664,37 @@ export const WorkspacesTab = memo(function WorkspacesTab({
   };
 
   const hasActiveFilter = Boolean(filter.query.trim() || Object.keys(filter.values).length > 0);
-  const emptyFilteredResults = !createOpen && hasActiveFilter && filtered.length === 0;
-  const effectiveSelected = emptyFilteredResults ? "" : selected;
-  const effectiveDetail = emptyFilteredResults ? undefined : detail;
+  const {
+    emptyFilteredResults,
+    preserveDirtyDetail,
+    effectiveSelected,
+    effectiveDetail,
+    detailSwapKey,
+  } = resolveWorkspacesFilterDetailState({
+    createOpen,
+    createToken,
+    hasActiveFilter,
+    filteredCount: filtered.length,
+    editDirty,
+    selected,
+    detail,
+  });
 
   const countText =
     filtered.length === visibleScopeEntries.length && visibleScopeEntries.length === entries.length
       ? String(entries.length)
       : `${filtered.length}/${entries.length}`;
-  const detailSwapKey = createOpen ? `create:${createToken}` : (effectiveDetail?.id ?? (emptyFilteredResults ? "empty-filter" : "empty"));
   const effectiveListLoading = listLoading || !loadedOnce;
   const effectiveDetailLoading = detailLoading && Boolean(effectiveSelected);
+
+  const handleDiscardFilteredDraft = useCallback(() => {
+    guardUnsavedThen(() => {
+      editDirtyRef.current = false;
+      setEditDirty(false);
+      setLocalDiscardSeq((n) => n + 1);
+      onDirtyChange(false, "");
+    });
+  }, [guardUnsavedThen, onDirtyChange]);
 
   const readerOpen = Boolean(readerSession);
 
@@ -829,43 +854,80 @@ export const WorkspacesTab = memo(function WorkspacesTab({
                 onCreated={handleCreated}
               />
             ) : effectiveDetail ? (
-              <WorkspaceDetail
-                key={`${effectiveDetail.id}:${discardSignal}`}
-                detail={effectiveDetail}
-                allUserTags={allUserTags}
-                archiving={archivingWorkspaceId === effectiveDetail.id}
-                embedded={embedded}
-                justCreated={justCreatedId === effectiveDetail.id}
-                requestedSubTab={requestedSubTab}
-                onConsumeSubTabRequest={onConsumeSubTabRequest}
-                filesRefreshSeq={filesRefreshSeq}
-                onDirtyChange={handleEditDirtyChange}
-                onBeforeSave={onBeforeSave}
-                onSaveFailed={onSaveFailed}
-                onSaved={onSaved}
-                onToggleArchive={onToggleArchive}
-                onBack={tier === "mobile" ? () => setMobileView("list") : undefined}
-                onRefresh={onRefreshSelected}
-                onOpenHistorian={onOpenHistorian ? () => onOpenHistorian(effectiveDetail.id) : undefined}
-                onUnregister={onUnregister}
-                onNavigateGroup={() => onNavigateGroup(effectiveDetail.id)}
-                onNavigateChat={() => onNavigateChat(effectiveDetail.id)}
-                onNavigateRelay={onNavigateRelay}
-                onNavigateResumeSeat={onNavigateResumeSeat}
-                onResumedWorkbench={onResumedWorkbench}
-                onOpenHistoryReader={setReaderSession}
-                onLaunchWorkspace={onLaunchWorkspace}
-                onLaunchWorktree={onLaunchWorktree}
-                onRemoveWorktree={onRemoveWorktree}
-                onBranch={onBranch}
-                onWorktree={onWorktree}
-                onClone={onClone}
-                onExported={onExported}
-                onBeforeArchiveCleanup={onBeforeArchiveCleanup}
-                onArchiveCleanupAborted={onArchiveCleanupAborted}
-                onCleaned={onCleaned}
-                onStatus={onStatus}
-              />
+              <>
+                {preserveDirtyDetail && (
+                  <div className="library-empty-center" data-workspace-empty-detail="filter-empty-dirty">
+                    <EmptyState
+                      center
+                      title={t("library.ws.emptyMatch", "没有匹配的工作区")}
+                      text={t(
+                        "library.ws.emptyMatchDirtyPreserved",
+                        "当前筛选结果为空，但你对「{name}」的未保存编辑已保留。重置筛选可立即继续编辑，或放弃修改。",
+                        { name: effectiveDetail.name || effectiveDetail.id },
+                      )}
+                      actions={
+                        <>
+                          <Button
+                            size="small"
+                            variant="primary"
+                            data-action="reset-filter-keep-draft"
+                            onClick={() => setFilter({ ...EMPTY_FILTER_STATE, sort: filter.sort ?? "name" })}
+                          >
+                            {t("library.action.resetFilterKeepDraft", "重置筛选并继续编辑")}
+                          </Button>
+                          <Button
+                            size="small"
+                            variant="quiet"
+                            data-action="discard-filtered-draft"
+                            onClick={handleDiscardFilteredDraft}
+                          >
+                            {t("library.action.discardDraft", "放弃未保存修改")}
+                          </Button>
+                        </>
+                      }
+                    />
+                  </div>
+                )}
+                <div style={preserveDirtyDetail ? { display: "none" } : undefined} hidden={preserveDirtyDetail || undefined}>
+                  <WorkspaceDetail
+                    key={`${effectiveDetail.id}:${discardSignal}:${localDiscardSeq}`}
+                    detail={effectiveDetail}
+                    allUserTags={allUserTags}
+                    archiving={archivingWorkspaceId === effectiveDetail.id}
+                    embedded={embedded}
+                    justCreated={justCreatedId === effectiveDetail.id}
+                    requestedSubTab={requestedSubTab}
+                    onConsumeSubTabRequest={onConsumeSubTabRequest}
+                    filesRefreshSeq={filesRefreshSeq}
+                    onDirtyChange={handleEditDirtyChange}
+                    onBeforeSave={onBeforeSave}
+                    onSaveFailed={onSaveFailed}
+                    onSaved={onSaved}
+                    onToggleArchive={onToggleArchive}
+                    onBack={tier === "mobile" ? () => setMobileView("list") : undefined}
+                    onRefresh={onRefreshSelected}
+                    onOpenHistorian={onOpenHistorian ? () => onOpenHistorian(effectiveDetail.id) : undefined}
+                    onUnregister={onUnregister}
+                    onNavigateGroup={() => onNavigateGroup(effectiveDetail.id)}
+                    onNavigateChat={() => onNavigateChat(effectiveDetail.id)}
+                    onNavigateRelay={onNavigateRelay}
+                    onNavigateResumeSeat={onNavigateResumeSeat}
+                    onResumedWorkbench={onResumedWorkbench}
+                    onOpenHistoryReader={setReaderSession}
+                    onLaunchWorkspace={onLaunchWorkspace}
+                    onLaunchWorktree={onLaunchWorktree}
+                    onRemoveWorktree={onRemoveWorktree}
+                    onBranch={onBranch}
+                    onWorktree={onWorktree}
+                    onClone={onClone}
+                    onExported={onExported}
+                    onBeforeArchiveCleanup={onBeforeArchiveCleanup}
+                    onArchiveCleanupAborted={onArchiveCleanupAborted}
+                    onCleaned={onCleaned}
+                    onStatus={onStatus}
+                  />
+                </div>
+              </>
             ) : (
               <div className="library-empty-center" data-workspace-empty-detail={emptyFilteredResults ? "filter-empty" : "idle"}>
                 {effectiveDetailLoading || (effectiveSelected && !loadedOnce) ? (
