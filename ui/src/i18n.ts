@@ -929,6 +929,14 @@ const LIBRARY_MESSAGES: MessageBundle = {
     "zh-CN": "端口须为 1024–65535 之间的整数，且起始端口不得大于结束端口。",
     en: "Ports must be integers between 1024 and 65535, and start port cannot exceed end port.",
   },
+  "library.detail.rootRequired": {
+    "zh-CN": "工作区根目录不能为空，请填写或选择有效目录。",
+    en: "Workspace root folder is required. Enter or pick a valid folder.",
+  },
+  "library.detail.rootMustAbsolute": {
+    "zh-CN": "工作区根目录必须为完整绝对路径。",
+    en: "Workspace root folder must be an absolute path.",
+  },
 };
 
 i18n.register(LIBRARY_MESSAGES);

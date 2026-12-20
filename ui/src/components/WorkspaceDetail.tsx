@@ -658,6 +658,19 @@ export function WorkspaceDetail({
     return list;
   }, [basicDirty, cowDirty, jumpToOverviewCard, locale, portRangeDirty, reposDirty, sandboxDirty, tagsDirty]);
 
+  const rootPathIssueMessage = useMemo(() => {
+    void locale;
+    if (!basicDirty) return undefined;
+    const trimmed = pageDraft.draft.rootPath.trim();
+    if (!trimmed) {
+      return t("library.detail.rootRequired", "工作区根目录不能为空，请填写或选择有效目录。");
+    }
+    if (trimmed !== pageDraft.baseline.rootPath.trim() && !/^(?:[\\/]|[A-Za-z]:[\\/])/.test(trimmed)) {
+      return t("library.detail.rootMustAbsolute", "工作区根目录必须为完整绝对路径。");
+    }
+    return undefined;
+  }, [basicDirty, locale, pageDraft.baseline.rootPath, pageDraft.draft.rootPath]);
+
   const validationIssues = useMemo<PageSaveValidationIssue[]>(() => {
     if (!pageConfigDirty) return [];
     const issues: PageSaveValidationIssue[] = [];
@@ -668,6 +681,14 @@ export function WorkspaceDetail({
         tabId: "overview",
         label: t("library.detail.fieldName", "工作区名称"),
         message: t("library.create.nameRequired", "请填写工作区名称。"),
+      });
+    }
+    if (rootPathIssueMessage) {
+      issues.push({
+        fieldId: `${idPrefix}-root-path`,
+        tabId: "overview",
+        label: t("library.detail.fieldRootRebind", "工作区根目录（安全重绑）"),
+        message: rootPathIssueMessage,
       });
     }
     if (tagsDirty) {
@@ -719,14 +740,17 @@ export function WorkspaceDetail({
     }
     if (portRangeDirty && livePortRangeError) {
       issues.push({
-        fieldId: `${idPrefix}-port-range`,
+        fieldId: 'input[name="portRangeStart"]',
         tabId: "services",
         label: t("library.dirty.portRange", "工作区端口段"),
         message: livePortRangeError,
       });
     }
     return issues;
-  }, [basicDirty, idPrefix, livePortRangeError, locale, pageConfigDirty, pageDraft.draft, portRangeDirty, reposDirty, tagsDirty]);
+  }, [basicDirty, idPrefix, livePortRangeError, locale, pageConfigDirty, pageDraft.draft, portRangeDirty, reposDirty, rootPathIssueMessage, tagsDirty]);
+
+  const overviewHasError = validationIssues.some((issue) => issue.tabId === "overview");
+  const servicesHasError = validationIssues.some((issue) => issue.tabId === "services");
 
   const rootMissingText = useMemo(
     () =>
@@ -1131,14 +1155,16 @@ export function WorkspaceDetail({
             id: "services",
             label: t("library.subtab.services", "服务与端口"),
             dirty: portRangeDirty || servicesModalDirty,
-            badge:
-              servicesSummary && servicesSummary.runningCount > 0
+            badge: servicesHasError
+              ? "!"
+              : servicesSummary && servicesSummary.runningCount > 0
                 ? servicesSummary.runningCount
                 : servicesSummary && servicesSummary.errorCount > 0
                   ? servicesSummary.errorCount
                   : undefined,
-            badgeTone:
-              servicesSummary && servicesSummary.runningCount === 0 && servicesSummary.errorCount > 0
+            badgeTone: servicesHasError
+              ? "error"
+              : servicesSummary && servicesSummary.runningCount === 0 && servicesSummary.errorCount > 0
                 ? "error"
                 : "default",
           },
@@ -1146,8 +1172,12 @@ export function WorkspaceDetail({
             id: "overview",
             label: t("library.subtab.overview", "概览与清理"),
             dirty: overviewConfigDirty,
-            badge: showOverviewCleanupBadge ? formatByteSize(reclaimableBytes) : undefined,
-            badgeTone: showOverviewCleanupBadge ? "warn" : undefined,
+            badge: overviewHasError
+              ? "!"
+              : showOverviewCleanupBadge
+                ? formatByteSize(reclaimableBytes)
+                : undefined,
+            badgeTone: overviewHasError ? "error" : showOverviewCleanupBadge ? "warn" : undefined,
           },
         ]}
       />
@@ -1247,7 +1277,7 @@ export function WorkspaceDetail({
               ]}
             />
 
-            <div className="library-overview-tags">
+            <div className="library-overview-tags" data-field-id={`${idPrefix}-tags`}>
               <UserTagEditor
                 itemKey={detail.id}
                 userTags={pageDraft.draft.userTags}
@@ -1596,12 +1626,17 @@ export function WorkspaceDetail({
               </div>
               <Field
                 label={t("library.detail.fieldRootRebind", "工作区根目录（安全重绑）")}
+                htmlFor={`${idPrefix}-root-path`}
+                fieldId={`${idPrefix}-root-path`}
+                error={rootPathIssueMessage}
+                reserveMessageSlot
                 hint={t(
                   "library.detail.fieldRootRebindHint",
                   "仅重绑已迁移且包含匹配 .hikoo/workspace.json 的目录，不搬移本机文件；有活动会话时不可修改。",
                 )}
               >
                 <DirectoryPickerField
+                  id={`${idPrefix}-root-path`}
                   value={pageDraft.draft.rootPath}
                   title={t("library.create.rootTitle", "选择工作区根目录")}
                   placeholder={t("library.create.rootPh", "请选择存放工作区资料与工作树的本地目录")}

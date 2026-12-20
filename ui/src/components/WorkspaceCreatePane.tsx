@@ -169,8 +169,12 @@ export function WorkspaceCreatePane({
     return issues;
   }, [existingWorkspaceIds, idPrefix, locale, name, targetInspection, targetPaths.length, wsId]);
 
+  useEffect(() => {
+    if (shellRef.current) shellRef.current.inert = Boolean(exiting);
+  }, [exiting]);
+
   const handleSubmit = async () => {
-    if (!bridge || busy) return;
+    if (!bridge || busy || exiting) return;
     setSubmitAttempted(true);
     setSubmitError(null);
     const blockingMsg = getTargetsBlockingError(targetInspection, targetPaths.length);
@@ -412,7 +416,7 @@ export function WorkspaceCreatePane({
         mode="create"
         dirty={dirty}
         saving={busy}
-        canSave={!busy}
+        canSave={!busy && !exiting}
         validationIssues={validationIssues}
         changeToken={pageDraft.changeToken}
         errorText={submitError}

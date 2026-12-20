@@ -615,7 +615,11 @@ export function LibraryApp() {
   const handleCreatedWorkspace = useCallback(
     async (savedId: string, title: string, isStillActive?: () => boolean) => {
       const stillActive = () => !isStillActive || isStillActive();
-      setStatus(t("library.ws.created", "工作区「{title}」已创建。", { title }));
+      toast.push({
+        tone: "ok",
+        text: t("library.ws.created", "工作区「{title}」已创建。", { title }),
+        sound: "stamp",
+      });
       if (!stillActive()) {
         await refresh({ keepNotice: true });
         return;
@@ -623,7 +627,7 @@ export function LibraryApp() {
       setActiveTab("workspaces");
       await refresh({ nextSelected: savedId, canSelectNext: stillActive });
     },
-    [refresh, setStatus],
+    [refresh, setActiveTab, toast],
   );
 
   const handleOpenHistorian = useCallback(
@@ -1108,19 +1112,24 @@ export function LibraryApp() {
     (result: IdentityQuickLaunchResult) => {
       if (result.mode === "desktop") {
         const name = result.identityName || result.identityRef.identity || result.identityRef.harness || "Desktop";
-        setStatus(
-          result.directoryApplied === false
-            ? t("library.launch.desktopMainDone", "已打开「{name}」原生桌面端主窗口（该桌面端暂不支持直接定位工作目录）。", { name })
-            : t("library.launch.desktopDone", "已在原生桌面端打开「{name}」。", { name }),
-        );
+        toast.push({
+          tone: "ok",
+          text:
+            result.directoryApplied === false
+              ? t("library.launch.desktopMainDone", "已打开「{name}」原生桌面端主窗口（该桌面端暂不支持直接定位工作目录）。", { name })
+              : t("library.launch.desktopDone", "已在原生桌面端打开「{name}」。", { name }),
+          sound: "knock",
+        });
         return;
       }
       if (result.mode !== "embedded") {
-        setStatus(
-          t("library.launch.externalDone", "已在外部终端打开「{name}」。", {
+        toast.push({
+          tone: "ok",
+          text: t("library.launch.externalDone", "已在外部终端打开「{name}」。", {
             name: result.identityName || result.identityRef.identity || result.identityRef.harness || "CLI",
           }),
-        );
+          sound: "knock",
+        });
         return;
       }
       if (!embeddedRef.current) {
@@ -1135,7 +1144,7 @@ export function LibraryApp() {
           .catch(() => undefined);
       }
     },
-    [bridge, setStatus],
+    [bridge, setActiveTab, toast],
   );
 
   const identitiesContent = useMemo(
