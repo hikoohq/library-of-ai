@@ -31,7 +31,7 @@ export const PLUGIN_ID = 'hikoo.library-of-ai';
 export const PLUGIN_NAME = '友AI之馆 · Library of AI';
 export const PLUGIN_MANIFEST: PluginManifest = {
   manifestVersion: PLUGIN_MANIFEST_VERSION, protocolMajor: PLUGIN_PROTOCOL_MAJOR,
-  id: PLUGIN_ID, name: PLUGIN_NAME, version: '0.1.2', kind: 'composite',
+  id: PLUGIN_ID, name: PLUGIN_NAME, version: '0.1.3', kind: 'composite',
   description: 'Manage open workspaces, Git worktrees and safe exports.',
   privileges: ['harness', 'avatar'],
   capabilities: [{ name: 'workspaces', version: 1 }],
