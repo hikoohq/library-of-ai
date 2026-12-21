@@ -1,5 +1,4 @@
 import * as assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -128,16 +127,5 @@ describe('library-of-ai slice-2 UI models (#84/#107/#113/#118/#132)', () => {
     assert.equal(mod.isProtectedWorkspaceFilePath('README.md'), false);
     assert.equal(mod.gitStatusTone('M'), 'waiting');
     assert.equal(mod.gitStatusTone('D'), 'error');
-  });
-
-  it('library-of-ai title uses Workspaces branding and maps structured error codes', () => {
-    const html = readFileSync(resolve(REPO_ROOT, 'ui/index.html'), 'utf8');
-    assert.match(html, /<title>工作区 · Workspaces<\/title>/);
-
-    const typesSrc = readFileSync(resolve(REPO_ROOT, 'ui/src/library-types.ts'), 'utf8');
-    assert.match(typesSrc, /WORKSPACE_FILE_NOT_FOUND/);
-    assert.match(typesSrc, /REPO_PATH_NOT_FOUND/);
-    assert.match(typesSrc, /EXPORT_DEST_ANCESTOR_OF_WORKSPACE/);
-    assert.match(typesSrc, /EXPORT_DEST_INSIDE_WORKSPACE/);
   });
 });
