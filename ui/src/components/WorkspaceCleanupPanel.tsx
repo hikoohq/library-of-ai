@@ -4,6 +4,7 @@ import {
   Button,
   ConfigSectionCard,
   EmptyState,
+  HelpTip,
   LightDialog,
   Notice,
   StatusBadge,
@@ -230,12 +231,14 @@ export const WorkspaceCleanupPanel = memo(function WorkspaceCleanupPanel({
   const toast = usePaperToast();
 
   const [checkedIds, setCheckedIds] = useState<Set<string>>(() => new Set());
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [expandedCats, setExpandedCats] = useState<Record<string, boolean>>({});
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [archiveAck, setArchiveAck] = useState(false);
   const [executing, setExecuting] = useState(false);
 
   useEffect(() => {
+    setDetailsOpen(false);
     setConfirmOpen(false);
     setArchiveAck(false);
     setExecuting(false);
@@ -441,10 +444,6 @@ export const WorkspaceCleanupPanel = memo(function WorkspaceCleanupPanel({
       <ConfigSectionCard
         tone={showCompletedBanner ? "highlight" : "default"}
         title={t("library.cleanup.cardTitle", "结项废纸篓清理")}
-        subtitle={t(
-          "library.cleanup.cardSub",
-          "按分类盘点本工作区占用，默认仅预勾干净已推克隆副本与临时构建产物，始终保留聊天归档（.hikoo/）与用户原仓；所有清理统一移入系统废纸篓，可反悔恢复。",
-        )}
         badge={
           inspect ? (
             <StatusBadge tone={managedReclaimBytes > 0 ? "working" : "idle"}>
@@ -457,9 +456,18 @@ export const WorkspaceCleanupPanel = memo(function WorkspaceCleanupPanel({
           ) : undefined
         }
         actions={
-          <Button size="small" variant="quiet" busy={loading} onClick={onRefreshInspect}>
-            {t("library.cleanup.recheck", "重新盘点")}
-          </Button>
+          <>
+            <HelpTip
+              fieldLabel={t("library.cleanup.cardTitle", "结项废纸篓清理")}
+              content={t(
+                "library.cleanup.cardSub",
+                "按分类盘点本工作区占用，默认仅预勾干净已推克隆副本与临时构建产物，始终保留聊天归档（.hikoo/）与用户原仓；所有清理统一移入系统废纸篓，可反悔恢复。",
+              )}
+            />
+            <Button size="small" variant="quiet" busy={loading} onClick={onRefreshInspect}>
+              {t("library.cleanup.recheck", "重新盘点")}
+            </Button>
+          </>
         }
       >
         <div className="library-cleanup-wrap" data-cleanup-panel="">
@@ -546,6 +554,18 @@ export const WorkspaceCleanupPanel = memo(function WorkspaceCleanupPanel({
                 </div>
 
                 <div className="library-cleanup-presets">
+                  {orderedCategories.length > 0 && (
+                    <Button
+                      size="small"
+                      variant="quiet"
+                      aria-expanded={detailsOpen}
+                      onClick={() => setDetailsOpen((prev) => !prev)}
+                    >
+                      {detailsOpen
+                        ? t("library.cleanup.hideTree", "收起明细")
+                        : t("library.cleanup.showTree", "展开明细（{count} 类）", { count: orderedCategories.length })}
+                    </Button>
+                  )}
                   <Button size="small" variant="quiet" onClick={applyRecommendedPreset}>
                     {t("library.cleanup.presetRecommended", "恢复默认推荐")}
                   </Button>
@@ -565,7 +585,7 @@ export const WorkspaceCleanupPanel = memo(function WorkspaceCleanupPanel({
                   inline
                   title={t("library.cleanup.emptyAll", "当前工作区目录很干净，没有需要清理的条目。")}
                 />
-              ) : (
+              ) : detailsOpen ? (
                 <div className="library-cleanup-categories" role="list">
                   {orderedCategories.map((cat) => {
                     const expanded = Boolean(expandedCats[cat.id]);
@@ -782,7 +802,7 @@ export const WorkspaceCleanupPanel = memo(function WorkspaceCleanupPanel({
                     );
                   })}
                 </div>
-              )}
+              ) : null}
 
               <div className="library-cleanup-action-bar">
                 <div className="library-cleanup-action-meta">

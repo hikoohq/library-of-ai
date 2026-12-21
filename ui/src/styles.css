@@ -24,6 +24,7 @@
 @import "@hikoo-core/ai-weaver-ui/styles/transcript.css";
 @import "@hikoo-core/ai-weaver-ui/styles/transcript-reader.css";
 @import "@hikoo-core/ai-weaver-ui/styles/config-card.css";
+@import "@hikoo-core/ai-weaver-ui/styles/declutter-primitives.css";
 @import "@hikoo-core/ai-weaver-ui/styles/workspace-services.css";
 @import "@hikoo-core/ai-weaver-ui/styles/responsive.css";
 @import "./styles/library-ux17.css";
@@ -49,6 +50,19 @@ body {
 
 .library-app-mount {
   height: 100%;
+}
+
+.library-toggle-row {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  min-width: 0;
+}
+
+.library-embedded-section {
+  padding-top: 12px;
+  border-top: 1px solid var(--sp-line);
 }
 
 .library-root {

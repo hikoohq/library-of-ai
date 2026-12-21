@@ -9,6 +9,7 @@ import {
 import type { WorkspaceCowPolicy } from "@hikoo-core/ai-scroll-spec";
 import {
   ActionableErrorNotice,
+  AdvancedSection,
   Button,
   ConfigSectionCard,
   ConfigSubTabPanel,
@@ -18,6 +19,7 @@ import {
   DirectoryPickerField,
   FactList,
   Field,
+  HelpTip,
   Notice,
   PageSaveBar,
   PaperSelect,
@@ -34,6 +36,7 @@ import {
   useUiEvent,
   useUiLocale,
   validateHikooIdInput,
+  type AdvancedSummaryItem,
   type PageSaveBarDirtySection,
   type PageSaveValidationIssue,
   type PaperSelectOption,
@@ -291,6 +294,8 @@ export function WorkspaceDetail({
       : null;
 
   const [subTab, setSubTab] = useState<WorkspaceSubTabId>(() => matchingInitialReq?.tab ?? "files");
+  const [advConfigOpen, setAdvConfigOpen] = useState<boolean>(() => Boolean(detail.rootMissing));
+  const [advMetaOpen, setAdvMetaOpen] = useState(false);
   const [focusDocsSeq, setFocusDocsSeq] = useState(0);
   const [pendingScrollTarget, setPendingScrollTarget] = useState<{
     kind: DetailScrollTarget;
@@ -322,7 +327,9 @@ export function WorkspaceDetail({
     setSaveError(null);
     setPortRangeError(null);
     setPendingRelaxConfirm(null);
-  }, [detail.id]);
+    setAdvConfigOpen(Boolean(detail.rootMissing));
+    setAdvMetaOpen(false);
+  }, [detail.id, detail.rootMissing]);
   const [cleanupInspect, setCleanupInspect] = useState<WorkspaceCleanupInspectResponse | null>(null);
   const cleanupInspectRef = useRef(cleanupInspect);
   cleanupInspectRef.current = cleanupInspect;
@@ -488,6 +495,8 @@ export function WorkspaceDetail({
   }, [subTab, pendingScrollTarget]);
 
   const jumpToOverviewCard = useCallback((kind: DetailScrollTarget) => {
+    if (kind === "sandbox" || kind === "cow") setAdvConfigOpen(true);
+    if (kind === "overview") setAdvMetaOpen(true);
     setSubTab(kind === "repos" ? "branches" : "overview");
     setPendingScrollTarget({ kind, seq: ++scrollReqSeqRef.current });
   }, []);
@@ -1037,7 +1046,8 @@ export function WorkspaceDetail({
   }, [detail.id, detail.rootMissing, loadCleanupInspect, needsCleanupInspect, onRefresh]);
 
   const handleGoRebindRoot = useCallback(() => {
-    jumpToOverviewCard("basic");
+    setAdvConfigOpen(true);
+    jumpToOverviewCard("sandbox");
   }, [jumpToOverviewCard]);
 
   const handleQuickAddRepo = useCallback(() => {
@@ -1254,387 +1264,450 @@ export function WorkspaceDetail({
         </ConfigSubTabPanel>
 
         <ConfigSubTabPanel id="overview" activeValue={subTab} idPrefix={`${idPrefix}-sub`}>
-          <div ref={overviewCardRef}>
-          <ConfigSectionCard
-            dirty={tagsDirty}
-            title={t("library.overview.cardTitle", "工作区概览与关联身份")}
-            subtitle={t("library.overview.cardSub", "查看运行状态、绑定项目组与关联身份；在此工作区拉起会话时会自动优先预选关联身份。")}
-          >
-            <PropList
-              items={[
-                { label: t("library.detail.propId", "工作区 ID"), value: detail.id, mono: true },
-                {
-                  label: t("library.detail.propSessions", "活动会话"),
-                  value: detail.activeSessions.length ? (
-                    <StatusBadge tone="working">
-                      {t("library.detail.runningSessions", "{count} 个运行中", { count: detail.activeSessions.length })}
-                    </StatusBadge>
-                  ) : (
-                    <StatusBadge tone="ok">{t("library.detail.noSessions", "无活动会话")}</StatusBadge>
-                  ),
-                  hint: dirtyCount
-                    ? t("library.detail.dirtyHint", "{count} 个工作树有未提交改动", { count: dirtyCount })
-                    : undefined,
-                },
-                {
-                  label: t("library.detail.propGroup", "关联项目组"),
-                  value: detail.group ? (
-                    <StatusBadge tone={detail.group.lifecycle === "completed" ? "idle" : "ok"}>
-                      {`${detail.group.name} (${detail.group.memberCount})`}
-                    </StatusBadge>
-                  ) : (
-                    <StatusBadge tone="idle">{t("library.filter.plain", "纯工作区")}</StatusBadge>
-                  ),
-                  hint: detail.group
-                    ? t("library.detail.leadHint", "负责人：{lead}（只读）", { lead: detail.group.leadMemberId })
-                    : t("library.detail.bindHint", "可在「项目组」书签绑定"),
-                },
-                ...(readWorkspaceRelayCount(detail) > 0
-                  ? [
-                      {
-                        label: t("library.ws.propRelay", "多身份接力"),
-                        value: (
-                          <div className="library-group-nav">
-                            <StatusBadge tone="info">
-                              {t("library.ws.relayBadge", "接力 {count}", { count: readWorkspaceRelayCount(detail) })}
-                            </StatusBadge>
-                            {onNavigateRelay && (
-                              <Button size="small" variant="quiet" data-action="open-workspace-relay" onClick={() => onNavigateRelay(detail.id)}>
-                                {t("library.action.openRelay", "前往接力 ↗")}
-                              </Button>
-                            )}
-                          </div>
-                        ),
-                      },
-                    ]
-                  : []),
-                {
-                  label: t("library.ws.propArchive", "归档状态"),
-                  value: detail.archived ? (
-                    <StatusBadge tone="idle">{t("library.ws.stateArchived", "已归档")}</StatusBadge>
-                  ) : (
-                    <StatusBadge tone="ok">{t("library.ws.stateActive", "活跃中")}</StatusBadge>
-                  ),
-                },
-                {
-                  label: t("library.ws.propOwnership", "目录模式"),
-                  value:
-                    detail.workspace.ownership === "managed" ? (
-                      <StatusBadge tone="ok">{t("library.ws.ownershipManaged", "Hikoo 托管工作区")}</StatusBadge>
-                    ) : detail.workspace.ownership === "in-place" ? (
-                      <StatusBadge tone="info">{t("library.ws.ownershipInPlace", "原地工作区")}</StatusBadge>
-                    ) : (
-                      <StatusBadge tone="idle">{t("library.ws.ownershipUnknown", "存量工作区（保守保护）")}</StatusBadge>
-                    ),
-                },
-              ]}
-            />
+          {(() => {
+            const rootPathDirty = pageDraft.draft.rootPath.trim() !== pageDraft.baseline.rootPath.trim();
+            const nameOrDescDirty =
+              pageDraft.draft.name.trim() !== pageDraft.baseline.name.trim() ||
+              (!detail.rootMissing && pageDraft.draft.description.trim() !== pageDraft.baseline.description.trim());
+            const advConfigDirty = rootPathDirty || sandboxDirty || cowDirty;
+            const advConfigHasError = Boolean(detail.rootMissing || rootPathIssueMessage);
+            const advConfigSummary: AdvancedSummaryItem[] = [
+              ...(detail.rootMissing
+                ? [{ key: "missing", label: t("library.adv.sum.rootMissing", "需重绑"), tone: "warn" as const }]
+                : []),
+              ...(!detail.rootMissing && !pageDraft.draft.sandbox.enabled
+                ? [{ key: "sandboxOff", label: t("library.adv.sum.sandboxOff", "沙箱关"), tone: "warn" as const }]
+                : []),
+              ...(!detail.rootMissing && pageDraft.draft.sandbox.extraWritePaths.length > 0
+                ? [{ key: "extraPaths", label: t("library.adv.sum.extraPaths", "白名单 +{count}", { count: pageDraft.draft.sandbox.extraWritePaths.length }) }]
+                : []),
+              ...(!detail.rootMissing && pageDraft.draft.cowPolicy === "copy"
+                ? [{ key: "cowCopy", label: t("library.adv.sum.cowCopy", "标准复制") }]
+                : []),
+              ...(!detail.rootMissing && parsePathList(pageDraft.draft.excludesText).length > 0
+                ? [{ key: "excludes", label: t("library.adv.sum.excludes", "过滤 {count}项", { count: parsePathList(pageDraft.draft.excludesText).length }) }]
+                : []),
+            ];
+            const advMetaSummary: AdvancedSummaryItem[] = [
+              ...(pageDraft.draft.userTags.length > 0
+                ? [{ key: "tags", label: t("library.adv.sum.tags", "标签 {count}", { count: pageDraft.draft.userTags.length }) }]
+                : []),
+              ...(detail.group ? [{ key: "group", label: detail.group.name }] : []),
+              ...(associatedIdentities.length > 0
+                ? [{ key: "assoc", label: t("library.adv.sum.assoc", "身份 {count}", { count: associatedIdentities.length }) }]
+                : []),
+            ];
+            const advMetaHasError = validationIssues.some((issue) => issue.fieldId === `${idPrefix}-tags`);
 
-            <div className="library-overview-tags" data-field-id={`${idPrefix}-tags`}>
-              <UserTagEditor
-                itemKey={detail.id}
-                userTags={pageDraft.draft.userTags}
-                suggestions={allUserTags}
-                hint={t("library.ws.tagsHintUnified", "随底部「保存」一并落盘本机，同步出现在工作区选择器与项目组/多身份工作台，升级不覆盖、导出不外泄。")}
-                onChange={(nextTags) => pageDraft.patchDraft({ userTags: nextTags })}
-              />
-            </div>
-
-            <div className="library-assoc-identities" data-associated-identities="">
-              <div className="library-assoc-head">
-                <span className="library-assoc-label">
-                  {t("library.overview.assocTitle", "工作区关联身份")}
-                  {associatedIdentities.length > 0 ? ` (${associatedIdentities.length})` : ""}
-                </span>
-                {!detail.rootMissing && (
-                  <Button
-                    size="small"
-                    variant="quiet"
-                    onClick={() => onLaunchWorkspace(detail.id, detail.name, detail.rootPath)}
+            return (
+              <>
+                <div ref={basicCardRef}>
+                  <ConfigSectionCard
+                    dirty={nameOrDescDirty}
+                    tone={detail.rootMissing ? "danger" : "default"}
+                    title={t("library.detail.basicCardShort", "基本信息")}
                   >
-                    {t("library.overview.launchWithAssoc", "按关联身份优先启动…")}
-                  </Button>
-                )}
-              </div>
-              {associatedIdentities.length > 0 ? (
-                <div className="library-assoc-list">
-                  {associatedIdentities.map((ident) => {
-                    const refTag = ident.ref.identity
-                      ? ident.ref.identity
-                      : ident.ref.harness
-                        ? `${t("library.overview.baseHarness", "基类")} · ${ident.ref.harness}`
-                        : ident.id;
-                    return (
-                      <div key={`${ident.id}:${refTag}`} className="library-assoc-chip">
-                        <span className="library-assoc-chip-name" title={ident.name}>
-                          {ident.name}
-                        </span>
-                        <span className="library-assoc-chip-ref sp-mono" title={refTag}>
-                          {refTag}
+                    <div className="library-config-form">
+                      <div className="sp-form-row">
+                        <Field
+                          label={t("library.detail.fieldName", "工作区名称")}
+                          htmlFor={`${idPrefix}-name`}
+                          fieldId={`${idPrefix}-name`}
+                          required
+                          reserveMessageSlot
+                          error={
+                            validateWorkspaceName(pageDraft.draft.name) === "too_long"
+                              ? t("library.create.nameTooLong", "工作区名称不能超过 120 个字符。")
+                              : basicSubmitAttempted && !pageDraft.draft.name.trim()
+                                ? t("library.create.nameRequired", "请填写工作区名称。")
+                                : undefined
+                          }
+                        >
+                          <input
+                            id={`${idPrefix}-name`}
+                            className="sp-input"
+                            value={pageDraft.draft.name}
+                            required
+                            aria-invalid={
+                              validateWorkspaceName(pageDraft.draft.name) === "too_long" ||
+                              (basicSubmitAttempted && !pageDraft.draft.name.trim())
+                                ? "true"
+                                : undefined
+                            }
+                            onChange={(e) => pageDraft.patchDraft({ name: e.target.value })}
+                          />
+                        </Field>
+                        {!detail.rootMissing && (
+                          <Field label={t("library.detail.fieldDescShort", "工作区简介")} htmlFor={`${idPrefix}-desc`} reserveMessageSlot>
+                            <input
+                              id={`${idPrefix}-desc`}
+                              className="sp-input"
+                              value={pageDraft.draft.description}
+                              maxLength={500}
+                              placeholder={t("library.detail.fieldDescPh", "简要说明该工作区用途")}
+                              onChange={(e) => pageDraft.patchDraft({ description: e.target.value })}
+                            />
+                          </Field>
+                        )}
+                      </div>
+                    </div>
+                  </ConfigSectionCard>
+                </div>
+
+                <div ref={cleanupCardRef}>
+                  <WorkspaceCleanupPanel
+                    detail={detail}
+                    inspect={cleanupInspect}
+                    loading={cleanupLoading}
+                    error={cleanupError}
+                    onRefreshInspect={() => {
+                      onRefresh();
+                      void loadCleanupInspect(detail.id);
+                    }}
+                    onAfterCleanup={handleRefreshAll}
+                    onBeforeArchiveCleanup={onBeforeArchiveCleanup}
+                    onArchiveCleanupAborted={onArchiveCleanupAborted}
+                    onCleaned={onCleaned}
+                    onUnregister={onUnregister}
+                    onStatus={onStatus}
+                  />
+                </div>
+
+                <div ref={exportCardRef}>
+                  <WorkspaceExportCard
+                    detail={detail}
+                    excludesDirty={excludesDirty}
+                    onEditExcludes={() => {
+                      setAdvConfigOpen(true);
+                      window.requestAnimationFrame(() => {
+                        cowCardRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+                      });
+                    }}
+                    onRefreshEntries={onRefresh}
+                    onExported={onExported}
+                  />
+                </div>
+
+                <div ref={sandboxCardRef}>
+                  <AdvancedSection
+                    id={`ws-detail-adv-policy-${detail.id}`}
+                    title={t("library.adv.rootSandboxCow", "根目录重绑、写边界沙箱与零拷贝策略")}
+                    summaryItems={advConfigSummary}
+                    dirty={advConfigDirty}
+                    open={advConfigOpen}
+                    onOpenChange={setAdvConfigOpen}
+                    hasError={advConfigHasError}
+                  >
+                    <div className="library-config-form">
+                      <Field
+                        label={t("library.detail.fieldRootRebind", "工作区根目录（安全重绑）")}
+                        helpTip={
+                          <HelpTip
+                            fieldLabel={t("library.detail.fieldRootRebind", "工作区根目录（安全重绑）")}
+                            content={t(
+                              "library.detail.fieldRootRebindHint",
+                              "仅重绑已迁移且包含匹配 .hikoo/workspace.json 的目录，不搬移本机文件；有活动会话时不可修改。",
+                            )}
+                          />
+                        }
+                        htmlFor={`${idPrefix}-root-path`}
+                        fieldId={`${idPrefix}-root-path`}
+                        error={rootPathIssueMessage}
+                        reserveMessageSlot
+                      >
+                        <DirectoryPickerField
+                          id={`${idPrefix}-root-path`}
+                          value={pageDraft.draft.rootPath}
+                          title={t("library.create.rootTitle", "选择工作区根目录")}
+                          placeholder={t("library.create.rootPh", "请选择存放工作区资料与工作树的本地目录")}
+                          chooseLabel={t("library.action.chooseDir", "选择目录…")}
+                          disabled={detail.activeSessions.length > 0}
+                          onChange={(rootPath) => pageDraft.patchDraft({ rootPath })}
+                        />
+                      </Field>
+                      {detail.rootMissing && (
+                        <Notice
+                          tone="info"
+                          text={t(
+                            "library.detail.rebindInfo",
+                            "完成根目录重绑并保存后，将自动载入原工作区的仓库列表与 CoW / 导出配置，不会清空原有配置。",
+                          )}
+                        />
+                      )}
+
+                      <WorkspaceSandboxCard
+                        detail={detail}
+                        embedded
+                        sandboxInspect={cleanupInspect?.sandbox}
+                        inspectLoading={cleanupLoading}
+                        inspectError={cleanupErrorText}
+                        draft={pageDraft.draft.sandbox}
+                        dirty={sandboxDirty}
+                        resetSignal={sandboxResetSeq}
+                        onPatchDraft={(patch) =>
+                          pageDraft.setDraft((prev) => ({ ...prev, sandbox: { ...prev.sandbox, ...patch } }))
+                        }
+                        onRetryInspect={() => void loadCleanupInspect(detail.id)}
+                      />
+
+                      {!detail.rootMissing && (
+                        <div ref={cowCardRef} className="library-embedded-section">
+                          <div className="library-config-form">
+                            <Field label={t("library.detail.fieldCow", "零拷贝策略")} htmlFor={`${idPrefix}-cow`}>
+                              <PaperSelect
+                                label={t("library.detail.propCow", "零拷贝策略")}
+                                hideLabel
+                                options={cowOptions}
+                                values={[pageDraft.draft.cowPolicy]}
+                                allowEmpty={false}
+                                onChange={(vals) => pageDraft.patchDraft({ cowPolicy: (vals[0] as WorkspaceCowPolicy) || "auto" })}
+                              />
+                            </Field>
+                            <Field
+                              label={t("library.detail.fieldCloneShort", "默认同步缓存目录")}
+                              helpTip={
+                                <HelpTip
+                                  fieldLabel={t("library.detail.fieldCloneShort", "默认同步缓存目录")}
+                                  content={t("library.detail.fieldCloneHint", "逗号分隔相对路径（如 node_modules, .venv），新建分支副本时将自动预填。")}
+                                />
+                              }
+                              htmlFor={`${idPrefix}-clone`}
+                            >
+                              <input
+                                id={`${idPrefix}-clone`}
+                                className="sp-input sp-input--mono"
+                                value={pageDraft.draft.clonePathsText}
+                                placeholder="node_modules, .venv"
+                                onChange={(e) => pageDraft.patchDraft({ clonePathsText: e.target.value })}
+                              />
+                            </Field>
+                            <Field
+                              label={t("library.detail.fieldExcludesShort", "导出排除规则")}
+                              helpTip={
+                                <HelpTip
+                                  fieldLabel={t("library.detail.fieldExcludesShort", "导出排除规则")}
+                                  content={t(
+                                    "library.detail.fieldExcludesHint",
+                                    "逗号分隔目录名、相对路径或后缀模式（如 node_modules, dist, *.log）；.hikoo/harness、browsers 与外部软链始终强制排除。",
+                                  )}
+                                />
+                              }
+                              htmlFor={`${idPrefix}-excludes`}
+                            >
+                              <input
+                                id={`${idPrefix}-excludes`}
+                                className="sp-input sp-input--mono"
+                                value={pageDraft.draft.excludesText}
+                                placeholder="node_modules, dist, *.log"
+                                onChange={(e) => pageDraft.patchDraft({ excludesText: e.target.value })}
+                              />
+                            </Field>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </AdvancedSection>
+                </div>
+
+                <div ref={overviewCardRef}>
+                  <AdvancedSection
+                    id={`ws-detail-adv-meta-${detail.id}`}
+                    title={t("library.adv.overviewTagsAssoc", "工作区元信息、标签与关联身份")}
+                    summaryItems={advMetaSummary}
+                    dirty={tagsDirty}
+                    open={advMetaOpen}
+                    onOpenChange={setAdvMetaOpen}
+                    hasError={advMetaHasError}
+                  >
+                    <PropList
+                      items={[
+                        { label: t("library.detail.propId", "工作区 ID"), value: detail.id, mono: true },
+                        {
+                          label: t("library.detail.propSessions", "活动会话"),
+                          value: detail.activeSessions.length ? (
+                            <StatusBadge tone="working">
+                              {t("library.detail.runningSessions", "{count} 个运行中", { count: detail.activeSessions.length })}
+                            </StatusBadge>
+                          ) : (
+                            <StatusBadge tone="ok">{t("library.detail.noSessions", "无活动会话")}</StatusBadge>
+                          ),
+                          hint: dirtyCount
+                            ? t("library.detail.dirtyHint", "{count} 个工作树有未提交改动", { count: dirtyCount })
+                            : undefined,
+                        },
+                        {
+                          label: t("library.detail.propGroup", "关联项目组"),
+                          value: detail.group ? (
+                            <StatusBadge tone={detail.group.lifecycle === "completed" ? "idle" : "ok"}>
+                              {`${detail.group.name} (${detail.group.memberCount})`}
+                            </StatusBadge>
+                          ) : (
+                            <StatusBadge tone="idle">{t("library.filter.plain", "纯工作区")}</StatusBadge>
+                          ),
+                          hint: detail.group
+                            ? t("library.detail.leadHint", "负责人：{lead}（只读）", { lead: detail.group.leadMemberId })
+                            : t("library.detail.bindHint", "可在「项目组」书签绑定"),
+                        },
+                        ...(readWorkspaceRelayCount(detail) > 0
+                          ? [
+                              {
+                                label: t("library.ws.propRelay", "多身份接力"),
+                                value: (
+                                  <div className="library-group-nav">
+                                    <StatusBadge tone="info">
+                                      {t("library.ws.relayBadge", "接力 {count}", { count: readWorkspaceRelayCount(detail) })}
+                                    </StatusBadge>
+                                    {onNavigateRelay && (
+                                      <Button size="small" variant="quiet" data-action="open-workspace-relay" onClick={() => onNavigateRelay(detail.id)}>
+                                        {t("library.action.openRelay", "前往接力 ↗")}
+                                      </Button>
+                                    )}
+                                  </div>
+                                ),
+                              },
+                            ]
+                          : []),
+                        {
+                          label: t("library.ws.propArchive", "归档状态"),
+                          value: detail.archived ? (
+                            <StatusBadge tone="idle">{t("library.ws.stateArchived", "已归档")}</StatusBadge>
+                          ) : (
+                            <StatusBadge tone="ok">{t("library.ws.stateActive", "活跃中")}</StatusBadge>
+                          ),
+                        },
+                        {
+                          label: t("library.ws.propOwnership", "目录模式"),
+                          value:
+                            detail.workspace.ownership === "managed" ? (
+                              <StatusBadge tone="ok">{t("library.ws.ownershipManaged", "Hikoo 托管工作区")}</StatusBadge>
+                            ) : detail.workspace.ownership === "in-place" ? (
+                              <StatusBadge tone="info">{t("library.ws.ownershipInPlace", "原地工作区")}</StatusBadge>
+                            ) : (
+                              <StatusBadge tone="idle">{t("library.ws.ownershipUnknown", "存量工作区（保守保护）")}</StatusBadge>
+                            ),
+                        },
+                      ]}
+                    />
+
+                    <div className="library-overview-tags" data-field-id={`${idPrefix}-tags`}>
+                      <UserTagEditor
+                        itemKey={detail.id}
+                        userTags={pageDraft.draft.userTags}
+                        suggestions={allUserTags}
+                        onChange={(nextTags) => pageDraft.patchDraft({ userTags: nextTags })}
+                      />
+                    </div>
+
+                    <div className="library-assoc-identities" data-associated-identities="">
+                      <div className="library-assoc-head">
+                        <span className="library-assoc-label">
+                          {t("library.overview.assocTitle", "工作区关联身份")}
+                          {associatedIdentities.length > 0 ? ` (${associatedIdentities.length})` : ""}
                         </span>
                         {!detail.rootMissing && (
                           <Button
                             size="small"
                             variant="quiet"
-                            onClick={() => onLaunchWorkspace(detail.id, detail.name, detail.rootPath, ident.ref)}
+                            onClick={() => onLaunchWorkspace(detail.id, detail.name, detail.rootPath)}
                           >
-                            {t("library.action.launchShort", "启动")}
+                            {t("library.overview.launchWithAssoc", "按关联身份优先启动…")}
                           </Button>
                         )}
                       </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                <p className="sp-meta" style={{ margin: 0 }}>
-                  {t(
-                    "library.overview.assocEmpty",
-                    "暂无自动识别的关联身份；绑定项目组或在此工作区使用身份开展会话后，将自动汇总并优先置顶。",
-                  )}
-                </p>
-              )}
-            </div>
-
-            <FactList
-              items={[
-                { label: t("library.detail.factRoot", "根目录"), value: detail.rootPath, mono: true },
-                {
-                  label: t("library.detail.factGroup", "项目组归属"),
-                  value: (
-                    <div className="library-group-nav">
-                      <span>
-                        {detail.group
-                          ? `${detail.group.name} (${detail.group.memberCount})`
-                          : t("library.pill.plainWs", "纯工作区")}
-                      </span>
-                      {embedded && (
-                        <div className="library-group-nav-actions">
-                          <Button size="small" onClick={onNavigateGroup}>
-                            {detail.group
-                              ? t("library.action.openGroup", "前往项目组配置 ↗")
-                              : t("library.action.bindGroup", "前往项目组绑定 ↗")}
-                          </Button>
-                          {detail.group && (
-                            <Button size="small" variant="quiet" onClick={onNavigateChat}>
-                              {t("library.action.openChat", "去如AI所书聊天 ↗")}
-                            </Button>
-                          )}
+                      {associatedIdentities.length > 0 ? (
+                        <div className="library-assoc-list">
+                          {associatedIdentities.map((ident) => {
+                            const refTag = ident.ref.identity
+                              ? ident.ref.identity
+                              : ident.ref.harness
+                                ? `${t("library.overview.baseHarness", "基类")} · ${ident.ref.harness}`
+                                : ident.id;
+                            return (
+                              <div key={`${ident.id}:${refTag}`} className="library-assoc-chip">
+                                <span className="library-assoc-chip-name" title={ident.name}>
+                                  {ident.name}
+                                </span>
+                                <span className="library-assoc-chip-ref sp-mono" title={refTag}>
+                                  {refTag}
+                                </span>
+                                {!detail.rootMissing && (
+                                  <Button
+                                    size="small"
+                                    variant="quiet"
+                                    onClick={() => onLaunchWorkspace(detail.id, detail.name, detail.rootPath, ident.ref)}
+                                  >
+                                    {t("library.action.launchShort", "启动")}
+                                  </Button>
+                                )}
+                              </div>
+                            );
+                          })}
                         </div>
+                      ) : (
+                        <p className="sp-meta" style={{ margin: 0 }}>
+                          {t(
+                            "library.overview.assocEmpty",
+                            "暂无自动识别的关联身份；绑定项目组或在此工作区使用身份开展会话后，将自动汇总并优先置顶。",
+                          )}
+                        </p>
                       )}
                     </div>
-                  ),
-                },
-                ...(isHistorianFeatureEnabled()
-                  ? [
-                      {
-                        label: t("library.detail.factHistorian", "工作区知识库"),
-                        value: (
-                          <div className="library-group-nav">
-                            <span>{historianSummary}</span>
-                            {!detail.rootMissing && onOpenHistorian && (
-                              <Button size="small" variant="quiet" onClick={onOpenHistorian}>
-                                {embedded
-                                  ? t("library.action.openHistorianBookmark", "在知识库书签配置 ↗")
-                                  : t("library.action.openStandaloneHistorian", "前往知识库与文档 →")}
-                              </Button>
-                            )}
-                          </div>
-                        ),
-                      },
-                    ]
-                  : []),
-              ]}
-            />
-          </ConfigSectionCard>
-          </div>
 
-          <div ref={cleanupCardRef}>
-            <WorkspaceCleanupPanel
-              detail={detail}
-              inspect={cleanupInspect}
-              loading={cleanupLoading}
-              error={cleanupError}
-              onRefreshInspect={() => {
-                onRefresh();
-                void loadCleanupInspect(detail.id);
-              }}
-              onAfterCleanup={handleRefreshAll}
-              onBeforeArchiveCleanup={onBeforeArchiveCleanup}
-              onArchiveCleanupAborted={onArchiveCleanupAborted}
-              onCleaned={onCleaned}
-              onUnregister={onUnregister}
-              onStatus={onStatus}
-            />
-          </div>
-
-          <div ref={sandboxCardRef}>
-            <WorkspaceSandboxCard
-              detail={detail}
-              sandboxInspect={cleanupInspect?.sandbox}
-              inspectLoading={cleanupLoading}
-              inspectError={cleanupErrorText}
-              draft={pageDraft.draft.sandbox}
-              dirty={sandboxDirty}
-              resetSignal={sandboxResetSeq}
-              onPatchDraft={(patch) =>
-                pageDraft.setDraft((prev) => ({ ...prev, sandbox: { ...prev.sandbox, ...patch } }))
-              }
-              onRetryInspect={() => void loadCleanupInspect(detail.id)}
-            />
-          </div>
-
-          <div ref={basicCardRef}>
-          <ConfigSectionCard
-            dirty={basicDirty}
-            tone={detail.rootMissing ? "danger" : "default"}
-            title={t("library.detail.basicCard", "基础与根目录配置")}
-            subtitle={t("library.detail.basicSub", "原始 Git 仓库始终保持原位，此处仅维护工作区登记信息与安全重绑。")}
-          >
-            <div className="library-config-form">
-              <div className="sp-form-row">
-                <Field
-                  label={t("library.detail.fieldName", "工作区名称")}
-                  htmlFor={`${idPrefix}-name`}
-                  fieldId={`${idPrefix}-name`}
-                  required
-                  reserveMessageSlot
-                  error={
-                    validateWorkspaceName(pageDraft.draft.name) === "too_long"
-                      ? t("library.create.nameTooLong", "工作区名称不能超过 120 个字符。")
-                      : basicSubmitAttempted && !pageDraft.draft.name.trim()
-                        ? t("library.create.nameRequired", "请填写工作区名称。")
-                        : undefined
-                  }
-                >
-                  <input
-                    id={`${idPrefix}-name`}
-                    className="sp-input"
-                    value={pageDraft.draft.name}
-                    required
-                    aria-invalid={
-                      validateWorkspaceName(pageDraft.draft.name) === "too_long" ||
-                      (basicSubmitAttempted && !pageDraft.draft.name.trim())
-                        ? "true"
-                        : undefined
-                    }
-                    onChange={(e) => pageDraft.patchDraft({ name: e.target.value })}
-                  />
-                </Field>
-                {!detail.rootMissing && (
-                  <Field label={t("library.detail.fieldDesc", "工作区简介（可选）")} htmlFor={`${idPrefix}-desc`} reserveMessageSlot>
-                    <input
-                      id={`${idPrefix}-desc`}
-                      className="sp-input"
-                      value={pageDraft.draft.description}
-                      maxLength={500}
-                      placeholder={t("library.detail.fieldDescPh", "简要说明该工作区用途")}
-                      onChange={(e) => pageDraft.patchDraft({ description: e.target.value })}
+                    <FactList
+                      items={[
+                        { label: t("library.detail.factRoot", "根目录"), value: detail.rootPath, mono: true },
+                        {
+                          label: t("library.detail.factGroup", "项目组归属"),
+                          value: (
+                            <div className="library-group-nav">
+                              <span>
+                                {detail.group
+                                  ? `${detail.group.name} (${detail.group.memberCount})`
+                                  : t("library.pill.plainWs", "纯工作区")}
+                              </span>
+                              {embedded && (
+                                <div className="library-group-nav-actions">
+                                  <Button size="small" onClick={onNavigateGroup}>
+                                    {detail.group
+                                      ? t("library.action.openGroup", "前往项目组配置 ↗")
+                                      : t("library.action.bindGroup", "前往项目组绑定 ↗")}
+                                  </Button>
+                                  {detail.group && (
+                                    <Button size="small" variant="quiet" onClick={onNavigateChat}>
+                                      {t("library.action.openChat", "去如AI所书聊天 ↗")}
+                                    </Button>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          ),
+                        },
+                        ...(isHistorianFeatureEnabled()
+                          ? [
+                              {
+                                label: t("library.detail.factHistorian", "工作区知识库"),
+                                value: (
+                                  <div className="library-group-nav">
+                                    <span>{historianSummary}</span>
+                                    {!detail.rootMissing && onOpenHistorian && (
+                                      <Button size="small" variant="quiet" onClick={onOpenHistorian}>
+                                        {embedded
+                                          ? t("library.action.openHistorianBookmark", "在知识库书签配置 ↗")
+                                          : t("library.action.openStandaloneHistorian", "前往知识库与文档 →")}
+                                      </Button>
+                                    )}
+                                  </div>
+                                ),
+                              },
+                            ]
+                          : []),
+                      ]}
                     />
-                  </Field>
-                )}
-              </div>
-              <Field
-                label={t("library.detail.fieldRootRebind", "工作区根目录（安全重绑）")}
-                htmlFor={`${idPrefix}-root-path`}
-                fieldId={`${idPrefix}-root-path`}
-                error={rootPathIssueMessage}
-                reserveMessageSlot
-                hint={t(
-                  "library.detail.fieldRootRebindHint",
-                  "仅重绑已迁移且包含匹配 .hikoo/workspace.json 的目录，不搬移本机文件；有活动会话时不可修改。",
-                )}
-              >
-                <DirectoryPickerField
-                  id={`${idPrefix}-root-path`}
-                  value={pageDraft.draft.rootPath}
-                  title={t("library.create.rootTitle", "选择工作区根目录")}
-                  placeholder={t("library.create.rootPh", "请选择存放工作区资料与工作树的本地目录")}
-                  chooseLabel={t("library.action.chooseDir", "选择目录…")}
-                  disabled={detail.activeSessions.length > 0}
-                  onChange={(rootPath) => pageDraft.patchDraft({ rootPath })}
-                />
-              </Field>
-              {detail.rootMissing && (
-                <Notice
-                  tone="info"
-                  text={t(
-                    "library.detail.rebindInfo",
-                    "完成根目录重绑并保存后，将自动载入原工作区的仓库列表与 CoW / 导出配置，不会清空原有配置。",
-                  )}
-                />
-              )}
-            </div>
-          </ConfigSectionCard>
-          </div>
-
-          <div ref={cowCardRef}>
-            <ConfigSectionCard
-              dirty={cowDirty}
-              title={t("library.detail.cowCard", "零拷贝策略与导出过滤规则")}
-              subtitle={t("library.detail.cowSub", "控制新建分支副本与资料克隆的零拷贝策略，以及安全导出排除规则。")}
-            >
-              {detail.rootMissing ? (
-                <Notice
-                  tone="warn"
-                  text={t("library.detail.rootMissingLocked", "原工作区根目录无法访问，请先在上方重绑根目录后再编辑此区块。")}
-                />
-              ) : (
-                <div className="library-config-form">
-                  <Field label={t("library.detail.fieldCow", "零拷贝策略")} htmlFor={`${idPrefix}-cow`}>
-                    <PaperSelect
-                      label={t("library.detail.propCow", "零拷贝策略")}
-                      hideLabel
-                      options={cowOptions}
-                      values={[pageDraft.draft.cowPolicy]}
-                      allowEmpty={false}
-                      onChange={(vals) => pageDraft.patchDraft({ cowPolicy: (vals[0] as WorkspaceCowPolicy) || "auto" })}
-                    />
-                  </Field>
-                  <Field
-                    label={t("library.detail.fieldClone", "默认同步缓存目录（可选）")}
-                    htmlFor={`${idPrefix}-clone`}
-                    hint={t("library.detail.fieldCloneHint", "逗号分隔相对路径（如 node_modules, .venv），新建分支副本时将自动预填。")}
-                  >
-                    <input
-                      id={`${idPrefix}-clone`}
-                      className="sp-input sp-input--mono"
-                      value={pageDraft.draft.clonePathsText}
-                      placeholder="node_modules, .venv"
-                      onChange={(e) => pageDraft.patchDraft({ clonePathsText: e.target.value })}
-                    />
-                  </Field>
-                  <Field
-                    label={t("library.detail.fieldExcludes", "导出排除规则（可选）")}
-                    htmlFor={`${idPrefix}-excludes`}
-                    hint={t(
-                      "library.detail.fieldExcludesHint",
-                      "逗号分隔目录名、相对路径或后缀模式（如 node_modules, dist, *.log）；.hikoo/harness、browsers 与外部软链始终强制排除。",
-                    )}
-                  >
-                    <input
-                      id={`${idPrefix}-excludes`}
-                      className="sp-input sp-input--mono"
-                      value={pageDraft.draft.excludesText}
-                      placeholder="node_modules, dist, *.log"
-                      onChange={(e) => pageDraft.patchDraft({ excludesText: e.target.value })}
-                    />
-                  </Field>
+                  </AdvancedSection>
                 </div>
-              )}
-            </ConfigSectionCard>
-          </div>
-
-          <div ref={exportCardRef}>
-            <WorkspaceExportCard
-              detail={detail}
-              excludesDirty={excludesDirty}
-              onEditExcludes={() => {
-                cowCardRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-              }}
-              onRefreshEntries={onRefresh}
-              onExported={onExported}
-            />
-          </div>
+              </>
+            );
+          })()}
         </ConfigSubTabPanel>
 
         <ConfigSubTabPanel id="history" activeValue={subTab} idPrefix={`${idPrefix}-sub`}>
@@ -1654,7 +1727,6 @@ export function WorkspaceDetail({
             <ConfigSectionCard
               dirty={reposDirty}
               title={t("library.detail.reposCard", "登记 Git 仓库")}
-              subtitle={t("library.detail.reposSub", "原地增删改登记仓库，原始目录始终保持原位；修改后点击底部「保存」统一生效。")}
               count={pageDraft.draft.repos.length}
               actions={
                 !detail.rootMissing ? (

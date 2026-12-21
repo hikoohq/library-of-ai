@@ -674,7 +674,12 @@ export const WorkspacesTab = memo(function WorkspacesTab({
           listActions={
             <>
               {listHeaderExtra}
-              <Button size="small" variant="primary" data-action="new" onClick={openCreatePane}>
+              <Button
+                size="small"
+                variant={entries.length === 0 ? "quiet" : "primary"}
+                data-action="new"
+                onClick={openCreatePane}
+              >
                 {t("library.action.new", "新建")}
               </Button>
             </>
@@ -758,7 +763,7 @@ export const WorkspacesTab = memo(function WorkspacesTab({
                     }
                     text={
                       entries.length === 0
-                        ? t("library.ws.emptyNoneText", "点击右上角「新建」登记本地协作工作区。")
+                        ? t("library.ws.emptyNoneText", "点击下方按钮新建或登记本地协作工作区。")
                         : !showArchived && visibleScopeEntries.length === 0 && archivedCount > 0
                           ? t("library.ws.allArchivedText", "当前 {count} 个已登记工作区均处于归档态，可一键展开查看或取消归档。", {
                               count: archivedCount,
@@ -905,11 +910,17 @@ export const WorkspacesTab = memo(function WorkspacesTab({
                   <EmptyState
                     center
                     title={t("library.ws.detailEmptyTitle", "工作区")}
-                    text={t("library.ws.detailEmptyText", "选择左侧工作区卡片即可查看与编辑根目录、登记仓、CoW 策略与导出过滤规则。")}
+                    text={
+                      entries.length === 0
+                        ? t("library.ws.detailEmptyNoneText", "新建工作区后，可在此管理文件、分支、服务与清理配置。")
+                        : t("library.ws.detailEmptyText", "选择左侧工作区卡片即可查看与编辑根目录、登记仓、CoW 策略与导出过滤规则。")
+                    }
                     actions={
-                      <Button size="small" variant="primary" onClick={openCreatePane}>
-                        {t("library.action.newWorkspace", "新建工作区")}
-                      </Button>
+                      entries.length > 0 ? (
+                        <Button size="small" variant="quiet" onClick={openCreatePane}>
+                          {t("library.action.newWorkspace", "新建工作区")}
+                        </Button>
+                      ) : undefined
                     }
                   />
                 )}

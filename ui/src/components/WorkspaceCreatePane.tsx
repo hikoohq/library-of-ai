@@ -1,17 +1,15 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
-  isHistorianFeatureEnabled,
   resolveDefaultWorkspacesDir,
   type WorkspaceTargetMode,
 } from "@hikoo-core/ai-law-contracts";
 import {
+  AdvancedSection,
   Button,
   ConfigSectionCard,
-  CreateGuideBanner,
   DetailBar,
   DirectoryPickerField,
   Field,
-  LockedPreviewGrid,
   Notice,
   PageSaveBar,
   PaperSegmented,
@@ -28,6 +26,7 @@ import {
   useUiLocale,
   useUiPreferences,
   validateHikooIdInput,
+  type AdvancedSummaryItem,
   type PageSaveValidationIssue,
   type WorkspaceTargetsInspectionState,
 } from "@hikoo-core/ai-weaver-ui/react";
@@ -123,6 +122,7 @@ export function WorkspaceCreatePane({
     error: null,
   });
   const [pendingTargetInput, setPendingTargetInput] = useState("");
+  const [createAdvOpen, setCreateAdvOpen] = useState(false);
   const [nameEdited, setNameEdited] = useState(false);
   const [busy, setBusy] = useState(false);
   const [submitAttempted, setSubmitAttempted] = useState(false);
@@ -255,6 +255,7 @@ export function WorkspaceCreatePane({
         fieldId: `${idPrefix}-id`,
         label: t("library.create.idLabel", "工作区 ID（可选）"),
         message: stripTrail(idCheck.message),
+        tabId: "advanced",
       });
     }
     return issues;
@@ -348,9 +349,10 @@ export function WorkspaceCreatePane({
       existingIds: existingWorkspaceIds,
     });
     if (!idCheck.valid) {
+      setCreateAdvOpen(true);
       setSubmitError(idCheck.message);
       toast.push({ tone: "error", text: idCheck.message });
-      focusFormField(`${idPrefix}-id`);
+      window.setTimeout(() => focusFormField(`${idPrefix}-id`), 0);
       return;
     }
 
@@ -420,6 +422,12 @@ export function WorkspaceCreatePane({
     }
   };
 
+  const createAdvSummary: AdvancedSummaryItem[] = [
+    ...(wsId.trim() ? [{ key: "id", label: t("library.adv.sum.customId", "自定 ID") }] : []),
+    ...(userTags.length > 0 ? [{ key: "tags", label: t("library.adv.sum.tags", "标签 {count}", { count: userTags.length }) }] : []),
+  ];
+  const createAdvHasError = validationIssues.some((issue) => issue.tabId === "advanced");
+
   return (
     <div
       ref={shellRef}
@@ -442,14 +450,6 @@ export function WorkspaceCreatePane({
           createMode === "existing"
             ? t("library.create.modeExisting", "登记已有目录")
             : t("library.create.title", "新建工作区")
-        }
-        subtitle={
-          createMode === "existing"
-            ? undefined
-            : t(
-                "library.create.subInverted",
-                "选择目标项目目录（或留空建空白工作区），默认在托管目录创建零拷贝隔离副本，不改动原始代码目录。",
-              )
         }
         actions={
           <PaperSegmented<"new" | "existing">
@@ -503,22 +503,9 @@ export function WorkspaceCreatePane({
           </ConfigSectionCard>
         ) : (
         <>
-        <CreateGuideBanner>
-          {isHistorianFeatureEnabled()
-            ? t(
-                "library.create.guideInverted",
-                "先选择 1 个或多个目标项目/代码目录（也可留空直接创建空白工作区）。默认通过系统零拷贝在 Hikoo 托管目录创建隔离副本，安全保护原目录；创建后即可使用并行分支副本、安全导出与 AI 知识库。",
-              )
-            : t(
-                "library.create.guideNoHistorianInverted",
-                "先选择 1 个或多个目标项目/代码目录（也可留空直接创建空白工作区）。默认通过系统零拷贝在 Hikoo 托管目录创建隔离副本，安全保护原目录；创建后即可使用并行分支副本与安全导出。",
-              )}
-        </CreateGuideBanner>
-
         <ConfigSectionCard
           dirty={dirty}
           title={t("library.create.targetsCard", "目标项目与工作区配置")}
-          footHint={t("library.detail.footHint", "按 Esc 取消编辑，未保存改动会弹出确认。")}
         >
           <div className="library-config-form">
             <div
@@ -580,93 +567,65 @@ export function WorkspaceCreatePane({
               />
             )}
 
-            <div className="sp-form-row">
-              <Field
-                label={t("library.detail.fieldName", "工作区名称")}
-                htmlFor={`${idPrefix}-name`}
-                fieldId={`${idPrefix}-name`}
+            <Field
+              label={t("library.detail.fieldName", "工作区名称")}
+              htmlFor={`${idPrefix}-name`}
+              fieldId={`${idPrefix}-name`}
+              required
+              reserveMessageSlot
+              error={nameError}
+            >
+              <input
+                id={`${idPrefix}-name`}
+                className="sp-input"
+                name="name"
+                value={name}
                 required
-                reserveMessageSlot
-                error={nameError}
-              >
-                <input
-                  id={`${idPrefix}-name`}
-                  className="sp-input"
-                  name="name"
-                  value={name}
-                  required
-                  aria-invalid={nameError ? "true" : undefined}
-                  disabled={busy}
-                  placeholder={t("library.create.namePh", "例如：官网改版")}
-                  onChange={(event) => {
-                    const val = event.target.value;
-                    pageDraft.patchDraft({ name: val });
-                    setNameEdited(Boolean(val.trim()));
-                  }}
-                />
-              </Field>
-              <ResourceIdField
-                id={`${idPrefix}-id`}
-                name="id"
-                label={t("library.create.idLabel", "工作区 ID（可选）")}
-                value={wsId}
-                onChange={(nextId) => pageDraft.patchDraft({ wsId: nextId })}
-                sourceName={name}
-                fallbackPrefix="ws"
-                existingIds={existingWorkspaceIds}
-                required={false}
+                aria-invalid={nameError ? "true" : undefined}
                 disabled={busy}
-                placeholder="my-workspace"
-                hint={t("library.create.idHint", "仅小写字母、数字与连字符 -，留空或随名称自动生成")}
+                placeholder={t("library.create.namePh", "例如：官网改版")}
+                onChange={(event) => {
+                  const val = event.target.value;
+                  pageDraft.patchDraft({ name: val });
+                  setNameEdited(Boolean(val.trim()));
+                }}
               />
-            </div>
+            </Field>
+          </div>
+        </ConfigSectionCard>
+
+        <AdvancedSection
+          id="ws-create-advanced"
+          title={t("library.adv.createMore", "自定义 ID 与标签")}
+          summaryItems={createAdvSummary}
+          open={createAdvOpen}
+          onOpenChange={setCreateAdvOpen}
+          hasError={createAdvHasError}
+        >
+          <div className="library-config-form">
+            <ResourceIdField
+              id={`${idPrefix}-id`}
+              name="id"
+              label={t("library.create.idLabelShort", "工作区 ID")}
+              value={wsId}
+              onChange={(nextId) => pageDraft.patchDraft({ wsId: nextId })}
+              sourceName={name}
+              fallbackPrefix="ws"
+              existingIds={existingWorkspaceIds}
+              required={false}
+              disabled={busy}
+              placeholder="my-workspace"
+              hint=""
+            />
 
             <UserTagEditor
               itemKey="new-workspace"
               userTags={userTags}
               suggestions={allUserTags}
-              hint={t(
-                "library.ws.tagsHintCreate",
-                "随底部「创建工作区」一并落盘本机，同步出现在工作区选择器与项目组/多身份工作台，升级不覆盖、导出不外泄。",
-              )}
               onChange={(nextTags) => pageDraft.patchDraft({ userTags: nextTags })}
             />
           </div>
-        </ConfigSectionCard>
-
-        <LockedPreviewGrid
-          lockedLabel={t("library.pill.afterCreate", "创建后可配置")}
-          items={[
-            {
-              id: "worktrees",
-              title: t("library.create.locked1Title", "并行分支独立副本"),
-              description: t(
-                "library.create.locked1Desc",
-                "为多位 AI 成员检出互不干扰的独立分支目录，支持快速克隆与一键启动终端或桌面端。",
-              ),
-            },
-            {
-              id: "cow-export",
-              title: t("library.create.locked2Title", "缓存加速与安全导出"),
-              description: t(
-                "library.create.locked2Desc",
-                "自定义依赖缓存复用目录与导出排除规则，始终自动隔离登录凭据与浏览器资料。",
-              ),
-            },
-            ...(isHistorianFeatureEnabled()
-              ? [
-                  {
-                    id: "historian",
-                    title: t("library.create.locked3Title", "AI 知识库与三层文档"),
-                    description: t(
-                      "library.create.locked3Desc",
-                      "从项目讨论与提交提炼结构化 Markdown 知识文档，按工作区/仓库/全局三层沉淀。",
-                    ),
-                  },
-                ]
-              : []),
-          ]}
-        />
+        </AdvancedSection>
         </>
         )}
       </form>
@@ -677,6 +636,9 @@ export function WorkspaceCreatePane({
         saving={busy}
         canSave={!busy && !exiting}
         validationIssues={validationIssues}
+        onSwitchTab={(tabId) => {
+          if (tabId === "advanced") setCreateAdvOpen(true);
+        }}
         changeToken={createMode === "existing" ? existingRootPath : pageDraft.changeToken}
         errorText={submitError}
         saveLabel={

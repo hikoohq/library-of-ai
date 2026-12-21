@@ -4,6 +4,7 @@ import {
   ConfigSectionCard,
   DirectoryPickerField,
   Field,
+  HelpTip,
   LightDialog,
   Notice,
   usePaperToast,
@@ -128,6 +129,13 @@ export const WorkspaceExportCard = memo(function WorkspaceExportCard({
       title={t("library.export.title", "安全导出 · {name}", { name: detail.name })}
       actions={
         <>
+          <HelpTip
+            fieldLabel={t("library.export.title", "安全导出 · {name}", { name: detail.name })}
+            content={t(
+              "library.export.notice",
+              "保留所选目录结构，始终强制排除 .hikoo/harness 成员登录材料、browsers 浏览器资料与外部软链接。",
+            )}
+          />
           {onRefreshEntries && (
             <Button size="small" variant="quiet" onClick={onRefreshEntries}>
               {t("library.export.refreshEntries", "刷新清单")}
@@ -146,13 +154,6 @@ export const WorkspaceExportCard = memo(function WorkspaceExportCard({
           handleExportSubmit();
         }}
       >
-        <Notice
-          tone="info"
-          text={t(
-            "library.export.notice",
-            "保留所选目录结构，始终强制排除 .hikoo/harness 成员登录材料、browsers 浏览器资料与外部软链接。",
-          )}
-        />
         {excludesDirty && (
           <Notice
             tone="warn"
