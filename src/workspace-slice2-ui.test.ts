@@ -24,7 +24,53 @@ describe('library-of-ai slice-2 UI models (#84/#107/#113/#118/#132)', () => {
       ) => T[];
       isAbsoluteFilesystemPath: (v: string) => boolean;
       pathBasename: (p: string) => string;
+      shouldRefreshOverviewOnTabChange: (
+        prev: { id: string; subTab: string },
+        next: { id: string; subTab: string; rootMissing?: boolean },
+      ) => boolean;
+      buildWorkspaceDetailValidationIssues: (input: Record<string, unknown>) => Array<{
+        fieldId: string;
+        tabId: string;
+        label: string;
+        message: string;
+      }>;
     };
+
+    // C5: switching workspace ID on overview must NOT trigger duplicate refresh; switching tab within same workspace does
+    assert.equal(
+      mod.shouldRefreshOverviewOnTabChange({ id: 'ws-a', subTab: 'overview' }, { id: 'ws-b', subTab: 'overview' }),
+      false,
+    );
+    assert.equal(
+      mod.shouldRefreshOverviewOnTabChange({ id: 'ws-a', subTab: 'files' }, { id: 'ws-a', subTab: 'overview' }),
+      true,
+    );
+    assert.equal(
+      mod.shouldRefreshOverviewOnTabChange(
+        { id: 'ws-a', subTab: 'files' },
+        { id: 'ws-a', subTab: 'overview', rootMissing: true },
+      ),
+      false,
+    );
+
+    // #143②: repo validation issues route to the "branches" sub-tab
+    const repoIssues = mod.buildWorkspaceDetailValidationIssues({
+      idPrefix: 'p',
+      pageConfigDirty: true,
+      basicDirty: false,
+      tagsDirty: false,
+      reposDirty: true,
+      portRangeDirty: false,
+      nameIssue: null,
+      userTags: [],
+      repos: [{ uid: 1, id: '', path: '' }],
+      reservedRepoIds: ['worktrees', 'artifacts'],
+      validateId: () => ({ valid: false, message: 'required' }),
+      labels: { name: 'n', rootRebind: 'r', tags: 't', repoId: 'id', repoPath: 'path', portRange: 'port' },
+      messages: { nameRequired: 'nr', nameTooLong: 'nl', tagsOverLimit: 'to', tagsTooLong: 'tl', repoPathRequired: 'rp' },
+    });
+    assert.equal(repoIssues.length, 2);
+    assert.ok(repoIssues.every((issue) => issue.tabId === 'branches'));
 
     assert.equal(mod.readWorkspaceRelayCount({ relayThreadCount: 0 }), 0);
     assert.equal(mod.readWorkspaceRelayCount({ relayThreadCount: 3 }), 3);

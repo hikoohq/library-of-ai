@@ -107,8 +107,10 @@ export function WorkspaceCreatePane({
   const { preferences } = useUiPreferences();
   const toast = usePaperToast();
   const idPrefix = useId();
+  const targetsFieldId = `${idPrefix}-targets`;
   const shellRef = useRef<HTMLDivElement | null>(null);
-  const targetsWrapRef = useRef<HTMLDivElement | null>(null);
+  const targetInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingTargetRef = useRef("");
 
   const pageDraft = usePageDraftState(EMPTY_CREATE_DRAFT, {
     entityKey: "workspace-create",
@@ -129,19 +131,57 @@ export function WorkspaceCreatePane({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [defaultDirError, setDefaultDirError] = useState<{ dir: string; reason: string } | null>(null);
 
-  const readLivePendingTarget = useCallback((): string => {
-    const input = targetsWrapRef.current?.querySelector<HTMLInputElement>("input.sp-wstargets-add-input");
-    return input ? input.value : "";
-  }, []);
+  const resolveTargetInput = useCallback((): HTMLInputElement | null => {
+    const cached = targetInputRef.current;
+    if (cached && cached.isConnected && cached.id === targetsFieldId) return cached;
+    const el = typeof document !== "undefined" ? document.getElementById(targetsFieldId) : null;
+    if (el instanceof HTMLInputElement) {
+      targetInputRef.current = el;
+      return el;
+    }
+    return null;
+  }, [targetsFieldId]);
 
-  const syncPendingTarget = useCallback(() => {
-    const next = readLivePendingTarget();
-    setPendingTargetInput((prev) => (prev === next ? prev : next));
-  }, [readLivePendingTarget]);
+  const readLivePendingTarget = useCallback((): string => {
+    const input = resolveTargetInput();
+    return input ? input.value : pendingTargetRef.current;
+  }, [resolveTargetInput]);
+
+  const syncPendingTarget = useCallback(
+    (explicitValue?: string) => {
+      const next = explicitValue ?? readLivePendingTarget();
+      pendingTargetRef.current = next;
+      setPendingTargetInput((prev) => (prev === next ? prev : next));
+    },
+    [readLivePendingTarget],
+  );
 
   useEffect(() => {
     syncPendingTarget();
   }, [targetPaths, syncPendingTarget]);
+
+  const handleQuickLinkRepo = useCallback(async () => {
+    if (busy) return;
+    if (bridge?.chooseDirectory) {
+      const chosen = await bridge
+        .chooseDirectory({
+          title: t("library.create.linkRepoTitle", "选择要关联的代码仓或项目目录"),
+          defaultPath: bridge.homeDir || undefined,
+        })
+        .catch(() => null);
+      if (chosen) {
+        const trimmed = chosen.trim();
+        if (trimmed && !targetPaths.includes(trimmed)) {
+          pageDraft.patchDraft({
+            targetPaths: [...targetPaths, trimmed],
+            ...(!nameEdited && !name.trim() ? { name: pathBasename(trimmed) || name } : {}),
+          });
+        }
+      }
+      return;
+    }
+    focusFormField(targetsFieldId);
+  }, [bridge, busy, name, nameEdited, pageDraft, targetPaths, targetsFieldId]);
 
   const hasPendingTarget = createMode === "new" && pendingTargetInput.trim().length > 0;
   const dirty = createMode === "existing" ? existingRootPath.trim().length > 0 : pageDraft.dirty || hasPendingTarget;
@@ -532,22 +572,57 @@ export function WorkspaceCreatePane({
         <ConfigSectionCard
           dirty={dirty}
           title={t("library.create.targetsCard", "目标项目与工作区配置")}
+          actions={
+            targetPaths.length === 0 ? (
+              <Button
+                size="small"
+                variant="quiet"
+                disabled={busy}
+                data-action="quick-link-repo"
+                onClick={() => void handleQuickLinkRepo()}
+              >
+                {t("library.action.linkRepo", "+ 关联代码仓")}
+              </Button>
+            ) : undefined
+          }
           footHint={t("library.detail.footHint", "按 Esc 取消编辑，未保存改动会弹出确认。")}
         >
           <div className="library-config-form">
             <div
-              ref={targetsWrapRef}
-              data-field-id={`${idPrefix}-targets`}
-              onInput={syncPendingTarget}
-              onPaste={() => window.setTimeout(syncPendingTarget, 0)}
-              onClick={() => window.setTimeout(syncPendingTarget, 0)}
-              onKeyUp={syncPendingTarget}
+              data-field-id={targetsFieldId}
+              onFocusCapture={(event) => {
+                if (event.target instanceof HTMLInputElement && event.target.id === targetsFieldId) {
+                  targetInputRef.current = event.target;
+                }
+              }}
+              onChange={(event) => {
+                if (event.target instanceof HTMLInputElement && event.target.id === targetsFieldId) {
+                  targetInputRef.current = event.target;
+                  syncPendingTarget(event.target.value);
+                }
+              }}
+              onPaste={(event) => {
+                if (event.target instanceof HTMLInputElement && event.target.id === targetsFieldId) {
+                  targetInputRef.current = event.target;
+                  window.setTimeout(() => syncPendingTarget(), 0);
+                }
+              }}
+              onClick={() => window.setTimeout(() => syncPendingTarget(), 0)}
+              onKeyUp={(event) => {
+                if (event.target instanceof HTMLInputElement && event.target.id === targetsFieldId) {
+                  targetInputRef.current = event.target;
+                  syncPendingTarget(event.target.value);
+                }
+              }}
             >
               <WorkspaceTargetsEditor
-                id={`${idPrefix}-targets`}
+                id={targetsFieldId}
                 paths={targetPaths}
                 onPathsChange={(next) => {
                   pageDraft.patchDraft({ targetPaths: next });
+                  if (next.length > targetPaths.length) {
+                    syncPendingTarget("");
+                  }
                 }}
                 targetMode={targetMode}
                 onTargetModeChange={(mode) => {

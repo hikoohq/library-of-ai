@@ -222,11 +222,18 @@ export interface WorkspaceDetailValidationInput {
   };
 }
 
+export function shouldRefreshOverviewOnTabChange(
+  prev: { id: string; subTab: string },
+  next: { id: string; subTab: string; rootMissing?: boolean },
+): boolean {
+  return !next.rootMissing && next.subTab === "overview" && prev.id === next.id && prev.subTab !== "overview";
+}
+
 export function buildWorkspaceDetailValidationIssues(
   input: WorkspaceDetailValidationInput,
-): Array<{ fieldId: string; tabId: "overview" | "services"; label: string; message: string }> {
+): Array<{ fieldId: string; tabId: "overview" | "branches" | "services"; label: string; message: string }> {
   if (!input.pageConfigDirty) return [];
-  const issues: Array<{ fieldId: string; tabId: "overview" | "services"; label: string; message: string }> = [];
+  const issues: Array<{ fieldId: string; tabId: "overview" | "branches" | "services"; label: string; message: string }> = [];
   if (input.basicDirty) {
     if (input.nameIssue === "empty") {
       issues.push({
@@ -281,7 +288,7 @@ export function buildWorkspaceDetailValidationIssues(
       if (!idCheck.valid && idCheck.message) {
         issues.push({
           fieldId: `${input.idPrefix}-repo-id-${row.uid}`,
-          tabId: "overview",
+          tabId: "branches",
           label: input.labels.repoId,
           message: idCheck.message,
         });
@@ -291,7 +298,7 @@ export function buildWorkspaceDetailValidationIssues(
       if (!row.path.trim()) {
         issues.push({
           fieldId: `${input.idPrefix}-repo-path-${row.uid}`,
-          tabId: "overview",
+          tabId: "branches",
           label: input.labels.repoPath,
           message: input.messages.repoPathRequired,
         });

@@ -34,6 +34,8 @@ export const WorkspaceExportCard = memo(function WorkspaceExportCard({
   const toast = usePaperToast();
 
   const [selections, setSelections] = useState<string[]>([]);
+  const selectionsRef = useRef<string[]>(selections);
+  selectionsRef.current = selections;
   const [destination, setDestination] = useState("");
   const [exportBusy, setExportBusy] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
@@ -49,27 +51,28 @@ export const WorkspaceExportCard = memo(function WorkspaceExportCard({
     if (lastWsIdRef.current !== detail.id) {
       lastWsIdRef.current = detail.id;
       lastEntriesKeyRef.current = entriesKey;
-      setSelections(entries.filter((p) => p === "docs" || p === "worktrees"));
+      const initial = entries.filter((p) => p === "docs" || p === "worktrees");
+      selectionsRef.current = initial;
+      setSelections(initial);
       setExportError(null);
       setConfirmStaleExcludes(false);
       return;
     }
     if (lastEntriesKeyRef.current === entriesKey) return;
     lastEntriesKeyRef.current = entriesKey;
-    setSelections((prev) => {
-      const { selections: next, removed } = reconcileExportSelections(prev, entries);
-      if (removed.length > 0) {
-        toast.push({
-          tone: "info",
-          text: t(
-            "library.export.removedStale",
-            "清单已同步更新，以下不再存在的目录已自动取消勾选：{items}",
-            { items: removed.join("、") },
-          ),
-        });
-      }
-      return next;
-    });
+    const { selections: next, removed } = reconcileExportSelections(selectionsRef.current, entries);
+    selectionsRef.current = next;
+    setSelections(next);
+    if (removed.length > 0) {
+      toast.push({
+        tone: "info",
+        text: t(
+          "library.export.removedStale",
+          "清单已同步更新，以下不再存在的目录已自动取消勾选：{items}",
+          { items: removed.join("、") },
+        ),
+      });
+    }
   }, [detail.id, entries, entriesKey, toast]);
 
   if (detail.rootMissing) return null;

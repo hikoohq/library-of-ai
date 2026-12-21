@@ -49,6 +49,7 @@ import {
   isAbsoluteFilesystemPath,
   pathBasename,
   readWorkspaceRelayCount,
+  shouldRefreshOverviewOnTabChange,
 } from "../workspace-relay-summary.js";
 import {
   cowPolicyLabel,
@@ -99,7 +100,7 @@ interface WorkspacePageDraft {
   portRange: WorkspacePortRangeDraft;
 }
 
-type OverviewScrollTarget = "overview" | "repos" | "sandbox" | "basic" | "cow" | "cleanup" | "export";
+type DetailScrollTarget = "overview" | "repos" | "sandbox" | "basic" | "cow" | "cleanup" | "export";
 
 export interface WorkspaceSubTabRequest {
   workspaceId?: string;
@@ -292,7 +293,7 @@ export function WorkspaceDetail({
   const [subTab, setSubTab] = useState<WorkspaceSubTabId>(() => matchingInitialReq?.tab ?? "files");
   const [focusDocsSeq, setFocusDocsSeq] = useState(0);
   const [pendingScrollTarget, setPendingScrollTarget] = useState<{
-    kind: OverviewScrollTarget;
+    kind: DetailScrollTarget;
     seq: number;
   } | null>(null);
   const [filesEditorDirty, setFilesEditorDirty] = useState(false);
@@ -439,7 +440,7 @@ export function WorkspaceDetail({
   useEffect(() => {
     const prev = lastOverviewRefreshRef.current;
     lastOverviewRefreshRef.current = { id: detail.id, subTab };
-    if (!detail.rootMissing && subTab === "overview" && (prev.subTab !== "overview" || prev.id !== detail.id)) {
+    if (shouldRefreshOverviewOnTabChange(prev, { id: detail.id, subTab, rootMissing: detail.rootMissing })) {
       onRefresh();
     }
   }, [detail.id, detail.rootMissing, onRefresh, subTab]);
@@ -467,11 +468,13 @@ export function WorkspaceDetail({
   }, [detail.id, onConsumeSubTabRequest, requestedSubTab]);
 
   useEffect(() => {
-    if (subTab !== "overview" || !pendingScrollTarget) return;
+    if (!pendingScrollTarget) return;
+    const expectedTab: WorkspaceSubTabId = pendingScrollTarget.kind === "repos" ? "branches" : "overview";
+    if (subTab !== expectedTab) return;
     const targetKind = pendingScrollTarget.kind;
     setPendingScrollTarget(null);
     window.requestAnimationFrame(() => {
-      const targetMap: Record<OverviewScrollTarget, HTMLDivElement | null> = {
+      const targetMap: Record<DetailScrollTarget, HTMLDivElement | null> = {
         overview: overviewCardRef.current,
         repos: reposCardRef.current,
         sandbox: sandboxCardRef.current,
@@ -484,8 +487,8 @@ export function WorkspaceDetail({
     });
   }, [subTab, pendingScrollTarget]);
 
-  const jumpToOverviewCard = useCallback((kind: OverviewScrollTarget) => {
-    setSubTab("overview");
+  const jumpToOverviewCard = useCallback((kind: DetailScrollTarget) => {
+    setSubTab(kind === "repos" ? "branches" : "overview");
     setPendingScrollTarget({ kind, seq: ++scrollReqSeqRef.current });
   }, []);
 
@@ -603,7 +606,7 @@ export function WorkspaceDetail({
     const check = validatePortRangeDraft(pageDraft.draft.portRange.start, pageDraft.draft.portRange.end);
     return check.ok ? null : check.error;
   }, [pageDraft.draft.portRange.end, pageDraft.draft.portRange.start, portRangeDirty, rootMissing]);
-  const overviewConfigDirty = basicDirty || tagsDirty || cowDirty || reposDirty || sandboxDirty;
+  const overviewConfigDirty = basicDirty || tagsDirty || cowDirty || sandboxDirty;
   const pageConfigDirty = pageDraft.dirty;
   const anyDirty = pageConfigDirty || filesEditorDirty || servicesModalDirty;
 
@@ -613,7 +616,7 @@ export function WorkspaceDetail({
       ? t("library.files.dirtyLabelWithFile", "文件编辑（{name}）", { name: fileBaseName })
       : t("library.files.dirtyLabel", "文件编辑");
     const configLabel =
-      (portRangeDirty || servicesModalDirty) && !overviewConfigDirty
+      (portRangeDirty || servicesModalDirty) && !overviewConfigDirty && !reposDirty
         ? t("library.dirty.services", "服务与端口配置")
         : t("library.dirty.workspaceConfig", "工作区配置");
     const label =
@@ -626,7 +629,7 @@ export function WorkspaceDetail({
             })
           : configLabel;
     onDirtyChange?.(anyDirty, label);
-  }, [anyDirty, filesDirtyPath, filesEditorDirty, locale, overviewConfigDirty, pageConfigDirty, portRangeDirty, servicesModalDirty, onDirtyChange]);
+  }, [anyDirty, filesDirtyPath, filesEditorDirty, locale, overviewConfigDirty, pageConfigDirty, portRangeDirty, reposDirty, servicesModalDirty, onDirtyChange]);
 
   useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 
@@ -744,6 +747,7 @@ export function WorkspaceDetail({
   }, [basicDirty, idPrefix, livePortRangeError, locale, pageConfigDirty, pageDraft.draft, portRangeDirty, reposDirty, rootPathIssueMessage, tagsDirty]);
 
   const overviewHasError = validationIssues.some((issue) => issue.tabId === "overview");
+  const branchesHasError = validationIssues.some((issue) => issue.tabId === "branches");
   const servicesHasError = validationIssues.some((issue) => issue.tabId === "services");
 
   const rootMissingText = useMemo(
@@ -1036,6 +1040,31 @@ export function WorkspaceDetail({
     jumpToOverviewCard("basic");
   }, [jumpToOverviewCard]);
 
+  const handleQuickAddRepo = useCallback(() => {
+    if (detail.rootMissing) {
+      jumpToOverviewCard("basic");
+      return;
+    }
+    let focusPathId: string | null = null;
+    if (latestDraftRef.current.repos.length === 0) {
+      const uid = uidRef.current++;
+      focusPathId = `${idPrefix}-repo-path-${uid}`;
+      setPageDraft((prev) =>
+        prev.repos.length > 0
+          ? prev
+          : {
+              ...prev,
+              repos: [{ uid, id: "", path: "", defaultBranch: "" }],
+            },
+      );
+    }
+    jumpToOverviewCard("repos");
+    if (focusPathId) {
+      const targetId = focusPathId;
+      window.requestAnimationFrame(() => focusFormField(targetId));
+    }
+  }, [detail.rootMissing, idPrefix, jumpToOverviewCard, setPageDraft]);
+
   const reclaimableBytes = cleanupInspect?.hikooManagedReclaimBytes ?? 0;
   const showOverviewCleanupBadge = Boolean(
     cleanupInspect?.groupCompleted && reclaimableBytes > 0,
@@ -1097,6 +1126,17 @@ export function WorkspaceDetail({
               </Button>
             ) : (
               <>
+                {!detail.archived && detail.workspace.repos.length === 0 && (
+                  <Button
+                    size="small"
+                    variant="quiet"
+                    disabled={saving}
+                    data-action="quick-link-repo"
+                    onClick={handleQuickAddRepo}
+                  >
+                    {t("library.action.linkRepo", "+ 关联代码仓")}
+                  </Button>
+                )}
                 {onToggleArchive && (
                   <Button
                     size="small"
@@ -1146,8 +1186,14 @@ export function WorkspaceDetail({
           { id: "history", label: t("library.subtab.history", "历史会话") },
           {
             id: "branches",
-            label: t("library.subtab.branches", "分支与副本"),
-            badge: detail.worktrees.length > 0 ? detail.worktrees.length : undefined,
+            label: t("library.subtab.branches", "分支与仓库"),
+            dirty: reposDirty,
+            badge: branchesHasError
+              ? "!"
+              : detail.worktrees.length > 0
+                ? detail.worktrees.length
+                : undefined,
+            badgeTone: branchesHasError ? "error" : undefined,
           },
           {
             id: "services",
@@ -1435,160 +1481,6 @@ export function WorkspaceDetail({
             />
           </div>
 
-          <div ref={reposCardRef}>
-          <ConfigSectionCard
-            dirty={reposDirty}
-            title={t("library.detail.reposCard", "登记 Git 仓库")}
-            subtitle={t("library.detail.reposSub", "原地增删改登记仓库，原始目录始终保持原位；修改后点击底部「保存」统一生效。")}
-            count={pageDraft.draft.repos.length}
-            actions={
-              !detail.rootMissing ? (
-                <>
-                  <Button
-                    size="small"
-                    onClick={() =>
-                      pageDraft.setDraft((prev) => ({
-                        ...prev,
-                        repos: [
-                          ...prev.repos,
-                          { uid: uidRef.current++, id: "", path: "", defaultBranch: "" },
-                        ],
-                      }))
-                    }
-                  >
-                    {t("library.action.addRepo", "添加仓库")}
-                  </Button>
-                  <Button size="small" disabled={detail.workspace.repos.length === 0} onClick={onBranch}>
-                    {t("library.action.createBranch", "创建分支")}
-                  </Button>
-                  <Button size="small" disabled={detail.workspace.repos.length === 0} onClick={onWorktree}>
-                    {t("library.action.createWorktree", "新建 worktree")}
-                  </Button>
-                </>
-              ) : undefined
-            }
-          >
-            {detail.rootMissing ? (
-              <Notice
-                tone="warn"
-                text={t("library.detail.rootMissingLocked", "原工作区根目录无法访问，请先在下方重绑根目录后再编辑此区块。")}
-              />
-            ) : (
-              <div className="library-repo-list">
-                {pageDraft.draft.repos.length === 0 ? (
-                  <p className="sp-meta">{t("library.detail.noReposEdit", "暂无关联仓库，点击右上角「添加仓库」。")}</p>
-                ) : (
-                  pageDraft.draft.repos.map((row, idx) => (
-                    <div className="library-repo-card" key={row.uid}>
-                      <div className="library-repo-head">
-                        <span className="library-repo-title-wrap">
-                          <span className="library-repo-title">{row.id || `Repo #${idx + 1}`}</span>
-                          {row.origin && (
-                            <span
-                              className={`library-repo-origin-badge${row.origin === "cloned" ? " is-cloned" : ""}`}
-                              title={
-                                row.clonedFrom
-                                  ? t("library.repo.clonedFromTip", "克隆自：{path}", { path: row.clonedFrom })
-                                  : undefined
-                              }
-                            >
-                              {row.origin === "cloned"
-                                ? t("library.repo.originCloned", "克隆副本")
-                                : t("library.repo.originMounted", "手动挂载")}
-                            </span>
-                          )}
-                        </span>
-                        <Button
-                          size="small"
-                          variant="quiet"
-                          className="sp-button--danger"
-                          onClick={() =>
-                            pageDraft.setDraft((prev) => ({
-                              ...prev,
-                              repos: prev.repos.filter((item) => item.uid !== row.uid),
-                            }))
-                          }
-                        >
-                          {t("library.action.remove", "移除")}
-                        </Button>
-                      </div>
-                      <div className="sp-form-row">
-                        <ResourceIdField
-                          id={`${idPrefix}-repo-id-${row.uid}`}
-                          label={t("library.detail.colRepoId", "仓库 ID")}
-                          value={row.id}
-                          onChange={(nextId) =>
-                            pageDraft.setDraft((prev) => ({
-                              ...prev,
-                              repos: prev.repos.map((it) => (it.uid === row.uid ? { ...it, id: nextId } : it)),
-                            }))
-                          }
-                          sourceName={row.persistedId === undefined ? pathBasename(row.path) : undefined}
-                          fallbackPrefix="repo"
-                          existingIds={pageDraft.draft.repos
-                            .filter((it) => it.uid !== row.uid)
-                            .map((it) => it.id.trim())
-                            .filter(Boolean)}
-                          reservedIds={
-                            row.persistedId !== undefined && row.id.trim() === row.persistedId
-                              ? undefined
-                              : RESERVED_REPO_IDS
-                          }
-                          required
-                          showEmptyError={reposSubmitAttempted}
-                          resetKey={`${detail.id}:${row.uid}`}
-                          placeholder="web / api"
-                        />
-                        <Field label={t("library.detail.repoBranchOpt", "默认分支（可选）")} reserveMessageSlot>
-                          <input
-                            className="sp-input sp-input--mono"
-                            value={row.defaultBranch}
-                            placeholder="HEAD"
-                            onChange={(e) =>
-                              pageDraft.setDraft((prev) => ({
-                                ...prev,
-                                repos: prev.repos.map((it) =>
-                                  it.uid === row.uid ? { ...it, defaultBranch: e.target.value } : it,
-                                ),
-                              }))
-                            }
-                          />
-                        </Field>
-                      </div>
-                      <Field
-                        label={t("library.detail.repoPathReq", "原始 Git 仓库目录")}
-                        htmlFor={`${idPrefix}-repo-path-${row.uid}`}
-                        required
-                        reserveMessageSlot
-                        error={
-                          reposSubmitAttempted && !row.path.trim()
-                            ? t("library.detail.repoPathRequired", "请选择原始 Git 仓库目录。")
-                            : undefined
-                        }
-                      >
-                        <DirectoryPickerField
-                          id={`${idPrefix}-repo-path-${row.uid}`}
-                          invalid={Boolean(reposSubmitAttempted && !row.path.trim())}
-                          value={row.path}
-                          title={t("library.detail.repoPathReq", "原始 Git 仓库目录")}
-                          placeholder="/path/to/git-repo"
-                          chooseLabel={t("library.action.chooseDir", "选择目录…")}
-                          onChange={(chosen) =>
-                            pageDraft.setDraft((prev) => ({
-                              ...prev,
-                              repos: prev.repos.map((it) => (it.uid === row.uid ? { ...it, path: chosen } : it)),
-                            }))
-                          }
-                        />
-                      </Field>
-                    </div>
-                  ))
-                )}
-              </div>
-            )}
-          </ConfigSectionCard>
-          </div>
-
           <div ref={sandboxCardRef}>
             <WorkspaceSandboxCard
               detail={detail}
@@ -1772,13 +1664,161 @@ export function WorkspaceDetail({
         </ConfigSubTabPanel>
 
         <ConfigSubTabPanel id="branches" activeValue={subTab} idPrefix={`${idPrefix}-sub`}>
+          <div ref={reposCardRef}>
+            <ConfigSectionCard
+              dirty={reposDirty}
+              title={t("library.detail.reposCard", "登记 Git 仓库")}
+              subtitle={t("library.detail.reposSub", "原地增删改登记仓库，原始目录始终保持原位；修改后点击底部「保存」统一生效。")}
+              count={pageDraft.draft.repos.length}
+              actions={
+                !detail.rootMissing ? (
+                  <Button
+                    size="small"
+                    variant={pageDraft.draft.repos.length === 0 ? "primary" : "default"}
+                    data-action="add-workspace-repo"
+                    onClick={() =>
+                      pageDraft.setDraft((prev) => ({
+                        ...prev,
+                        repos: [
+                          ...prev.repos,
+                          { uid: uidRef.current++, id: "", path: "", defaultBranch: "" },
+                        ],
+                      }))
+                    }
+                  >
+                    {t("library.action.addRepo", "添加仓库")}
+                  </Button>
+                ) : undefined
+              }
+            >
+              {detail.rootMissing ? (
+                <Notice
+                  tone="warn"
+                  text={t("library.detail.rootMissingLocked", "原工作区根目录无法访问，请先在「概览与清理」重绑根目录后再编辑此区块。")}
+                />
+              ) : (
+                <div className="library-repo-list">
+                  {pageDraft.draft.repos.length === 0 ? (
+                    <p className="sp-meta">{t("library.detail.noReposEdit", "暂无关联仓库，点击右上角「添加仓库」。")}</p>
+                  ) : (
+                    pageDraft.draft.repos.map((row, idx) => (
+                      <div className="library-repo-card" key={row.uid}>
+                        <div className="library-repo-head">
+                          <span className="library-repo-title-wrap">
+                            <span className="library-repo-title">{row.id || `Repo #${idx + 1}`}</span>
+                            {row.origin && (
+                              <span
+                                className={`library-repo-origin-badge${row.origin === "cloned" ? " is-cloned" : ""}`}
+                                title={
+                                  row.clonedFrom
+                                    ? t("library.repo.clonedFromTip", "克隆自：{path}", { path: row.clonedFrom })
+                                    : undefined
+                                }
+                              >
+                                {row.origin === "cloned"
+                                  ? t("library.repo.originCloned", "克隆副本")
+                                  : t("library.repo.originMounted", "手动挂载")}
+                              </span>
+                            )}
+                          </span>
+                          <Button
+                            size="small"
+                            variant="quiet"
+                            className="sp-button--danger"
+                            onClick={() =>
+                              pageDraft.setDraft((prev) => ({
+                                ...prev,
+                                repos: prev.repos.filter((item) => item.uid !== row.uid),
+                              }))
+                            }
+                          >
+                            {t("library.action.remove", "移除")}
+                          </Button>
+                        </div>
+                        <div className="sp-form-row">
+                          <ResourceIdField
+                            id={`${idPrefix}-repo-id-${row.uid}`}
+                            label={t("library.detail.colRepoId", "仓库 ID")}
+                            value={row.id}
+                            onChange={(nextId) =>
+                              pageDraft.setDraft((prev) => ({
+                                ...prev,
+                                repos: prev.repos.map((it) => (it.uid === row.uid ? { ...it, id: nextId } : it)),
+                              }))
+                            }
+                            sourceName={row.persistedId === undefined ? pathBasename(row.path) : undefined}
+                            fallbackPrefix="repo"
+                            existingIds={pageDraft.draft.repos
+                              .filter((it) => it.uid !== row.uid)
+                              .map((it) => it.id.trim())
+                              .filter(Boolean)}
+                            reservedIds={
+                              row.persistedId !== undefined && row.id.trim() === row.persistedId
+                                ? undefined
+                                : RESERVED_REPO_IDS
+                            }
+                            required
+                            showEmptyError={reposSubmitAttempted}
+                            resetKey={`${detail.id}:${row.uid}`}
+                            placeholder="web / api"
+                          />
+                          <Field label={t("library.detail.repoBranchOpt", "默认分支（可选）")} reserveMessageSlot>
+                            <input
+                              className="sp-input sp-input--mono"
+                              value={row.defaultBranch}
+                              placeholder="HEAD"
+                              onChange={(e) =>
+                                pageDraft.setDraft((prev) => ({
+                                  ...prev,
+                                  repos: prev.repos.map((it) =>
+                                    it.uid === row.uid ? { ...it, defaultBranch: e.target.value } : it,
+                                  ),
+                                }))
+                              }
+                            />
+                          </Field>
+                        </div>
+                        <Field
+                          label={t("library.detail.repoPathReq", "原始 Git 仓库目录")}
+                          htmlFor={`${idPrefix}-repo-path-${row.uid}`}
+                          required
+                          reserveMessageSlot
+                          error={
+                            reposSubmitAttempted && !row.path.trim()
+                              ? t("library.detail.repoPathRequired", "请选择原始 Git 仓库目录。")
+                              : undefined
+                          }
+                        >
+                          <DirectoryPickerField
+                            id={`${idPrefix}-repo-path-${row.uid}`}
+                            invalid={Boolean(reposSubmitAttempted && !row.path.trim())}
+                            value={row.path}
+                            title={t("library.detail.repoPathReq", "原始 Git 仓库目录")}
+                            placeholder="/path/to/git-repo"
+                            chooseLabel={t("library.action.chooseDir", "选择目录…")}
+                            onChange={(chosen) =>
+                              pageDraft.setDraft((prev) => ({
+                                ...prev,
+                                repos: prev.repos.map((it) => (it.uid === row.uid ? { ...it, path: chosen } : it)),
+                              }))
+                            }
+                          />
+                        </Field>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </ConfigSectionCard>
+          </div>
+
           <WorkspaceBranchesPane
             detail={detail}
             externWorktrees={cleanupInspect?.externWorktrees}
             externLoading={cleanupLoading && !cleanupInspect}
             externError={cleanupErrorText ?? undefined}
             onGoRebindRoot={handleGoRebindRoot}
-            onGoOverviewRepos={() => jumpToOverviewCard("repos")}
+            onGoOverviewRepos={handleQuickAddRepo}
             onRefresh={handleRefreshAll}
             onBranch={onBranch}
             onWorktree={onWorktree}

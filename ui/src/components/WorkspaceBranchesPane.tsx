@@ -112,7 +112,7 @@ export const WorkspaceBranchesPane = memo(function WorkspaceBranchesPane({
           <Button
             size="small"
             disabled={!hasRepos}
-            title={!hasRepos ? t("library.branches.needRepoTip", "请先在「概览与清理」登记至少一个 Git 仓库") : undefined}
+            title={!hasRepos ? t("library.branches.needRepoTip", "请先在上方「登记 Git 仓库」添加至少一个仓库") : undefined}
             onClick={onBranch}
           >
             {t("library.action.createBranch", "创建分支")}
@@ -121,7 +121,7 @@ export const WorkspaceBranchesPane = memo(function WorkspaceBranchesPane({
             size="small"
             variant="primary"
             disabled={!hasRepos}
-            title={!hasRepos ? t("library.branches.needRepoTip", "请先在「概览与清理」登记至少一个 Git 仓库") : undefined}
+            title={!hasRepos ? t("library.branches.needRepoTip", "请先在上方「登记 Git 仓库」添加至少一个仓库") : undefined}
             onClick={onWorktree}
           >
             {t("library.action.createWorktree", "新建 worktree")}
@@ -191,7 +191,7 @@ export const WorkspaceBranchesPane = memo(function WorkspaceBranchesPane({
               detail.workspace.repos.length === 0
                 ? t(
                     "library.branches.emptyNoReposSubtab",
-                    "该工作区尚未登记 Git 仓库，请先在「概览与清理」添加仓库；大资料目录可直接点击右上角「大资料零拷贝…」。",
+                    "该工作区尚未登记 Git 仓库，点击上方或下方按钮添加仓库；大资料目录可直接点击右上角「大资料零拷贝…」。",
                   )
                 : worktrees.length > 0
                   ? t("library.ws.emptyMatchText", "试试调整筛选条件或清空搜索词。")
@@ -218,7 +218,7 @@ export const WorkspaceBranchesPane = memo(function WorkspaceBranchesPane({
                 </Button>
               ) : onGoOverviewRepos ? (
                 <Button size="small" variant="primary" onClick={onGoOverviewRepos}>
-                  {t("library.branches.goAddRepo", "前往「概览与清理」添加仓库")}
+                  {t("library.branches.goAddRepo", "添加 Git 仓库")}
                 </Button>
               ) : undefined
             }

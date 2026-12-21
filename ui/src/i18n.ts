@@ -37,6 +37,7 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.action.refresh": { "zh-CN": "刷新", en: "Refresh" },
   "library.action.recheck": { "zh-CN": "重新核对状态", en: "Recheck Status" },
   "library.action.addRepo": { "zh-CN": "添加仓库", en: "Add Repo" },
+  "library.action.linkRepo": { "zh-CN": "+ 关联代码仓", en: "+ Link Repo" },
   "library.action.remove": { "zh-CN": "移除", en: "Remove" },
   "library.action.createBranch": { "zh-CN": "创建分支", en: "New Branch" },
   "library.action.createWorktree": { "zh-CN": "新建 worktree", en: "New Worktree" },
@@ -431,7 +432,7 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.subtab.files": { "zh-CN": "文件", en: "Files" },
   "library.subtab.overview": { "zh-CN": "概览与清理", en: "Overview & Cleanup" },
   "library.subtab.history": { "zh-CN": "历史会话", en: "History" },
-  "library.subtab.branches": { "zh-CN": "分支与副本", en: "Branches" },
+  "library.subtab.branches": { "zh-CN": "分支与仓库", en: "Branches & Repos" },
   "library.subtab.services": { "zh-CN": "服务与端口", en: "Services & Ports" },
   "library.subtab.docsMaintenance": { "zh-CN": "文档与维护", en: "Docs & Tools" },
   "library.action.launchIdentity": { "zh-CN": "启动身份…", en: "Launch Identity…" },
@@ -451,7 +452,7 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.overview.assocEmpty": { "zh-CN": "暂无自动识别的关联身份；绑定项目组或在此工作区使用身份开展会话后，将自动汇总并优先置顶。", en: "No linked identities detected yet. Bind a group or launch sessions here to pin them automatically." },
 
   "library.branches.subtabSub": { "zh-CN": "当前工作区 CoW 策略：{policy} · 为成员拉出独立 Git worktree 或对大资料执行零拷贝。", en: "Workspace CoW policy: {policy} · Create isolated Git worktrees or CoW clones." },
-  "library.branches.emptyNoReposSubtab": { "zh-CN": "该工作区尚未登记 Git 仓库，请先在「概览与清理」添加仓库；大资料目录可直接点击右上角「大资料零拷贝…」。", en: "No Git repositories registered yet. Add one in Overview & Cleanup, or use CoW Clone above." },
+  "library.branches.emptyNoReposSubtab": { "zh-CN": "该工作区尚未登记 Git 仓库，点击上方或下方按钮添加仓库；大资料目录可直接点击右上角「大资料零拷贝…」。", en: "No Git repositories registered yet. Add one above or below, or use CoW Clone above." },
   "library.branches.inspectPath": { "zh-CN": "详情", en: "Details" },
 
   "library.history.cardTitle": { "zh-CN": "工作区历史会话", en: "Workspace Session History" },
@@ -911,6 +912,7 @@ const LIBRARY_MESSAGES: MessageBundle = {
     en: "Choose one or more target project folders (or leave empty for a blank workspace). Hikoo creates an isolated CoW copy by default so your original directory stays untouched; parallel worktrees and safe exports unlock right after creation.",
   },
   "library.create.targetsCard": { "zh-CN": "目标项目与工作区配置", en: "Target Projects & Workspace Setup" },
+  "library.create.linkRepoTitle": { "zh-CN": "选择要关联的代码仓或项目目录", en: "Choose Git Repository or Project Folder" },
   "library.create.nameRequired": { "zh-CN": "请填写工作区名称。", en: "Please enter a workspace name." },
   "library.ws.targetsCount": { "zh-CN": "{count} 个目标目录", en: "{count} target folder(s)" },
   "library.ws.blankWorkspace": { "zh-CN": "空白工作区", en: "Blank workspace" },
@@ -1045,12 +1047,12 @@ const LIBRARY_MESSAGES: MessageBundle = {
     en: "You have unsaved changes in “{label}”. Leaving will discard them. Continue?",
   },
   "library.branches.needRepoTip": {
-    "zh-CN": "请先在「概览与清理」登记至少一个 Git 仓库",
-    en: "Register at least one Git repository in Overview & Cleanup first",
+    "zh-CN": "请先在上方「登记 Git 仓库」添加至少一个仓库",
+    en: "Add at least one Git repository in Registered Git Repositories above first",
   },
   "library.branches.goAddRepo": {
-    "zh-CN": "前往「概览与清理」添加仓库",
-    en: "Add Repo in Overview & Cleanup",
+    "zh-CN": "添加 Git 仓库",
+    en: "Add Git Repo",
   },
   "library.git.invalidBranchName": {
     "zh-CN": "Git 分支名称不合法：不能包含空格、「..」、「@{」或特殊符号，也不能以「-」/「/」/「.」开头或结尾。",
