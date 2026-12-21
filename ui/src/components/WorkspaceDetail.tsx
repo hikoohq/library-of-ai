@@ -1785,7 +1785,7 @@ export function WorkspaceDetail({
             onClone={onClone}
             onLaunchWorktree={onLaunchWorktree}
             onRemoveWorktree={onRemoveWorktree}
-            onOpenRelay={embedded ? onNavigateRelay : undefined}
+            onOpenRelay={onNavigateRelay}
           />
         </ConfigSubTabPanel>
 

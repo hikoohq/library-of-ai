@@ -604,7 +604,6 @@ export const WorkspacesTab = memo(function WorkspacesTab({
       tags: [
         ...(w.userTags ?? []),
         w.group ? w.group.name : t("library.filter.plain", "纯工作区"),
-        ...(relayBadge ? [relayBadge] : []),
         ...(isHistorianFeatureEnabled() && w.historianEnabled ? [t("library.ws.historianOn", "知识库已开启")] : []),
         cowPolicyLabel(w.cowPolicy),
       ],

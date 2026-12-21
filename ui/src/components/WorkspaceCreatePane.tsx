@@ -213,6 +213,7 @@ export function WorkspaceCreatePane({
     if (createMode === "existing") {
       const trimmed = existingRootPath.trim();
       if (!trimmed) {
+        if (!submitAttempted) return [];
         return [{
           fieldId: `${idPrefix}-existing-root`,
           label: t("library.create.existingPathLabel", "已有工作区目录"),
@@ -270,7 +271,7 @@ export function WorkspaceCreatePane({
       });
     }
     return issues;
-  }, [createMode, existingRootPath, existingWorkspaceIds, idPrefix, locale, name, pendingTargetMessage, targetInspection, targetPaths.length, wsId]);
+  }, [createMode, existingRootPath, existingWorkspaceIds, idPrefix, locale, name, pendingTargetMessage, submitAttempted, targetInspection, targetPaths.length, wsId]);
 
   useEffect(() => {
     if (shellRef.current) shellRef.current.inert = Boolean(exiting);
@@ -496,10 +497,8 @@ export function WorkspaceCreatePane({
           <ConfigSectionCard dirty={dirty} title={t("library.create.existingPathLabel", "已有工作区目录")}>
             <div className="library-config-form">
               <Field
-                label={t("library.create.existingPathLabel", "已有工作区目录")}
                 htmlFor={`${idPrefix}-existing-root`}
                 fieldId={`${idPrefix}-existing-root`}
-                required
                 reserveMessageSlot
                 error={existingPathError}
               >
@@ -508,6 +507,7 @@ export function WorkspaceCreatePane({
                   name="existingRootPath"
                   value={existingRootPath}
                   title={t("library.create.existingPathLabel", "已有工作区目录")}
+                  chooseLabel={t("library.action.chooseDir", "选择目录…")}
                   placeholder={t("library.create.existingPathPh", "选择含 .hikoo/workspace.json 的目录")}
                   disabled={busy}
                   onChange={(next) => setExistingRootPath(next)}
@@ -687,7 +687,7 @@ export function WorkspaceCreatePane({
         saving={busy}
         canSave={!busy && !exiting}
         validationIssues={validationIssues}
-        changeToken={createMode === "existing" ? existingRootPath.length : pageDraft.changeToken}
+        changeToken={createMode === "existing" ? existingRootPath : pageDraft.changeToken}
         errorText={submitError}
         saveLabel={
           createMode === "existing"

@@ -954,7 +954,7 @@ export function LibraryApp() {
         onOpenHistorian={historianEnabled ? handleOpenHistorian : undefined}
         onNavigateGroup={handleNavigateGroup}
         onNavigateChat={handleNavigateChat}
-        onNavigateRelay={embedded ? handleNavigateRelay : undefined}
+        onNavigateRelay={handleNavigateRelay}
         onNavigateResumeSeat={handleNavigateResumeSeat}
         onResumedWorkbench={handleResumedWorkbench}
         onBeforeSave={handleBeforeSaveWorkspace}
