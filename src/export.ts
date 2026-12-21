@@ -72,7 +72,10 @@ export async function exportWorkspace(
   if (inside(root, target)) throw invalidArgument('Destination must be outside the workspace.', {
     code: 'EXPORT_DEST_INSIDE_WORKSPACE', path: target,
   });
-  if (!(await stat(target)).isDirectory() || inside(target, root))
+  if (inside(target, root)) throw invalidArgument('Destination must not be an ancestor of the workspace.', {
+    code: 'EXPORT_DEST_ANCESTOR_OF_WORKSPACE', path: target,
+  });
+  if (!(await stat(target)).isDirectory())
     throw invalidArgument('Destination must be outside the workspace and not its ancestor.');
   const excluded = [workspacePaths(root).harness, join(home, 'browsers')];
   for (const folder of [...excluded]) {

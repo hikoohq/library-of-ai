@@ -7,6 +7,7 @@ export const PLUGIN_ERROR_REGISTRY: readonly ErrorRegistryEntry[] = [
   { code: 'COW_COPY_PERMISSION_DENIED', ref: 'LB-1284', categories: ['FAILED_PRECONDITION'], retryable: false },
   { code: 'COW_COPY_SPECIAL_FILE', ref: 'LB-1273', categories: ['FAILED_PRECONDITION'], retryable: false },
   { code: 'DOCUMENT_TOO_LARGE', ref: 'LB-1015', categories: ['FAILED_PRECONDITION'], retryable: false },
+  { code: 'EXPORT_DEST_ANCESTOR_OF_WORKSPACE', ref: 'LB-1370', categories: ['INVALID_ARGUMENT'], retryable: false },
   { code: 'EXPORT_DEST_INSIDE_WORKSPACE', ref: 'LB-1350', categories: ['INVALID_ARGUMENT'], retryable: false },
   { code: 'FILE_CONFLICT', ref: 'LB-1020', categories: ['FAILED_PRECONDITION'], retryable: false },
   { code: 'FILE_TOO_LARGE', ref: 'LB-1034', categories: ['FAILED_PRECONDITION'], retryable: false },

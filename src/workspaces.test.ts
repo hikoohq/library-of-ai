@@ -385,6 +385,10 @@ test('export filters sensitive paths and fences source and destination', async t
   await symlink(join(base, 'outside.md'), join(root, 'external'));
   await symlink(secrets[0], join(root, 'login-alias'));
   await assert.rejects(exportWorkspace(root, home, ['../outside.md'], output), { code: 'INVALID_ARGUMENT' });
+  const canonicalRoot = await realpath(root), parent = dirname(canonicalRoot);
+  await assert.rejects(exportWorkspace(canonicalRoot, home, [draft], parent), {
+    code: 'INVALID_ARGUMENT', details: { code: 'EXPORT_DEST_ANCESTOR_OF_WORKSPACE', path: parent },
+  });
   await symlink(base, join(output, 'docs'));
   await assert.rejects(exportWorkspace(root, home, ['docs'], output), /escapes target/);
   await assert.rejects(lstat(join(base, 'draft.md')), { code: 'ENOENT' });
