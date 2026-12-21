@@ -508,6 +508,7 @@ export interface WorktreeLaunchResult {
 }
 
 export interface WorkspaceListItem extends WorkspaceEntry {
+  relayThreadCount: number;
   description?: string;
   archived: boolean;
   userTags: string[];
@@ -524,6 +525,7 @@ export interface WorkspaceListItem extends WorkspaceEntry {
 }
 
 export interface WorkspaceDetailData extends WorkspaceEntry {
+  relayThreadCount: number;
   workspace: WorkspaceFile & { repos: WorkspaceRepoDetail[] };
   archived: boolean;
   userTags: string[];

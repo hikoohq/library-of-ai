@@ -2,7 +2,7 @@ import { lstat, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { DETAIL_CODES, failedPrecondition, hasAsciiWorkspaceSlug, invalidArgument, isValidHikooId, isVortexError, notFound, type CoreIdentityItem, type GlobalHistorianConfig,
   type IdentitiesListResult, type PluginHostBridge, type PluginLogger, type WorkspaceInspectTargetsInput, type WorkspacePortRange, type WorkspaceServicesRpc } from '@hikoo-core/ai-law-contracts';
-import { canonicalSandboxPath, createWorkspace, createWorkspaceInDefaultDir, findAvailableWorkspaceId, inspectRelayCleanupGuard, MAX_WORKSPACE_CLONED_PATHS, normalizeUserTags, otherWorkspaceLocations, readCatalog, readDefaultWorkspacesDir, readGlobalHistorianConfig, readGroup, readResource, readUserTagsFile, readWorkspaceFile,
+import { canonicalSandboxPath, countWorkspaceRelayThreads, createWorkspace, createWorkspaceInDefaultDir, findAvailableWorkspaceId, inspectRelayCleanupGuard, MAX_WORKSPACE_CLONED_PATHS, normalizeUserTags, otherWorkspaceLocations, readCatalog, readDefaultWorkspacesDir, readGlobalHistorianConfig, readGroup, readResource, readUserTagsFile, readWorkspaceFile,
   removeResource, resolveEffectiveHistorianConfig, resolveResourceUserTags, resolveSessionRoute, resolveWorkspaceArchived, resolveWorkspaceExtraWritePaths,
   validateDefaultWorkspacesDir, validateWorkspaceFile, validateWorkspaceHistorianConfig, validateWorkspacePortRange, validateWorkspaceSandboxPolicy,
   workspaceLocationPaths, workspacePaths, worktreePath, writeGroup, writeResource, writeWorkspaceFile,
@@ -163,6 +163,15 @@ function withoutSource(repo: WorkspaceRepo): WorkspaceRepo {
   return rest;
 }
 
+async function validateRepoPath(path: string): Promise<void> {
+  await stat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR')
+      throw notFound('找不到仓库路径。', { code: 'REPO_PATH_NOT_FOUND', path });
+    throw error;
+  });
+  await git(path, ['rev-parse', '--git-dir']);
+}
+
 function effectiveHistorian(global: GlobalHistorianConfig, workspace?: WorkspaceFile) {
   try { return resolveEffectiveHistorianConfig(global, workspace?.historian); }
   catch (error) {
@@ -199,14 +208,15 @@ export class Workspaces {
         ...(historian.identityId ? { historianIdentityId: historian.identityId } : {}),
         ...(historian.harnessId ? { historianHarnessId: historian.harnessId } : {}),
       };
-      if (!location) return { ...summary, archived: false, worktreeCount: 0, rootMissing: true };
+      if (!location) return { ...summary, archived: false, worktreeCount: 0, relayThreadCount: 0, rootMissing: true };
 
-      const [worktrees, group] = await Promise.all([
+      const [worktrees, group, relayThreadCount] = await Promise.all([
         scanWorktreePaths(location.root),
         readGroupSummary(location.root),
+        countWorkspaceRelayThreads(location.root),
       ]);
       const archived = resolveWorkspaceArchived(location.document, group?.lifecycle);
-      return { ...summary, archived, description: location.document.description, worktreeCount: worktrees.length, group };
+      return { ...summary, archived, description: location.document.description, worktreeCount: worktrees.length, group, relayThreadCount };
     }));
     return { workspaces, issues: catalog.errors };
   }
@@ -222,9 +232,9 @@ export class Workspaces {
     return { entry, ...await this.registeredLocation(entry) };
   }
   private async detail(entry: WorkspaceEntry, root: string, workspace: WorkspaceFile): Promise<WorkspaceDetail> {
-    const [entries, worktrees, activeSessions, group, global, tagStore] = await Promise.all([
+    const [entries, worktrees, activeSessions, group, global, tagStore, relayThreadCount] = await Promise.all([
       readdir(root), listWorktrees(root), this.active(entry.id), groupDetail(this.home, root, workspace),
-      readGlobalHistorianConfig(this.home), this.readUserTagsStore(),
+      readGlobalHistorianConfig(this.home), this.readUserTagsStore(), countWorkspaceRelayThreads(root),
     ]);
     const userTags = resolveResourceUserTags(tagStore, 'workspace', entry.id);
     const archived = resolveWorkspaceArchived(workspace, group.group?.lifecycle);
@@ -234,7 +244,7 @@ export class Workspaces {
       });
       return { ...withoutSource(repo), ...(path ? cloneProvenance(root, workspace, path) : { origin: 'mounted' as const }) };
     }));
-    return { ...entry, workspace: { ...workspace, repos }, archived, userTags, entries, worktrees, activeSessions, ...group,
+    return { ...entry, workspace: { ...workspace, repos }, archived, userTags, entries, worktrees, activeSessions, relayThreadCount, ...group,
       historianEffective: effectiveHistorian(global, workspace) };
   }
 
@@ -254,6 +264,7 @@ export class Workspaces {
         entries: [],
         worktrees: [],
         activeSessions,
+        relayThreadCount: 0,
         identityIds: [],
         associatedIdentities: [],
         rootMissing: true,
@@ -276,7 +287,7 @@ export class Workspaces {
     });
     const firstError = inspected.errors[0];
     if (firstError?.code === 'TARGET_NOT_FOUND') throw notFound(firstError.message,
-      { sourcePath: firstError.sourcePath, errors: inspected.errors });
+      { code: 'REPO_PATH_NOT_FOUND', path: firstError.sourcePath, sourcePath: firstError.sourcePath, errors: inspected.errors });
     if (firstError) throw failedPrecondition(firstError.message, { ...firstError, errors: inspected.errors });
     const rows = inspected.normalizedTargets;
     const overlapping = rows.find(row => row.parentSourcePath !== undefined);
@@ -364,19 +375,38 @@ export class Workspaces {
       repos.push({ id: repoId, path });
     }
   }
+  private async assertUnregisteredRoot(root: string): Promise<void> {
+    const locations = await otherWorkspaceLocations(this.home, '');
+    const conflict = locations.find(location => workspaceLocationPaths(location).some(path => targetPathsOverlap(path, root)));
+    if (conflict) throw failedPrecondition('工作区目录与已登记的工作区或仓库重叠。',
+      { code: 'TARGET_ALREADY_REGISTERED', workspaceId: conflict.workspaceId });
+  }
+
+  async registerExisting(input: { rootPath: string }) {
+    const requested = text(input.rootPath, 'rootPath');
+    if (!isAbsolute(requested)) throw invalidArgument('rootPath must be absolute.');
+    const rootPath = await realpath(requested).catch(error => { throw workspaceLocationError(error) ?? error; });
+    if (!(await stat(rootPath)).isDirectory()) throw invalidArgument('rootPath must be an existing directory.');
+    const { hikoo } = workspacePaths(rootPath);
+    if (inside(hikoo, await canonicalSandboxPath(this.home)))
+      throw failedPrecondition('This workspace folder holds the Hikoo home.');
+    const metadata = await lstat(hikoo).catch(error => { if (!absent(error)) throw error; });
+    if (!metadata?.isDirectory()) throw failedPrecondition('所选目录没有工作区配置。');
+    const workspace = await readWorkspaceFile(rootPath);
+    if (!workspace) throw failedPrecondition('所选目录没有工作区配置。');
+    await this.assertUnregisteredRoot(rootPath);
+    const { id, name } = workspace;
+    await writeResource(this.home, 'workspace', id, { specVersion: '1', name, rootPath }, { createOnly: true });
+    return { id, rootPath };
+  }
+
   async create(p: WorkspaceCreateInput) {
     const name = workspaceName(p.name);
     if (p.rootPath !== undefined && typeof p.rootPath !== 'string') throw invalidArgument('rootPath must be a string.');
     const requestedRoot = p.rootPath?.trim() ? text(p.rootPath, 'rootPath') : undefined;
     if (requestedRoot && !isAbsolute(requestedRoot)) throw invalidArgument('rootPath must be absolute.');
     const rootPath = requestedRoot ? resolve(requestedRoot) : undefined;
-    if (rootPath) {
-      const candidate = await canonicalSandboxPath(rootPath);
-      const locations = await otherWorkspaceLocations(this.home, '');
-      const conflict = locations.find(location => workspaceLocationPaths(location).some(path => targetPathsOverlap(path, candidate)));
-      if (conflict) throw failedPrecondition('工作区目录与已登记的工作区或仓库重叠。',
-        { code: 'TARGET_ALREADY_REGISTERED', workspaceId: conflict.workspaceId });
-    }
+    if (rootPath) await this.assertUnregisteredRoot(await canonicalSandboxPath(rootPath));
     const tags = p.tags === undefined ? undefined : normalizeUserTags(p.tags);
     const afterRegister = tags?.length ? async (id: string) => {
       try { await this.host.callCapability<string[]>('hikoo.core', 'tags.set', { kind: 'workspace', id, tags }); }
@@ -392,7 +422,7 @@ export class Workspaces {
     }
     const root = rootPath && p.storageParentDir === undefined ? await realpath(rootPath) : undefined;
     const repos = this.repos(p.repos ?? []);
-    for (const repo of repos) await git(repo.path, ['rev-parse', '--git-dir']);
+    for (const repo of repos) await validateRepoPath(repo.path);
     const suppliedId = p.id === undefined ? undefined : id(p.id);
     const resolvedId = root && suppliedId === undefined && !hasAsciiWorkspaceSlug(name)
       ? await findAvailableWorkspaceId(this.home, name) : suppliedId;
@@ -453,7 +483,7 @@ export class Workspaces {
     if (p.name !== undefined) patch.name = workspaceName(p.name);
     if (p.repos !== undefined) {
       const repos = this.repos(p.repos);
-      await Promise.all(repos.map(repo => git(repo.path, ['rev-parse', '--git-dir'])));
+      await Promise.all(repos.map(repo => validateRepoPath(repo.path)));
       patch.repos = repos.map(repo => {
         const previous = document.repos.find(r => r.id === repo.id);
         const { defaultBranch: _cleared, ...prev } = previous ? withoutSource(previous) : {};

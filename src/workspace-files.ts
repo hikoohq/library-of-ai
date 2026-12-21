@@ -4,7 +4,7 @@ import { access, lstat, open, rename, unlink } from 'node:fs/promises';
 import { basename, dirname, extname, join, posix } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { TextDecoder } from 'node:util';
-import { DETAIL_CODES, failedPrecondition, forbidden, invalidArgument, isVortexError, notSupported } from '@hikoo-core/ai-law-contracts';
+import { DETAIL_CODES, failedPrecondition, forbidden, invalidArgument, isVortexError, notFound, notSupported } from '@hikoo-core/ai-law-contracts';
 import { acquireWorkspaceArtifactLock, inspectWorkspacePath, verifyWorkspacePath, workspaceRelativePath } from '@hikoo-core/ai-scroll-spec';
 import type { WorkspaceDirtyGitConfirmation, WorkspaceFileEntry, WorkspaceFileReadInput, WorkspaceFileReadResponse, WorkspaceFileRevealInput,
   WorkspaceFileRevealResponse, WorkspaceFilesListInput, WorkspaceFilesListResponse, WorkspaceFilesTrashInput, WorkspaceFilesTrashResponse,
@@ -181,25 +181,35 @@ export class WorkspaceFiles {
     const bytes = Buffer.from(content, 'utf8');
     if (bytes.length > previewBytes) throw failedPrecondition('文本超过 512 KiB。', { code: 'FILE_TOO_LARGE' });
     const scope = await workspaceFileScope(this.service, workspaceId);
+    const checkMissing = (error: unknown) => {
+      if (ioMissing(error) || (isVortexError(error) && error.code === 'NOT_FOUND')) {
+        throw notFound('文件已被移动或删除。', { code: 'WORKSPACE_FILE_NOT_FOUND', path: relativePath });
+      }
+    };
     const target = await inspectWorkspacePath(scope.root, relativePath).catch(error => {
+      checkMissing(error);
       if (isVortexError(error) && error.code === 'FORBIDDEN') throw readonly(error.message);
       throw error;
     });
     checkVisible(scope, target.path);
-    const original = await readRegular(target, previewBytes);
+    const original = await readRegular(target, previewBytes).catch(error => { checkMissing(error); throw error; });
     if (original.info.size > previewBytes) throw failedPrecondition('文本超过 512 KiB。', { code: 'FILE_TOO_LARGE' });
     if (parseText(original.bytes) === undefined || parseText(bytes) === undefined || imageMime(target.path, original.bytes))
       throw readonly('只有有效的 UTF-8 文本可编辑。');
     if (expectedEtag !== etag(original.bytes)) throw fileConflict();
-    await access(target.path, constants.W_OK).catch(() => { throw readonly('没有文件写权限。'); });
+    await access(target.path, constants.W_OK).catch(error => { checkMissing(error); throw readonly('没有文件写权限。'); });
     const temporary = join(dirname(target.path), '.workspace-write-' + randomUUID());
     const file = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
     try {
       await file.writeFile(bytes);
       await file.chmod(original.info.mode & 0o777);
       await file.sync();
-      const current = await verifyWorkspacePath(scope.root, relativePath, target.identity).catch(() => { throw fileConflict(); });
-      if (etag((await readRegular(current, previewBytes + 1)).bytes) !== expectedEtag) throw fileConflict();
+      const current = await verifyWorkspacePath(scope.root, relativePath, target.identity).catch(error => {
+        checkMissing(error);
+        throw fileConflict();
+      });
+      const { bytes: currentBytes } = await readRegular(current, previewBytes + 1).catch(error => { checkMissing(error); throw error; });
+      if (etag(currentBytes) !== expectedEtag) throw fileConflict();
       await rename(temporary, target.path);
       const info = await file.stat();
       return { relativePath, size: info.size, mtime: mtime(info), etag: etag(bytes) };

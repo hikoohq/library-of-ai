@@ -257,6 +257,12 @@ export const createLibraryOfAiPlugin = (
         input: createWorkspaceSchema,
         handler: (p) => service.create(p),
       }),
+      'workspaces.registerExisting': rpcMethod({
+        access: 'ownUi',
+        serialize: true,
+        input: z.strictObject({ rootPath: nonEmptyStringSchema }),
+        handler: p => service.registerExisting(p),
+      }),
       'workspaces.update': rpcMethod({
         access: 'ownUi',
         serialize: true,

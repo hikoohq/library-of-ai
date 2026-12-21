@@ -69,7 +69,10 @@ export async function exportWorkspace(
   const rules = normalizeExportExcludes(extraExcludes);
   if (typeof destination !== 'string' || !isAbsolute(destination)) throw invalidArgument('Destination must be an absolute directory.');
   const target = await realpath(destination);
-  if (!(await stat(target)).isDirectory() || inside(root, target) || inside(target, root))
+  if (inside(root, target)) throw invalidArgument('Destination must be outside the workspace.', {
+    code: 'EXPORT_DEST_INSIDE_WORKSPACE', path: target,
+  });
+  if (!(await stat(target)).isDirectory() || inside(target, root))
     throw invalidArgument('Destination must be outside the workspace and not its ancestor.');
   const excluded = [workspacePaths(root).harness, join(home, 'browsers')];
   for (const folder of [...excluded]) {
