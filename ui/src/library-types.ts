@@ -1,6 +1,7 @@
 import type { CoreIdentityRef, SessionRecordSourceKind, ShellFocusPayload } from "@hikoo-core/ai-law-contracts";
 import type { WorkspaceCowPolicy } from "@hikoo-core/ai-scroll-spec";
 import {
+  formatTargetDisplayLabel,
   formatVortexError,
   supportsTuiLaunch,
   supportsTuiResume,
@@ -481,6 +482,49 @@ export function sessionSourceLabel(kind: WorkspaceSessionSourceKind): string {
     case "native":
       return t("library.history.sourceNative", "本机原生");
   }
+}
+
+export interface WorkspaceHistoryWarning {
+  code?: string;
+  message: string;
+  targetId?: string;
+}
+
+const LEGACY_NATIVE_LIST_WARNING_RE = /^Could not list native sessions for ([^.\s]+)\.?$/i;
+
+export function isNativeSessionListWarning(warning: WorkspaceHistoryWarning): boolean {
+  return (
+    warning.code === "NATIVE_SESSIONS_LIST_FAILED" ||
+    LEGACY_NATIVE_LIST_WARNING_RE.test(warning.message.trim())
+  );
+}
+
+export function formatHistoryWarningMessage(
+  warning: WorkspaceHistoryWarning,
+  catalog?: { targetNames?: Record<string, string>; harnessNames?: Record<string, string> },
+): string {
+  const legacyMatch = LEGACY_NATIVE_LIST_WARNING_RE.exec(warning.message.trim());
+  if (warning.code === "NATIVE_SESSIONS_LIST_FAILED" || legacyMatch) {
+    const targetId = warning.targetId?.trim() || legacyMatch?.[1]?.trim();
+    const rawName = targetId
+      ? (catalog?.targetNames?.[targetId] ?? catalog?.harnessNames?.[targetId])?.trim()
+      : undefined;
+    const displayName =
+      rawName && targetId && rawName.toLowerCase() !== targetId.toLowerCase() ? rawName : undefined;
+    const engine = targetId ? formatTargetDisplayLabel(targetId, displayName) : "";
+    return engine
+      ? t("library.history.warnNativeListFailed", "无法读取 {engine} 的本机原生会话。", { engine })
+      : t("library.history.warnNativeListFailedGeneric", "部分本机原生会话暂时无法读取。");
+  }
+  return warning.message;
+}
+
+export function filterVisibleHistoryWarnings(
+  warnings: readonly WorkspaceHistoryWarning[],
+  sourceFilter: "all" | WorkspaceSessionSourceKind,
+): WorkspaceHistoryWarning[] {
+  if (sourceFilter === "all" || sourceFilter === "native") return [...warnings];
+  return warnings.filter((w) => !isNativeSessionListWarning(w));
 }
 
 export interface NoticeMessage {

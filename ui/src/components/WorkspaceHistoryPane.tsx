@@ -31,7 +31,9 @@ import {
 import { t } from "../i18n.js";
 import {
   errorText,
+  filterVisibleHistoryWarnings,
   formatHistoryIdentityLabel,
+  formatHistoryWarningMessage,
   libraryErrorOverrides,
   resolveHistoryIdentityRef,
   resolveWorkspaceTuiResumeState,
@@ -39,6 +41,7 @@ import {
   shortTime,
   type WorkspaceAdapterCapabilities,
   type WorkspaceDetailData,
+  type WorkspaceHistoryWarning,
   type WorkspaceSessionHistory,
   type WorkspaceSessionHistoryItem,
   type WorkspaceSessionSourceKind,
@@ -219,7 +222,7 @@ export const WorkspaceHistoryPane = memo(function WorkspaceHistoryPane({
   const [items, setItems] = useState<WorkspaceSessionHistoryItem[]>([]);
   const [adapterCapabilities, setAdapterCapabilities] = useState<Record<string, WorkspaceAdapterCapabilities>>({});
   const [nameCatalog, setNameCatalog] = useState<Omit<HistorySpeakerCatalog, "associatedIdentities">>({});
-  const [warnings, setWarnings] = useState<Array<{ code?: string; message: string; targetId?: string }>>([]);
+  const [warnings, setWarnings] = useState<WorkspaceHistoryWarning[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<unknown>(null);
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
@@ -402,6 +405,14 @@ export const WorkspaceHistoryPane = memo(function WorkspaceHistoryPane({
     [locale],
   );
 
+  const visibleWarningText = useMemo(() => {
+    void locale;
+    return filterVisibleHistoryWarnings(warnings, sourceFilter)
+      .map((w) => formatHistoryWarningMessage(w, speakerCatalog))
+      .filter(Boolean)
+      .join(" · ");
+  }, [locale, sourceFilter, speakerCatalog, warnings]);
+
   if (detail.rootMissing) {
     return (
       <Notice
@@ -468,11 +479,8 @@ export const WorkspaceHistoryPane = memo(function WorkspaceHistoryPane({
             onRetry={() => void loadSessions(detail.id)}
           />
         )}
-        {warnings.length > 0 && (
-          <Notice
-            tone="warn"
-            text={warnings.map((w) => (w.targetId ? `${w.targetId}: ${w.message}` : w.message)).join(" · ")}
-          />
+        {visibleWarningText && (
+          <Notice tone="warn" text={visibleWarningText} />
         )}
 
         {loading && items.length === 0 ? (

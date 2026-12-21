@@ -520,6 +520,14 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.history.genListAria": { "zh-CN": "换代世代列表", en: "Session generations" },
   "library.history.genRead": { "zh-CN": "回看", en: "Read" },
   "library.history.hitGen": { "zh-CN": "命中第 {gen} 代", en: "Matched Gen {gen}" },
+  "library.history.warnNativeListFailed": {
+    "zh-CN": "无法读取 {engine} 的本机原生会话。",
+    en: "Could not load native sessions for {engine}.",
+  },
+  "library.history.warnNativeListFailedGeneric": {
+    "zh-CN": "部分本机原生会话暂时无法读取。",
+    en: "Some native sessions could not be loaded.",
+  },
 
   "library.docs.cardTitle": { "zh-CN": "工作区文档只读预览（docs/）", en: "Workspace Docs Preview (docs/)" },
   "library.docs.cardSub": { "zh-CN": "浏览工作区 docs/ 目录下的共享 Markdown 文档，只读预览不修改源文件。", en: "Read-only preview of shared Markdown documents in this workspace's docs/ folder." },
