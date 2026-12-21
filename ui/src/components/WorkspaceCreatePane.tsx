@@ -109,8 +109,6 @@ export function WorkspaceCreatePane({
   const idPrefix = useId();
   const targetsFieldId = `${idPrefix}-targets`;
   const shellRef = useRef<HTMLDivElement | null>(null);
-  const targetInputRef = useRef<HTMLInputElement | null>(null);
-  const pendingTargetRef = useRef("");
 
   const pageDraft = usePageDraftState(EMPTY_CREATE_DRAFT, {
     entityKey: "workspace-create",
@@ -130,58 +128,6 @@ export function WorkspaceCreatePane({
   const [submitAttempted, setSubmitAttempted] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [defaultDirError, setDefaultDirError] = useState<{ dir: string; reason: string } | null>(null);
-
-  const resolveTargetInput = useCallback((): HTMLInputElement | null => {
-    const cached = targetInputRef.current;
-    if (cached && cached.isConnected && cached.id === targetsFieldId) return cached;
-    const el = typeof document !== "undefined" ? document.getElementById(targetsFieldId) : null;
-    if (el instanceof HTMLInputElement) {
-      targetInputRef.current = el;
-      return el;
-    }
-    return null;
-  }, [targetsFieldId]);
-
-  const readLivePendingTarget = useCallback((): string => {
-    const input = resolveTargetInput();
-    return input ? input.value : pendingTargetRef.current;
-  }, [resolveTargetInput]);
-
-  const syncPendingTarget = useCallback(
-    (explicitValue?: string) => {
-      const next = explicitValue ?? readLivePendingTarget();
-      pendingTargetRef.current = next;
-      setPendingTargetInput((prev) => (prev === next ? prev : next));
-    },
-    [readLivePendingTarget],
-  );
-
-  useEffect(() => {
-    syncPendingTarget();
-  }, [targetPaths, syncPendingTarget]);
-
-  const handleQuickLinkRepo = useCallback(async () => {
-    if (busy) return;
-    if (bridge?.chooseDirectory) {
-      const chosen = await bridge
-        .chooseDirectory({
-          title: t("library.create.linkRepoTitle", "选择要关联的代码仓或项目目录"),
-          defaultPath: bridge.homeDir || undefined,
-        })
-        .catch(() => null);
-      if (chosen) {
-        const trimmed = chosen.trim();
-        if (trimmed && !targetPaths.includes(trimmed)) {
-          pageDraft.patchDraft({
-            targetPaths: [...targetPaths, trimmed],
-            ...(!nameEdited && !name.trim() ? { name: pathBasename(trimmed) || name } : {}),
-          });
-        }
-      }
-      return;
-    }
-    focusFormField(targetsFieldId);
-  }, [bridge, busy, name, nameEdited, pageDraft, targetPaths, targetsFieldId]);
 
   const hasPendingTarget = createMode === "new" && pendingTargetInput.trim().length > 0;
   const dirty = createMode === "existing" ? existingRootPath.trim().length > 0 : pageDraft.dirty || hasPendingTarget;
@@ -250,6 +196,7 @@ export function WorkspaceCreatePane({
   }, [createMode, existingRootPath, locale, submitAttempted]);
 
   const validationIssues = useMemo<PageSaveValidationIssue[]>(() => {
+    const stripTrail = (msg: string) => msg.replace(/[。.]$/, "");
     if (createMode === "existing") {
       const trimmed = existingRootPath.trim();
       if (!trimmed) {
@@ -257,14 +204,14 @@ export function WorkspaceCreatePane({
         return [{
           fieldId: `${idPrefix}-existing-root`,
           label: t("library.create.existingPathLabel", "已有工作区目录"),
-          message: t("library.create.existingPathRequired", "请选择已存在的工作区目录。"),
+          message: stripTrail(t("library.create.existingPathRequired", "请选择已存在的工作区目录")),
         }];
       }
       if (!isAbsoluteFilesystemPath(trimmed)) {
         return [{
           fieldId: `${idPrefix}-existing-root`,
           label: t("library.create.existingPathLabel", "已有工作区目录"),
-          message: t("library.create.existingPathAbsolute", "目录路径必须为绝对路径。"),
+          message: stripTrail(t("library.create.existingPathAbsolute", "目录路径必须为绝对路径")),
         }];
       }
       return [];
@@ -274,7 +221,7 @@ export function WorkspaceCreatePane({
       issues.push({
         fieldId: `${idPrefix}-targets`,
         label: t("library.create.targetsCard", "目标项目与工作区配置"),
-        message: pendingTargetMessage,
+        message: stripTrail(pendingTargetMessage),
       });
     }
     const blockingMsg = getTargetsBlockingError(targetInspection, targetPaths.length);
@@ -282,7 +229,7 @@ export function WorkspaceCreatePane({
       issues.push({
         fieldId: `${idPrefix}-targets`,
         label: t("library.create.targetsCard", "目标项目与工作区配置"),
-        message: blockingMsg,
+        message: stripTrail(blockingMsg),
       });
     }
     const nameIssue = validateWorkspaceName(name);
@@ -290,13 +237,13 @@ export function WorkspaceCreatePane({
       issues.push({
         fieldId: `${idPrefix}-name`,
         label: t("library.detail.fieldName", "工作区名称"),
-        message: t("library.create.nameRequired", "请填写工作区名称。"),
+        message: stripTrail(t("library.create.nameRequired", "请填写工作区名称")),
       });
     } else if (nameIssue === "too_long") {
       issues.push({
         fieldId: `${idPrefix}-name`,
         label: t("library.detail.fieldName", "工作区名称"),
-        message: t("library.create.nameTooLong", "工作区名称不能超过 120 个字符。"),
+        message: stripTrail(t("library.create.nameTooLong", "工作区名称不能超过 120 个字符")),
       });
     }
     const idCheck = validateHikooIdInput(wsId, {
@@ -307,7 +254,7 @@ export function WorkspaceCreatePane({
       issues.push({
         fieldId: `${idPrefix}-id`,
         label: t("library.create.idLabel", "工作区 ID（可选）"),
-        message: idCheck.message,
+        message: stripTrail(idCheck.message),
       });
     }
     return issues;
@@ -361,9 +308,8 @@ export function WorkspaceCreatePane({
       }
       return;
     }
-    const livePending = readLivePendingTarget().trim();
+    const livePending = pendingTargetInput.trim();
     if (livePending) {
-      setPendingTargetInput(livePending);
       const msg = t(
         "library.create.pendingTargetPath",
         "目录输入框中尚有未添加的路径「{path}」，请先点击「添加」将其纳入目标目录，或清空后再创建工作区。",
@@ -572,46 +518,15 @@ export function WorkspaceCreatePane({
         <ConfigSectionCard
           dirty={dirty}
           title={t("library.create.targetsCard", "目标项目与工作区配置")}
-          actions={
-            targetPaths.length === 0 ? (
-              <Button
-                size="small"
-                variant="quiet"
-                disabled={busy}
-                data-action="quick-link-repo"
-                onClick={() => void handleQuickLinkRepo()}
-              >
-                {t("library.action.linkRepo", "+ 关联代码仓")}
-              </Button>
-            ) : undefined
-          }
           footHint={t("library.detail.footHint", "按 Esc 取消编辑，未保存改动会弹出确认。")}
         >
           <div className="library-config-form">
             <div
               data-field-id={targetsFieldId}
-              onFocusCapture={(event) => {
-                if (event.target instanceof HTMLInputElement && event.target.id === targetsFieldId) {
-                  targetInputRef.current = event.target;
-                }
-              }}
               onChange={(event) => {
                 if (event.target instanceof HTMLInputElement && event.target.id === targetsFieldId) {
-                  targetInputRef.current = event.target;
-                  syncPendingTarget(event.target.value);
-                }
-              }}
-              onPaste={(event) => {
-                if (event.target instanceof HTMLInputElement && event.target.id === targetsFieldId) {
-                  targetInputRef.current = event.target;
-                  window.setTimeout(() => syncPendingTarget(), 0);
-                }
-              }}
-              onClick={() => window.setTimeout(() => syncPendingTarget(), 0)}
-              onKeyUp={(event) => {
-                if (event.target instanceof HTMLInputElement && event.target.id === targetsFieldId) {
-                  targetInputRef.current = event.target;
-                  syncPendingTarget(event.target.value);
+                  const next = event.target.value;
+                  setPendingTargetInput((prev) => (prev === next ? prev : next));
                 }
               }}
             >
@@ -621,7 +536,7 @@ export function WorkspaceCreatePane({
                 onPathsChange={(next) => {
                   pageDraft.patchDraft({ targetPaths: next });
                   if (next.length > targetPaths.length) {
-                    syncPendingTarget("");
+                    setPendingTargetInput("");
                   }
                 }}
                 targetMode={targetMode}
@@ -682,7 +597,7 @@ export function WorkspaceCreatePane({
                   required
                   aria-invalid={nameError ? "true" : undefined}
                   disabled={busy}
-                  placeholder="Website Redesign"
+                  placeholder={t("library.create.namePh", "例如：官网改版")}
                   onChange={(event) => {
                     const val = event.target.value;
                     pageDraft.patchDraft({ name: val });
@@ -711,8 +626,8 @@ export function WorkspaceCreatePane({
               userTags={userTags}
               suggestions={allUserTags}
               hint={t(
-                "library.ws.tagsHintUnified",
-                "随底部「保存」一并落盘本机，同步出现在工作区选择器与项目组/多身份工作台，升级不覆盖、导出不外泄。",
+                "library.ws.tagsHintCreate",
+                "随底部「创建工作区」一并落盘本机，同步出现在工作区选择器与项目组/多身份工作台，升级不覆盖、导出不外泄。",
               )}
               onChange={(nextTags) => pageDraft.patchDraft({ userTags: nextTags })}
             />

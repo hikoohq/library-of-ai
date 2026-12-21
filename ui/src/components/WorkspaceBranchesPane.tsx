@@ -24,7 +24,6 @@ export interface WorkspaceBranchesPaneProps {
   externLoading?: boolean;
   externError?: string;
   onGoRebindRoot?: () => void;
-  onGoOverviewRepos?: () => void;
   onRefresh: () => void;
   onBranch: () => void;
   onWorktree: () => void;
@@ -45,7 +44,6 @@ export const WorkspaceBranchesPane = memo(function WorkspaceBranchesPane({
   externLoading = false,
   externError,
   onGoRebindRoot,
-  onGoOverviewRepos,
   onRefresh,
   onBranch,
   onWorktree,
@@ -102,8 +100,8 @@ export const WorkspaceBranchesPane = memo(function WorkspaceBranchesPane({
 
   return (
     <ConfigSectionCard
-      title={t("library.branches.listTitle", "成员工作树与零拷贝副本")}
-      subtitle={t("library.branches.subtabSub", "当前工作区 CoW 策略：{policy} · 为成员拉出独立 Git worktree 或对大资料执行零拷贝。", {
+      title={t("library.branches.listTitle", "成员分支副本与零拷贝")}
+      subtitle={t("library.branches.subtabSub", "当前工作区零拷贝策略：{policy} · 为成员拉出独立分支副本或对大资料执行零拷贝。", {
         policy: cowPolicyLabel(detail.workspace.cowPolicy),
       })}
       count={worktrees.length}
@@ -124,7 +122,7 @@ export const WorkspaceBranchesPane = memo(function WorkspaceBranchesPane({
             title={!hasRepos ? t("library.branches.needRepoTip", "请先在上方「登记 Git 仓库」添加至少一个仓库") : undefined}
             onClick={onWorktree}
           >
-            {t("library.action.createWorktree", "新建 worktree")}
+            {t("library.action.createWorktree", "新建分支副本")}
           </Button>
           <Button size="small" onClick={onClone}>
             {t("library.action.cloneCow", "大资料零拷贝…")}
@@ -184,20 +182,20 @@ export const WorkspaceBranchesPane = memo(function WorkspaceBranchesPane({
             center
             title={
               worktrees.length > 0
-                ? t("library.branches.emptyMatch", "没有匹配的 worktree")
-                : t("library.branches.emptyNone", "暂无成员工作树")
+                ? t("library.branches.emptyMatch", "没有匹配的分支副本")
+                : t("library.branches.emptyNone", "暂无成员分支副本")
             }
             text={
               detail.workspace.repos.length === 0
                 ? t(
                     "library.branches.emptyNoReposSubtab",
-                    "该工作区尚未登记 Git 仓库，点击上方或下方按钮添加仓库；大资料目录可直接点击右上角「大资料零拷贝…」。",
+                    "请先在上方「登记 Git 仓库」添加仓库；若仅处理大资料，可直接点击右上角「大资料零拷贝…」。",
                   )
                 : worktrees.length > 0
                   ? t("library.ws.emptyMatchText", "试试调整筛选条件或清空搜索词。")
                   : t(
                       "library.branches.emptyHint",
-                      "点击右上角「新建 worktree」为成员检出隔离分支，系统会按当前 CoW 策略优先写时复制。",
+                      "点击右上角「新建分支副本」为成员检出隔离分支，系统会按当前零拷贝策略优先零拷贝复制。",
                     )
             }
             actions={
@@ -214,11 +212,7 @@ export const WorkspaceBranchesPane = memo(function WorkspaceBranchesPane({
                 </Button>
               ) : hasRepos ? (
                 <Button size="small" variant="primary" onClick={onWorktree}>
-                  {t("library.action.createWorktree", "新建 worktree")}
-                </Button>
-              ) : onGoOverviewRepos ? (
-                <Button size="small" variant="primary" onClick={onGoOverviewRepos}>
-                  {t("library.branches.goAddRepo", "添加 Git 仓库")}
+                  {t("library.action.createWorktree", "新建分支副本")}
                 </Button>
               ) : undefined
             }

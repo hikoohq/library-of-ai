@@ -233,6 +233,7 @@ export function buildWorkspaceDetailValidationIssues(
   input: WorkspaceDetailValidationInput,
 ): Array<{ fieldId: string; tabId: "overview" | "branches" | "services"; label: string; message: string }> {
   if (!input.pageConfigDirty) return [];
+  const cleanMsg = (msg: string) => msg.replace(/[。.]$/, "");
   const issues: Array<{ fieldId: string; tabId: "overview" | "branches" | "services"; label: string; message: string }> = [];
   if (input.basicDirty) {
     if (input.nameIssue === "empty") {
@@ -240,14 +241,14 @@ export function buildWorkspaceDetailValidationIssues(
         fieldId: `${input.idPrefix}-name`,
         tabId: "overview",
         label: input.labels.name,
-        message: input.messages.nameRequired,
+        message: cleanMsg(input.messages.nameRequired),
       });
     } else if (input.nameIssue === "too_long") {
       issues.push({
         fieldId: `${input.idPrefix}-name`,
         tabId: "overview",
         label: input.labels.name,
-        message: input.messages.nameTooLong,
+        message: cleanMsg(input.messages.nameTooLong),
       });
     }
   }
@@ -256,7 +257,7 @@ export function buildWorkspaceDetailValidationIssues(
       fieldId: `${input.idPrefix}-root-path`,
       tabId: "overview",
       label: input.labels.rootRebind,
-      message: input.rootPathIssueMessage,
+      message: cleanMsg(input.rootPathIssueMessage),
     });
   }
   if (input.tagsDirty) {
@@ -265,14 +266,14 @@ export function buildWorkspaceDetailValidationIssues(
         fieldId: `${input.idPrefix}-tags`,
         tabId: "overview",
         label: input.labels.tags,
-        message: input.messages.tagsOverLimit,
+        message: cleanMsg(input.messages.tagsOverLimit),
       });
     } else if (input.userTags.some((tag) => tag.length > 40)) {
       issues.push({
         fieldId: `${input.idPrefix}-tags`,
         tabId: "overview",
         label: input.labels.tags,
-        message: input.messages.tagsTooLong,
+        message: cleanMsg(input.messages.tagsTooLong),
       });
     }
   }
@@ -290,7 +291,7 @@ export function buildWorkspaceDetailValidationIssues(
           fieldId: `${input.idPrefix}-repo-id-${row.uid}`,
           tabId: "branches",
           label: input.labels.repoId,
-          message: idCheck.message,
+          message: cleanMsg(idCheck.message.replace(/资源 ID/g, input.labels.repoId)),
         });
       } else {
         seenIds.add(row.id.trim());
@@ -300,7 +301,7 @@ export function buildWorkspaceDetailValidationIssues(
           fieldId: `${input.idPrefix}-repo-path-${row.uid}`,
           tabId: "branches",
           label: input.labels.repoPath,
-          message: input.messages.repoPathRequired,
+          message: cleanMsg(input.messages.repoPathRequired),
         });
       }
     }
@@ -310,7 +311,7 @@ export function buildWorkspaceDetailValidationIssues(
       fieldId: 'input[name="portRangeStart"]',
       tabId: "services",
       label: input.labels.portRange,
-      message: input.livePortRangeError,
+      message: cleanMsg(input.livePortRangeError),
     });
   }
   return issues;

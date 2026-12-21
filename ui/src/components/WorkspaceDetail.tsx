@@ -1045,25 +1045,11 @@ export function WorkspaceDetail({
       jumpToOverviewCard("basic");
       return;
     }
-    let focusPathId: string | null = null;
-    if (latestDraftRef.current.repos.length === 0) {
-      const uid = uidRef.current++;
-      focusPathId = `${idPrefix}-repo-path-${uid}`;
-      setPageDraft((prev) =>
-        prev.repos.length > 0
-          ? prev
-          : {
-              ...prev,
-              repos: [{ uid, id: "", path: "", defaultBranch: "" }],
-            },
-      );
-    }
     jumpToOverviewCard("repos");
-    if (focusPathId) {
-      const targetId = focusPathId;
-      window.requestAnimationFrame(() => focusFormField(targetId));
-    }
-  }, [detail.rootMissing, idPrefix, jumpToOverviewCard, setPageDraft]);
+    window.requestAnimationFrame(() => {
+      reposCardRef.current?.querySelector<HTMLButtonElement>('[data-action="add-workspace-repo"]')?.focus();
+    });
+  }, [detail.rootMissing, jumpToOverviewCard]);
 
   const reclaimableBytes = cleanupInspect?.hikooManagedReclaimBytes ?? 0;
   const showOverviewCleanupBadge = Boolean(
@@ -1584,8 +1570,8 @@ export function WorkspaceDetail({
           <div ref={cowCardRef}>
             <ConfigSectionCard
               dirty={cowDirty}
-              title={t("library.detail.cowCard", "CoW 策略与导出过滤规则")}
-              subtitle={t("library.detail.cowSub", "控制新建 worktree 与资料克隆的零拷贝策略，以及安全导出排除规则。")}
+              title={t("library.detail.cowCard", "零拷贝策略与导出过滤规则")}
+              subtitle={t("library.detail.cowSub", "控制新建分支副本与资料克隆的零拷贝策略，以及安全导出排除规则。")}
             >
               {detail.rootMissing ? (
                 <Notice
@@ -1594,9 +1580,9 @@ export function WorkspaceDetail({
                 />
               ) : (
                 <div className="library-config-form">
-                  <Field label={t("library.detail.fieldCow", "写时复制（CoW）策略")} htmlFor={`${idPrefix}-cow`}>
+                  <Field label={t("library.detail.fieldCow", "零拷贝策略")} htmlFor={`${idPrefix}-cow`}>
                     <PaperSelect
-                      label={t("library.detail.propCow", "CoW 策略")}
+                      label={t("library.detail.propCow", "零拷贝策略")}
                       hideLabel
                       options={cowOptions}
                       values={[pageDraft.draft.cowPolicy]}
@@ -1607,7 +1593,7 @@ export function WorkspaceDetail({
                   <Field
                     label={t("library.detail.fieldClone", "默认同步缓存目录（可选）")}
                     htmlFor={`${idPrefix}-clone`}
-                    hint={t("library.detail.fieldCloneHint", "逗号分隔相对路径（如 node_modules, .venv），新建 worktree 时将自动预填。")}
+                    hint={t("library.detail.fieldCloneHint", "逗号分隔相对路径（如 node_modules, .venv），新建分支副本时将自动预填。")}
                   >
                     <input
                       id={`${idPrefix}-clone`}
@@ -1818,7 +1804,6 @@ export function WorkspaceDetail({
             externLoading={cleanupLoading && !cleanupInspect}
             externError={cleanupErrorText ?? undefined}
             onGoRebindRoot={handleGoRebindRoot}
-            onGoOverviewRepos={handleQuickAddRepo}
             onRefresh={handleRefreshAll}
             onBranch={onBranch}
             onWorktree={onWorktree}
