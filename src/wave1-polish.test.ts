@@ -117,7 +117,7 @@ describe('library-of-ai Wave 1 polish guards & validation helpers', () => {
       assert.equal(content.includes('概览与仓库'), false, `Stale tab label "概览与仓库" found in ${file}`);
     }
 
-    // Backend user-facing files + manifest title/name (docs/011re)
+    // Backend user-facing files + manifest title/name (#17)
     for (const rel of ['src/contract.ts', 'src/workspaces.ts', 'src/workspace-trash.ts', 'src/historian.ts', 'src/export.ts', 'src/git.ts', 'src/plugin.ts']) {
       const content = readFileSync(resolve(REPO_ROOT, rel), 'utf8');
       const match = content.match(LEGACY_TERMS);
