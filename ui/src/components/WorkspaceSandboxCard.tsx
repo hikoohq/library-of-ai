@@ -192,7 +192,7 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
             fieldLabel={t("library.sandbox.defaultPathsLabel", "默认写白名单（只读）")}
             content={t(
               "library.sandbox.defaultPathsHint",
-              "默认包含本工作区、登记 Git 仓库与物理临时目录（.hikoo/tmp）；每会话隔离引擎目录由运行时自动放行；~/.hikoo、~/.ssh、~/.aws 等敏感目录始终永久禁止写入。",
+              "默认放行当前工作区、已关联代码仓与会话临时目录；个人密钥与系统敏感目录始终禁止写入。",
             )}
           />
         }

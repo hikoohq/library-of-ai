@@ -761,22 +761,20 @@ export function WorkspaceDetail({
 
   const rootMissingText = useMemo(
     () =>
-      detail.rootError && !detail.rootError.startsWith("ENOENT")
-        ? detail.rootError
-        : t(
-            "library.detail.rootMissingEdit",
-            "原目录不存在或无法访问（{path}），请在下方直接重绑至已迁移的新目录，或点击右上角「移除失效登记」（不删本机文件）。",
-            { path: detail.rootPath },
-          ),
-    [detail.rootError, detail.rootPath, locale],
+      t(
+        "library.detail.rootMissingEdit",
+        "原目录不存在或无法访问（{path}），请在下方直接重绑至已迁移的新目录，或点击右上角「移除失效登记」（不删本机文件）。",
+        { path: detail.rootPath },
+      ),
+    [detail.rootPath, locale],
   );
   const rootMissingError = useMemo(
     () => ({
       code: "FAILED_PRECONDITION",
-      message: detail.rootError || rootMissingText,
+      message: rootMissingText,
       details: { code: "LOCATION_REMOVED", path: detail.rootPath },
     }),
-    [detail.rootError, detail.rootPath, rootMissingText],
+    [detail.rootPath, rootMissingText],
   );
   const cleanupErrorText = cleanupError ? errorText(cleanupError) : null;
 
@@ -1284,6 +1282,16 @@ export function WorkspaceDetail({
               ...(!detail.rootMissing && pageDraft.draft.cowPolicy === "copy"
                 ? [{ key: "cowCopy", label: t("library.adv.sum.cowCopy", "标准复制") }]
                 : []),
+              ...(!detail.rootMissing && parsePathList(pageDraft.draft.clonePathsText).length > 0
+                ? [
+                    {
+                      key: "clonePaths",
+                      label: t("library.adv.sum.clonePaths", "缓存 {count}", {
+                        count: parsePathList(pageDraft.draft.clonePathsText).length,
+                      }),
+                    },
+                  ]
+                : []),
               ...(!detail.rootMissing && parsePathList(pageDraft.draft.excludesText).length > 0
                 ? [{ key: "excludes", label: t("library.adv.sum.excludes", "过滤 {count}项", { count: parsePathList(pageDraft.draft.excludesText).length }) }]
                 : []),
@@ -1292,7 +1300,7 @@ export function WorkspaceDetail({
               ...(pageDraft.draft.userTags.length > 0
                 ? [{ key: "tags", label: t("library.adv.sum.tags", "标签 {count}", { count: pageDraft.draft.userTags.length }) }]
                 : []),
-              ...(detail.group ? [{ key: "group", label: detail.group.name }] : []),
+              ...(detail.group ? [{ key: "group", label: t("library.adv.sum.boundGroup", "已绑组") }] : []),
               ...(associatedIdentities.length > 0
                 ? [{ key: "assoc", label: t("library.adv.sum.assoc", "身份 {count}", { count: associatedIdentities.length }) }]
                 : []),
@@ -1373,25 +1381,10 @@ export function WorkspaceDetail({
                   />
                 </div>
 
-                <div ref={exportCardRef}>
-                  <WorkspaceExportCard
-                    detail={detail}
-                    excludesDirty={excludesDirty}
-                    onEditExcludes={() => {
-                      setAdvConfigOpen(true);
-                      window.requestAnimationFrame(() => {
-                        cowCardRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-                      });
-                    }}
-                    onRefreshEntries={onRefresh}
-                    onExported={onExported}
-                  />
-                </div>
-
                 <div ref={sandboxCardRef}>
                   <AdvancedSection
                     id={`ws-detail-adv-policy-${detail.id}`}
-                    title={t("library.adv.rootSandboxCow", "根目录重绑、写边界沙箱与零拷贝策略")}
+                    title={t("library.adv.rootSandboxCow", "根目录重绑、写边界沙箱、导出与零拷贝")}
                     summaryItems={advConfigSummary}
                     dirty={advConfigDirty}
                     open={advConfigOpen}
@@ -1488,7 +1481,7 @@ export function WorkspaceDetail({
                                   fieldLabel={t("library.detail.fieldExcludesShort", "导出排除规则")}
                                   content={t(
                                     "library.detail.fieldExcludesHint",
-                                    "逗号分隔目录名、相对路径或后缀模式（如 node_modules, dist, *.log）；.hikoo/harness、browsers 与外部软链始终强制排除。",
+                                    "逗号分隔需跳过的目录或后缀（如 node_modules, dist, *.log）；敏感凭据与外部软链始终自动排除。",
                                   )}
                                 />
                               }
@@ -1505,6 +1498,21 @@ export function WorkspaceDetail({
                           </div>
                         </div>
                       )}
+
+                      <div ref={exportCardRef}>
+                        <WorkspaceExportCard
+                          detail={detail}
+                          excludesDirty={excludesDirty}
+                          onEditExcludes={() => {
+                            setAdvConfigOpen(true);
+                            window.requestAnimationFrame(() => {
+                              cowCardRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+                            });
+                          }}
+                          onRefreshEntries={onRefresh}
+                          onExported={onExported}
+                        />
+                      </div>
                     </div>
                   </AdvancedSection>
                 </div>
@@ -1545,7 +1553,7 @@ export function WorkspaceDetail({
                             <StatusBadge tone="idle">{t("library.filter.plain", "纯工作区")}</StatusBadge>
                           ),
                           hint: detail.group
-                            ? t("library.detail.leadHint", "负责人：{lead}（只读）", { lead: detail.group.leadMemberId })
+                            ? undefined
                             : t("library.detail.bindHint", "可在「项目组」书签绑定"),
                         },
                         ...(readWorkspaceRelayCount(detail) > 0

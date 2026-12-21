@@ -1012,7 +1012,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         <ActionableErrorNotice
           error={{
             code: "FAILED_PRECONDITION",
-            message: detail.rootError || missingText,
+            message: missingText,
             details: { code: "LOCATION_REMOVED", path: detail.rootPath },
           }}
           title={t("library.files.rootMissingTitle", "工作区根目录不可访问")}
@@ -1023,15 +1023,6 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
             onClick: onGoRebindRoot,
           }}
         />
-        <div className="library-files-missing-actions">
-          <Button
-            size="small"
-            variant="danger"
-            onClick={() => onUnregister({ id: detail.id, name: detail.name, rootMissing: true })}
-          >
-            {t("library.action.removeInvalid", "移除失效登记")}
-          </Button>
-        </div>
       </div>
     );
   }
