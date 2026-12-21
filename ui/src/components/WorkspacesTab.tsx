@@ -38,6 +38,12 @@ import {
   type WorkspaceDetailData,
   type WorkspaceListItem,
 } from "../library-types.js";
+import {
+  computeWorkspaceFilterCounts,
+  filterAndSortWorkspaces,
+  formatWorkspaceRelayBadge,
+  workspaceStatusKey,
+} from "../workspace-relay-summary.js";
 import { WorkspaceCreatePane, type WorkspaceCreatedMeta } from "./WorkspaceCreatePane.js";
 import { WorkspaceDetail, type WorkspaceSubTabRequest } from "./WorkspaceDetail.js";
 import {
@@ -93,7 +99,7 @@ export interface WorkspacesTabProps {
   onSaveFailed?: (workspaceId: string) => void;
   onSaved: (updated: WorkspaceDetailData) => void;
   onRefreshSelected: () => void;
-  onUnregister: (workspace: { id: string; name: string; rootMissing?: boolean }) => void;
+  onUnregister: (workspace: { id: string; name: string; rootMissing?: boolean; relayThreadCount?: number }) => void;
   onLaunchWorkspace: (
     workspaceId: string,
     workspaceName: string,
@@ -111,12 +117,6 @@ export interface WorkspacesTabProps {
   onCleaned: (receipt?: { workspaceName: string; res: WorkspaceCleanupExecuteResponse }) => void;
   onOpenSettings?: () => void;
   onStatus: (text: string, isError?: boolean) => void;
-}
-
-function statusKey(item: WorkspaceListItem): "missing" | "active" | "idle" {
-  if (item.rootMissing) return "missing";
-  if ((item.activeSessionCount ?? 0) > 0) return "active";
-  return "idle";
 }
 
 export const WorkspacesTab = memo(function WorkspacesTab({
@@ -413,34 +413,8 @@ export const WorkspacesTab = memo(function WorkspacesTab({
   );
 
   const filterFields = useMemo<FilterField[]>(() => {
-    let bound = 0;
-    let plain = 0;
-    let active = 0;
-    let idle = 0;
-    let missing = 0;
-    let autoCow = 0;
-    let copyCow = 0;
-    const tagCounts = new Map<string, number>();
-    for (const item of visibleScopeEntries) {
-      if (item.group) bound += 1;
-      else plain += 1;
-      const st = statusKey(item);
-      if (st === "active") active += 1;
-      else if (st === "missing") missing += 1;
-      else idle += 1;
-      if (item.cowPolicy === "copy") copyCow += 1;
-      else autoCow += 1;
-      const seen = new Set<string>();
-      for (const rawTag of item.userTags ?? []) {
-        const tag = rawTag.trim();
-        if (!tag || seen.has(tag)) continue;
-        seen.add(tag);
-        tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
-      }
-    }
-    const tagOptions = [...tagCounts.entries()]
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh-Hans-CN"))
-      .map(([tag, count]) => ({ value: tag, label: tag, count }));
+    const { bound, plain, active, idle, missing, autoCow, copyCow, tagOptions } =
+      computeWorkspaceFilterCounts(visibleScopeEntries);
     return [
       {
         id: "group",
@@ -482,42 +456,10 @@ export const WorkspacesTab = memo(function WorkspacesTab({
     ];
   }, [locale, visibleScopeEntries]);
 
-  const { filtered, archivedHiddenMatches } = useMemo(() => {
-    const q = filter.query.trim().toLowerCase();
-    const groups = filter.values.group ?? [];
-    const selectedTags = filter.values.tags ?? [];
-    const statuses = filter.values.status ?? [];
-    const cows = filter.values.cow ?? [];
-    let hiddenMatches = 0;
-    const matchesCriteria = (w: WorkspaceListItem) => {
-      if (groups.length > 0 && !groups.includes(w.group ? "bound" : "plain")) return false;
-      if (selectedTags.length > 0 && !selectedTags.some((tag) => (w.userTags ?? []).includes(tag))) return false;
-      if (statuses.length > 0 && !statuses.includes(statusKey(w))) return false;
-      if (cows.length > 0 && !cows.includes(w.cowPolicy === "copy" ? "copy" : "auto")) return false;
-      if (!q) return true;
-      return `${w.name} ${w.id} ${w.rootPath} ${w.description ?? ""} ${w.group?.name ?? ""} ${(w.userTags ?? []).join(" ")}`
-        .toLowerCase()
-        .includes(q);
-    };
-    const list: WorkspaceListItem[] = [];
-    for (const w of entries) {
-      if (!matchesCriteria(w)) continue;
-      if (w.archived && !showArchived) {
-        hiddenMatches += 1;
-        continue;
-      }
-      list.push(w);
-    }
-    const sort = filter.sort ?? "name";
-    list.sort((a, b) => {
-      const archDiff = Number(Boolean(a.archived)) - Number(Boolean(b.archived));
-      if (archDiff !== 0) return archDiff;
-      if (sort === "repos") return (b.repoCount ?? 0) - (a.repoCount ?? 0) || a.name.localeCompare(b.name);
-      if (sort === "worktrees") return (b.worktreeCount ?? 0) - (a.worktreeCount ?? 0) || a.name.localeCompare(b.name);
-      return a.name.localeCompare(b.name);
-    });
-    return { filtered: list, archivedHiddenMatches: hiddenMatches };
-  }, [entries, filter, showArchived]);
+  const { filtered, archivedHiddenMatches } = useMemo(
+    () => filterAndSortWorkspaces(entries, filter, showArchived),
+    [entries, filter, showArchived],
+  );
 
   useLayoutEffect(() => {
     const pending = pendingFlipRef.current;
@@ -636,7 +578,7 @@ export const WorkspacesTab = memo(function WorkspacesTab({
   };
 
   const toCard = (w: WorkspaceListItem): WorkbenchCardProps => {
-    const st = statusKey(w);
+    const st = workspaceStatusKey(w);
     const status =
       st === "missing"
         ? { tone: "error" as const, label: t("library.filter.missing", "目录异常") }
@@ -646,6 +588,8 @@ export const WorkspacesTab = memo(function WorkspacesTab({
             ? { tone: "idle" as const, label: t("library.ws.archivedBadge", "已归档") }
             : { tone: "ok" as const, label: t("library.ws.ready", "就绪") };
     const metaLead = w.group?.name || w.rootPath || t("library.filter.plain", "纯工作区");
+    const relayBadge = formatWorkspaceRelayBadge(w, (count) => t("library.ws.relayBadge", "接力 {count}", { count }));
+    const badgeText = [w.group ? t("library.filter.bound", "项目组") : null, relayBadge].filter(Boolean).join(" · ") || undefined;
     return {
       title: w.name,
       meta: (
@@ -654,12 +598,13 @@ export const WorkspacesTab = memo(function WorkspacesTab({
         </span>
       ),
       status,
-      badge: w.group ? t("library.filter.bound", "项目组") : undefined,
+      badge: badgeText,
       composition: w.userTags?.length ? <DualTagStrip userTags={w.userTags} max={3} nowrap /> : undefined,
       summary: w.description || w.rootPath,
       tags: [
         ...(w.userTags ?? []),
         w.group ? w.group.name : t("library.filter.plain", "纯工作区"),
+        ...(relayBadge ? [relayBadge] : []),
         ...(isHistorianFeatureEnabled() && w.historianEnabled ? [t("library.ws.historianOn", "知识库已开启")] : []),
         cowPolicyLabel(w.cowPolicy),
       ],

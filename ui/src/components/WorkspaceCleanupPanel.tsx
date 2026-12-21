@@ -12,6 +12,7 @@ import {
   useUiLocale,
 } from "@hikoo-core/ai-weaver-ui/react";
 import { t } from "../i18n.js";
+import { filterNamedCleanupAffectedRepos } from "../workspace-relay-summary.js";
 import {
   computeEffectiveCleanupSelection,
   errorText,
@@ -659,8 +660,12 @@ export const WorkspaceCleanupPanel = memo(function WorkspaceCleanupPanel({
                               {cat.items.map((item) => {
                                 const covered = selection.coveredChildIds.has(item.id);
                                 const isChecked = covered || (item.selectable && checkedIds.has(item.id));
+                                const nestedAffected = filterNamedCleanupAffectedRepos(
+                                  item.affectedRepos,
+                                  item.relativePath,
+                                );
                                 const hasRisk = Boolean(
-                                  item.risk || item.requiresConfirm || (item.affectedRepos && item.affectedRepos.length > 0),
+                                  item.risk || item.requiresConfirm || nestedAffected.length > 0,
                                 );
                                 const riskParts = riskSummaryParts(item);
                                 const blockedText =
@@ -668,9 +673,6 @@ export const WorkspaceCleanupPanel = memo(function WorkspaceCleanupPanel({
                                     ? localizeWorkspaceReason(item.reasonCode, undefined, item.blockedReason)
                                     : "";
                                 const displayLabel = itemDisplayLabel(item);
-                                const nestedAffected = (item.affectedRepos ?? []).filter(
-                                  (repo) => repo.relativePath !== item.relativePath,
-                                );
 
                                 return (
                                   <div

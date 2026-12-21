@@ -2,7 +2,6 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode
 import {
   ActionableErrorNotice,
   Button,
-  ConfirmDialog,
   EmptyState,
   MarkdownContent,
   Notice,
@@ -16,16 +15,13 @@ import { t } from "../i18n.js";
 import {
   errorText,
   formatByteSize,
-  getErrorDetailCode,
   libraryErrorOverrides,
   localizeWorkspaceReason,
   parseDirtyGitConfirmation,
   shortTime,
   type WorkspaceDetailData,
-  type WorkspaceDirtyGitConfirmation,
   type WorkspaceFileEntry,
   type WorkspaceFileReadResponse,
-  type WorkspaceFileReadonlyReason,
   type WorkspaceFileWriteResponse,
   type WorkspaceFilesListResponse,
   type WorkspaceFilesTrashResponse,
@@ -34,7 +30,6 @@ import {
 import {
   buildSelectionIndex,
   collapseSelectedPaths,
-  findEntryByPath,
   getWorkspaceFileCheckState,
   isWorkspaceFileSelectable,
   pruneSelectedPaths,
@@ -48,6 +43,24 @@ import {
   restoreTextEol,
   type TextEol,
 } from "../library-validation.js";
+import {
+  buildFileEntryRowClassName,
+  classifyWorkspaceFileSaveError,
+  filterDirtyWorkspaceRepos,
+  getFileEntryIconHref,
+  gitStatusTone,
+  gitStatusTooltipSpec,
+  hasFileEntryBadges,
+  isProtectedWorkspaceFilePath,
+  pathMatchesDeleted,
+  readonlyLabelSpec,
+  splitEntryPath,
+} from "../workspace-files-model.js";
+import {
+  WorkspaceFilesConfirmDialogs,
+  type PendingDiscardAction,
+  type PendingTrashState,
+} from "./WorkspaceFilesConfirmDialogs.js";
 
 export interface WorkspaceFilesPaneProps {
   active: boolean;
@@ -60,16 +73,6 @@ export interface WorkspaceFilesPaneProps {
   onWorkspaceChanged: () => void;
   onRefreshEntries?: () => void;
   onStatus?: (text: string, isError?: boolean) => void;
-}
-
-interface PendingTrashState {
-  paths: string[];
-  dirtyConfirm?: WorkspaceDirtyGitConfirmation;
-}
-
-interface PendingDiscardAction {
-  fileName: string;
-  run: () => void;
 }
 
 interface TriStateCheckboxProps {
@@ -122,74 +125,6 @@ function TriStateCheckbox({
       />
     </label>
   );
-}
-
-function readonlyLabel(
-  reason?: WorkspaceFileReadonlyReason,
-  kind?: WorkspaceFileReadResponse["kind"],
-): string | null {
-  switch (reason) {
-    case "HIKOO_INTERNAL":
-      return t("library.files.readonlyHikoo", ".hikoo 内部元数据 · 只读");
-    case "GIT_INTERNAL":
-      return t("library.files.readonlyGit", ".git 内部目录 · 只读");
-    case "SYMLINK":
-      return t("library.files.readonlySymlink", "符号链接 · 只读");
-    case "TOO_LARGE":
-      return kind === "image"
-        ? t("library.files.readonlyImageTooLarge", "超过 10 MiB · 只读")
-        : t("library.files.readonlyTooLarge", "超过 512 KiB · 只读");
-    case "BINARY":
-      return t("library.files.readonlyBinary", "二进制 · 只读");
-    default:
-      return null;
-  }
-}
-
-function splitEntryPath(relativePath: string): { fileName: string; dirPath: string } {
-  const idx = relativePath.lastIndexOf("/");
-  if (idx < 0) return { fileName: relativePath, dirPath: "" };
-  return { fileName: relativePath.slice(idx + 1), dirPath: relativePath.slice(0, idx) };
-}
-
-function pathMatchesDeleted(filePath: string, deletedPaths: readonly string[]): boolean {
-  return deletedPaths.some((p) => filePath === p || filePath.startsWith(`${p}/`));
-}
-
-function gitStatusTone(status?: string): "ok" | "waiting" | "info" | "error" | "idle" {
-  switch (status) {
-    case "A":
-    case "U":
-      return "ok";
-    case "D":
-      return "error";
-    case "R":
-      return "info";
-    case "M":
-    case "dirty":
-      return "waiting";
-    default:
-      return "idle";
-  }
-}
-
-function gitStatusTooltip(status?: string): string | undefined {
-  switch (status) {
-    case "M":
-      return t("library.files.gitStatusM", "已修改 (M)");
-    case "A":
-      return t("library.files.gitStatusA", "已暂存新增 (A)");
-    case "U":
-      return t("library.files.gitStatusU", "未跟踪新文件 (U)");
-    case "D":
-      return t("library.files.gitStatusD", "已在工作区删除 (D)");
-    case "R":
-      return t("library.files.gitStatusR", "已重命名 (R)");
-    case "dirty":
-      return t("library.files.gitStatusDirty", "包含未提交改动");
-    default:
-      return undefined;
-  }
 }
 
 export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
@@ -721,16 +656,16 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       toast.push({ tone: "ok", text: msg, sound: "knock" });
       void reloadAll({ keepExpanded: true });
     } catch (err) {
-      const code = getErrorDetailCode(err);
+      const saveErr = classifyWorkspaceFileSaveError(err);
       const msg = errorText(err);
       const conflictWsId = detail.id;
       const conflictPath = fileData.relativePath;
       onStatus?.(msg, true);
-      if (code === "FILE_CONFLICT") dismissConflictToast();
+      if (saveErr.kind === "conflict" || saveErr.kind === "not_found") dismissConflictToast();
       const id = toast.push({
         tone: "error",
         text: msg,
-        ...(code === "FILE_CONFLICT"
+        ...(saveErr.kind === "conflict"
           ? {
               action: {
                 label: t("library.files.reloadLatest", "刷新最新内容"),
@@ -746,9 +681,21 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
               },
               durationMs: 6000,
             }
-          : {}),
+          : saveErr.kind === "not_found"
+            ? {
+                action: {
+                  label: t("library.files.refreshTree", "刷新文件树"),
+                  onClick: () => {
+                    conflictToastIdRef.current = null;
+                    if (detailIdRef.current !== conflictWsId) return;
+                    void reloadAll({ keepExpanded: true, syncOpenFile: false });
+                  },
+                },
+                durationMs: 7000,
+              }
+            : {}),
       });
-      if (code === "FILE_CONFLICT" && id) conflictToastIdRef.current = id;
+      if ((saveErr.kind === "conflict" || saveErr.kind === "not_found") && id) conflictToastIdRef.current = id;
     } finally {
       setSaving(false);
     }
@@ -856,13 +803,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     return map;
   }, [rootData?.repos]);
 
-  const dirtyReposStrip = useMemo(
-    () =>
-      (rootData?.repos ?? []).filter(
-        (r) => r.dirtyCount > 0 || r.unpushedCount > 0 || !r.hasUpstream || r.gitStatusUnknown,
-      ),
-    [rootData?.repos],
-  );
+  const dirtyReposStrip = useMemo(() => filterDirtyWorkspaceRepos(rootData?.repos), [rootData?.repos]);
 
   const renderTreeRows = (parentPath: string, depth: number): ReactNode[] => {
     const list = dirEntries[parentPath] ?? [];
@@ -891,14 +832,8 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       const { fileName, dirPath } = onlyChanged
         ? splitEntryPath(entry.relativePath)
         : { fileName: entry.name, dirPath: "" };
-      const hasBadges = Boolean(
-        entry.isCloned ||
-          entry.protected ||
-          entry.kind === "symlink" ||
-          entry.gitStatus ||
-          (onlyChanged && entry.changeReason === "recent" && !entry.gitStatus) ||
-          (repoInfo && (repoInfo.unpushedCount > 0 || !repoInfo.hasUpstream)),
-      );
+      const hasBadges = hasFileEntryBadges(entry, onlyChanged, repoInfo);
+      const gitTipSpec = gitStatusTooltipSpec(entry.gitStatus);
 
       nodes.push(
         <div
@@ -907,18 +842,16 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
           aria-expanded={isDir ? isExpanded : undefined}
           aria-selected={batchMode ? checkState.checked : isActive}
           data-file-path={entry.relativePath}
-          className={[
-            "library-file-row",
-            !batchMode && isActive ? "is-active" : "",
-            batchMode && checkState.checked && !checkState.coveredByParent ? "is-batch-selected" : "",
-            batchMode && checkState.coveredByParent ? "is-batch-covered" : "",
-            batchMode && checkState.indeterminate ? "is-batch-partial" : "",
-            entry.hidden ? "is-hidden-entry" : "",
-            entry.protected ? "is-protected" : "",
-            isDeleted ? "is-deleted" : "",
-          ]
-            .filter(Boolean)
-            .join(" ")}
+          className={buildFileEntryRowClassName({
+            batchMode,
+            isActive,
+            checked: checkState.checked,
+            coveredByParent: checkState.coveredByParent,
+            indeterminate: checkState.indeterminate,
+            hidden: entry.hidden,
+            protectedEntry: entry.protected,
+            isDeleted,
+          })}
           style={{ "--file-depth": depth } as React.CSSProperties}
         >
           {batchMode && (
@@ -949,17 +882,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
 
             <span className="library-file-icon" aria-hidden="true">
               <svg className="icon">
-                <use
-                  href={
-                    entry.isGitRepo
-                      ? "#i-branch"
-                      : entry.kind === "dir"
-                        ? "#i-folder"
-                        : entry.kind === "symlink"
-                          ? "#i-link"
-                          : "#i-file"
-                  }
-                />
+                <use href={getFileEntryIconHref(entry)} />
               </svg>
             </span>
 
@@ -990,7 +913,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                     </span>
                   )}
                   {entry.gitStatus && (
-                    <span title={gitStatusTooltip(entry.gitStatus)}>
+                    <span title={gitTipSpec ? t(gitTipSpec[0], gitTipSpec[1]) : undefined}>
                       <StatusBadge tone={gitStatusTone(entry.gitStatus)}>
                         {entry.gitStatus === "dirty"
                           ? entry.dirtyCount
@@ -1116,19 +1039,10 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   const rootEntries = dirEntries[""] ?? [];
   const totalBytesText =
     rootData?.totalBytes !== undefined ? formatByteSize(rootData.totalBytes, rootData.totalBytesPartial) : "";
-  const roBadge = readonlyLabel(fileData?.readonlyReason, fileData?.kind);
+  const roSpec = readonlyLabelSpec(fileData?.readonlyReason, fileData?.kind);
+  const roBadge = roSpec ? t(roSpec[0], roSpec[1]) : null;
   const viewerOpen = Boolean(activePath);
-  const canTrashActive =
-    !activeDeleted &&
-    Boolean(activePath) &&
-    !(
-      fileData?.readonlyReason === "HIKOO_INTERNAL" ||
-      fileData?.readonlyReason === "GIT_INTERNAL" ||
-      activePath === ".hikoo" ||
-      activePath?.startsWith(".hikoo/") ||
-      activePath === ".git" ||
-      activePath?.startsWith(".git/")
-    );
+  const canTrashActive = !activeDeleted && !isProtectedWorkspaceFilePath(activePath, fileData?.readonlyReason);
 
   void locale;
 
@@ -1621,105 +1535,21 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         </div>
       </div>
 
-      <ConfirmDialog
-        open={Boolean(pendingDiscard)}
-        title={t("library.files.discardConfirmTitle", "放弃「{name}」的未保存改动？", {
-          name: pendingDiscard?.fileName ?? "",
-        })}
-        text={t("library.files.discardConfirmText", "继续切换将丢失当前未保存的编辑内容，确定放弃吗？")}
-        confirmLabel={t("library.action.discardLeave", "放弃并离开")}
-        cancelLabel={t("library.action.cancel", "取消")}
-        danger
-        onCancel={() => setPendingDiscard(null)}
-        onConfirm={() => {
+      <WorkspaceFilesConfirmDialogs
+        pendingDiscard={pendingDiscard}
+        pendingTrash={pendingTrash}
+        trashing={trashing}
+        selectionCtx={selectionCtx}
+        onCancelDiscard={() => setPendingDiscard(null)}
+        onConfirmDiscard={() => {
           const action = pendingDiscard?.run;
           setPendingDiscard(null);
           setEditDraft(normalizeTextToLf(fileData?.content ?? ""));
           setEditMode(false);
           action?.();
         }}
-      />
-
-      <ConfirmDialog
-        open={Boolean(pendingTrash)}
-        title={
-          pendingTrash?.dirtyConfirm
-            ? t("library.files.dirtyTrashTitle", "检测到未提交或未推送的 Git 改动")
-            : t("library.files.trashConfirmTitle", "将 {count} 项移入系统废纸篓？", {
-                count: pendingTrash?.paths.length ?? 0,
-              })
-        }
-        text={
-          pendingTrash?.dirtyConfirm ? (
-            <div className="library-confirm-risk-box">
-              <p className="library-confirm-risk-lead">
-                {t(
-                  "library.files.dirtyTrashLead",
-                  "以下 Git 仓库存在尚未保存或推送到远端的内容，仍要移入系统废纸篓吗？",
-                )}
-              </p>
-              <ul className="library-confirm-risk-list">
-                {pendingTrash.dirtyConfirm.dirtyRepos.map((repo) => (
-                  <li key={repo.relativePath} className="library-confirm-risk-item">
-                    <div className="library-confirm-risk-repo">
-                      <span className="sp-mono">{repo.relativePath}</span>
-                      {repo.branch && <span className="library-confirm-risk-branch sp-mono">{repo.branch}</span>}
-                    </div>
-                    <div className="library-confirm-risk-stats">
-                      {repo.dirtyCount > 0 && (
-                        <span>
-                          {t("library.cleanup.riskDirtyDetail", "{dirty} 处未提交改动", {
-                            dirty: repo.dirtyCount,
-                          })}
-                        </span>
-                      )}
-                      {repo.unpushedCount > 0 && (
-                        <span>
-                          {t("library.cleanup.riskUnpushedDetail", "{unpushed} 个未推送提交", {
-                            unpushed: repo.unpushedCount,
-                          })}
-                        </span>
-                      )}
-                      {!repo.hasUpstream && (
-                        <span>{t("library.cleanup.riskNoUpstream", "未关联远程 upstream 分支")}</span>
-                      )}
-                    </div>
-                    {repo.sampleFiles && repo.sampleFiles.length > 0 && (
-                      <div className="library-confirm-risk-samples sp-mono">
-                        {repo.sampleFiles.slice(0, 5).join(", ")}
-                      </div>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : (
-            <div className="library-confirm-paths">
-              <p>{t("library.files.trashConfirmBody", "所选内容将安全移入系统废纸篓，必要时可在系统废纸篓中恢复。")}</p>
-              {pendingTrash && (
-                <ul className="library-confirm-path-list sp-mono">
-                  {pendingTrash.paths.slice(0, 8).map((p) => {
-                    const isDir = findEntryByPath(p, selectionCtx)?.kind === "dir";
-                    return <li key={p}>{isDir ? `${p}/` : p}</li>;
-                  })}
-                  {pendingTrash.paths.length > 8 && <li>+{pendingTrash.paths.length - 8} …</li>}
-                </ul>
-              )}
-            </div>
-          )
-        }
-        confirmLabel={
-          pendingTrash?.dirtyConfirm
-            ? t("library.files.dirtyTrashAction", "确认移入废纸篓")
-            : t("library.files.trashConfirmAction", "移入废纸篓")
-        }
-        cancelLabel={t("library.action.cancel", "取消")}
-        danger
-        busy={trashing}
-        onCancel={() => {
-          if (!trashing) setPendingTrash(null);
-        }}
-        onConfirm={() => void executeTrash()}
+        onCancelTrash={() => setPendingTrash(null)}
+        onConfirmTrash={() => void executeTrash()}
       />
     </div>
   );

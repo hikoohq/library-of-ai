@@ -50,6 +50,13 @@ import {
   type WorkspaceSubTabId,
   type WorktreeLaunchTree,
 } from "./library-types.js";
+import {
+  consumeSelfWriteToken as consumeSelfToken,
+  markSelfWriteToken as markSelfToken,
+  patchWorkspaceListEntries as patchWorkspaceEntries,
+  readWorkspaceRelayCount,
+  resolveUnregisterConfirmText,
+} from "./workspace-relay-summary.js";
 
 type ActiveDrawer = null | { kind: "clone" | "branch" | "worktree"; seq: number };
 type OpenDataChangedPayload = { kind?: string; resourceKind?: string; id?: string };
@@ -75,57 +82,7 @@ const LIBRARY_TABS_NO_HISTORIAN: readonly LibraryTabId[] = [
   "cli-workbench",
   "settings",
 ];
-const SELF_WRITE_TTL_MS = 1500;
 const REFRESH_COALESCE_MS = 80;
-
-function markSelfToken(map: Map<string, number[]>, key: string): void {
-  const now = Date.now();
-  const list = (map.get(key) ?? []).filter((exp) => exp > now);
-  list.push(now + SELF_WRITE_TTL_MS);
-  map.set(key, list);
-}
-
-function consumeSelfToken(map: Map<string, number[]>, key: string): boolean {
-  const now = Date.now();
-  const list = (map.get(key) ?? []).filter((exp) => exp > now);
-  if (list.length === 0) {
-    map.delete(key);
-    return false;
-  }
-  list.shift();
-  if (list.length === 0) map.delete(key);
-  else map.set(key, list);
-  return true;
-}
-
-function patchWorkspaceEntries(prev: WorkspaceListItem[], nextDetail: WorkspaceDetailData): WorkspaceListItem[] {
-  return prev.map((item) =>
-    item.id === nextDetail.id
-      ? {
-          ...item,
-          name: nextDetail.name,
-          rootPath: nextDetail.rootPath,
-          description: nextDetail.workspace.description,
-          archived: nextDetail.archived,
-          userTags: nextDetail.userTags,
-          cowPolicy: nextDetail.workspace.cowPolicy ?? "auto",
-          repoCount: nextDetail.workspace.repos.length,
-          worktreeCount: nextDetail.worktrees.length,
-          activeSessionCount: nextDetail.activeSessions.length,
-          group: nextDetail.group,
-          rootMissing: Boolean(nextDetail.rootMissing),
-          historianMode: nextDetail.historianEffective?.mode,
-          historianEnabled: Boolean(
-            nextDetail.historianEffective?.config.enabled ?? nextDetail.workspace.historian?.enabled,
-          ),
-          historianIdentityId:
-            nextDetail.historianEffective?.config.identityId ?? nextDetail.workspace.historian?.identityId,
-          historianHarnessId:
-            nextDetail.historianEffective?.config.harnessId ?? nextDetail.workspace.historian?.harnessId,
-        }
-      : item,
-  );
-}
 
 export function LibraryApp() {
   const historianEnabled = isHistorianFeatureEnabled();
@@ -159,7 +116,12 @@ export function LibraryApp() {
   const [launchModal, setLaunchModal] = useState<{ open: boolean; target: WorkspaceLaunchTarget } | null>(null);
   const [cliRunningCount, setCliRunningCount] = useState(0);
   const [cliFocusTerminalId, setCliFocusTerminalId] = useState<string | null>(null);
-  const [unregisterTarget, setUnregisterTarget] = useState<{ id: string; name: string; rootMissing?: boolean } | null>(null);
+  const [unregisterTarget, setUnregisterTarget] = useState<{
+    id: string;
+    name: string;
+    rootMissing?: boolean;
+    relayThreadCount?: number;
+  } | null>(null);
   const [unregisterBusy, setUnregisterBusy] = useState(false);
   const [archivingWorkspaceId, setArchivingWorkspaceId] = useState<string | null>(null);
   const [confirmState, setConfirmState] = useState<{ req: WorkspaceConfirmRequest; open: boolean } | null>(null);
@@ -824,9 +786,17 @@ export function LibraryApp() {
   const handleHistorianChanged = useCallback(() => {
     void refresh({ keepNotice: true });
   }, [refresh]);
-  const handleRequestUnregister = useCallback((workspace: { id: string; name: string; rootMissing?: boolean }) => {
-    setUnregisterTarget(workspace);
-  }, []);
+  const handleRequestUnregister = useCallback(
+    (workspace: { id: string; name: string; rootMissing?: boolean; relayThreadCount?: number }) => {
+      const relayThreadCount =
+        workspace.relayThreadCount ??
+        (detailRef.current?.id === workspace.id ? detailRef.current.relayThreadCount : undefined) ??
+        entries.find((item) => item.id === workspace.id)?.relayThreadCount ??
+        0;
+      setUnregisterTarget({ ...workspace, relayThreadCount: readWorkspaceRelayCount({ relayThreadCount }) });
+    },
+    [entries],
+  );
   const handleConfirmUnregister = useCallback(async () => {
     if (!bridge || !unregisterTarget || unregisterBusy) return;
     setUnregisterBusy(true);
@@ -1406,14 +1376,19 @@ export function LibraryApp() {
               : t("library.confirm.unregisterTitle", "确认取消工作区登记「{name}」？", { name: unregisterTarget.name })
             : undefined
         }
-        text={
-          unregisterTarget?.rootMissing
-            ? t("library.confirm.unregisterMissingText", "仅移除 ~/.hikoo/workspaces 中的失效登记，不会删除任何本机磁盘文件。")
-            : t(
-                "library.confirm.unregisterText",
-                "仅移除全局工作区登记，保留磁盘目录、.hikoo 数据与原始 Git 仓库；关联的多身份接力会话将随工作区移出列表而隐藏（历史数据仍保留在磁盘）；若仍绑定项目组，请先在「如AI所书」解绑项目组。",
-              )
-        }
+        text={resolveUnregisterConfirmText(unregisterTarget, {
+          missing: t("library.confirm.unregisterMissingText", "仅移除 ~/.hikoo/workspaces 中的失效登记，不会删除任何本机磁盘文件。"),
+          plain: t(
+            "library.confirm.unregisterText",
+            "仅移除全局工作区登记，保留磁盘目录、.hikoo 数据与原始 Git 仓库；关联的多身份接力会话将随工作区移出列表而隐藏（历史数据仍保留在磁盘）；若仍绑定项目组，请先在「如AI所书」解绑项目组。",
+          ),
+          withRelays: (count) =>
+            t(
+              "library.confirm.unregisterWithRelaysText",
+              "取消登记将从界面隐藏该工作区关联的 {count} 条接力线程（磁盘文件保留，可随时通过「登记已有目录」恢复）。",
+              { count },
+            ),
+        })}
         confirmLabel={
           unregisterTarget?.rootMissing
             ? t("library.action.removeInvalid", "移除失效登记")

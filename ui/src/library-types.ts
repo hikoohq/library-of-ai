@@ -626,6 +626,10 @@ const CODE_ERROR_KEYS: Record<string, [string, string]> = {
   HISTORIAN_NO_REPOS: ["library.err.historianNoRepos", "工作区尚未登记仓库。"],
   WORKSPACE_CHANGED: ["library.err.workspaceChanged", "工作区已变更，请重新操作。"],
   FILE_CONFLICT: ["library.err.fileConflict", "文件已在外部被修改，请刷新最新内容后再保存。"],
+  WORKSPACE_FILE_NOT_FOUND: ["library.err.fileNotFound", "原文件已被移动或删除，请先复制保留当前内容再刷新。"],
+  REPO_PATH_NOT_FOUND: ["library.err.repoPathNotFound", "仓库目录不存在或无法访问，请检查路径后再试。"],
+  EXPORT_DEST_ANCESTOR_OF_WORKSPACE: ["library.err.exportAncestor", "导出目标不能包含当前工作区。"],
+  EXPORT_DEST_INSIDE_WORKSPACE: ["library.err.exportInsideWorkspace", "导出目标目录不能位于当前工作区内部，请选择工作区外的目录。"],
   FILE_TOO_LARGE: ["library.err.fileTooLarge", "文件超过 512 KiB 在线编辑上限，请在访达/文件管理器中打开编辑。"],
   READONLY_PATH: ["library.err.readonlyPath", "该路径为系统或只读目录，禁止在线修改。"],
   TRASH_UNAVAILABLE: ["library.err.trashUnavailable", "当前环境无法调用系统废纸篓，未删除任何文件；请通过桌面端运行或在访达中手动删除。"],
@@ -634,12 +638,24 @@ const CODE_ERROR_KEYS: Record<string, [string, string]> = {
   GIT_DIRTY_CONFIRM_REQUIRED: ["library.err.gitDirtyConfirm", "所选目录包含未提交改动或未推送提交，需确认风险后再移入废纸篓。"],
 };
 
+function formatLibraryCodeError(code: string, details?: Record<string, unknown>): string | null {
+  const path = typeof details?.path === "string" ? details.path.trim() : "";
+  if (code === "REPO_PATH_NOT_FOUND" && path) {
+    return t("library.err.repoPathNotFoundPath", "仓库目录「{path}」不存在或无法访问，请检查路径后再试。", { path });
+  }
+  if (code === "EXPORT_DEST_INSIDE_WORKSPACE" && path) {
+    return t("library.err.exportInsideWorkspacePath", "导出目标「{path}」位于当前工作区内部，请选择工作区外的目录。", { path });
+  }
+  const mapped = CODE_ERROR_KEYS[code];
+  return mapped ? t(mapped[0], mapped[1]) : null;
+}
+
 export function libraryErrorOverrides(): VortexErrorOverrides {
-  const out: Record<string, string> = {
+  const out: Record<string, string | ((err: { details?: Record<string, unknown> }) => string)> = {
     ALREADY_EXISTS: t("library.err.alreadyExists", "工作区 ID 已存在"),
   };
   for (const [code, [key, fallback]] of Object.entries(CODE_ERROR_KEYS)) {
-    out[code] = t(key, fallback);
+    out[code] = (err) => formatLibraryCodeError(code, err?.details) ?? t(key, fallback);
   }
   return out;
 }
@@ -647,8 +663,8 @@ export function libraryErrorOverrides(): VortexErrorOverrides {
 export function errorText(error: unknown): string {
   const err = error as { details?: Record<string, unknown> } | null | undefined;
   const code = typeof err?.details?.code === "string" ? err.details.code : "";
-  const mapped = CODE_ERROR_KEYS[code];
-  if (mapped) return t(mapped[0], mapped[1]);
+  const formatted = code ? formatLibraryCodeError(code, err?.details) : null;
+  if (formatted) return formatted;
   return (
     blockerSummaryText(err?.details) ||
     formatVortexError(error, { ALREADY_EXISTS: t("library.err.alreadyExists", "工作区 ID 已存在") })

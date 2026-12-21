@@ -9,10 +9,12 @@ import {
   ConfigSectionCard,
   CreateGuideBanner,
   DetailBar,
+  DirectoryPickerField,
   Field,
   LockedPreviewGrid,
   Notice,
   PageSaveBar,
+  PaperSegmented,
   ResourceIdField,
   UserTagEditor,
   WorkspaceTargetsEditor,
@@ -33,6 +35,7 @@ import { shouldIgnoreFormEsc, type DraftPreview } from "../draft-motion.js";
 import { t } from "../i18n.js";
 import { errorText, getErrorDetailCode } from "../library-types.js";
 import { validateWorkspaceName } from "../library-validation.js";
+import { isAbsoluteFilesystemPath, pathBasename } from "../workspace-relay-summary.js";
 
 interface WorkspaceCreateDraft {
   targetPaths: string[];
@@ -112,6 +115,8 @@ export function WorkspaceCreatePane({
     isEqual: sameCreateDraft,
   });
   const { targetPaths, targetMode, storageParentDir, wsId, name, userTags } = pageDraft.draft;
+  const [createMode, setCreateMode] = useState<"new" | "existing">("new");
+  const [existingRootPath, setExistingRootPath] = useState("");
   const [targetInspection, setTargetInspection] = useState<WorkspaceTargetsInspectionState>({
     loading: false,
     result: null,
@@ -138,13 +143,13 @@ export function WorkspaceCreatePane({
     syncPendingTarget();
   }, [targetPaths, syncPendingTarget]);
 
-  const hasPendingTarget = pendingTargetInput.trim().length > 0;
-  const dirty = pageDraft.dirty || hasPendingTarget;
+  const hasPendingTarget = createMode === "new" && pendingTargetInput.trim().length > 0;
+  const dirty = createMode === "existing" ? existingRootPath.trim().length > 0 : pageDraft.dirty || hasPendingTarget;
 
   useEffect(() => {
     setSubmitError(null);
     setDefaultDirError(null);
-  }, [pageDraft.changeToken, targetInspection, pendingTargetInput]);
+  }, [createMode, existingRootPath, pageDraft.changeToken, targetInspection, pendingTargetInput]);
 
   useEffect(() => {
     onDirtyChange(dirty);
@@ -191,7 +196,38 @@ export function WorkspaceCreatePane({
     return undefined;
   }, [locale, name, submitAttempted]);
 
+  const existingPathError = useMemo(() => {
+    void locale;
+    if (createMode !== "existing") return undefined;
+    const trimmed = existingRootPath.trim();
+    if (!trimmed) {
+      return submitAttempted ? t("library.create.existingPathRequired", "请选择已存在的工作区目录。") : undefined;
+    }
+    if (!isAbsoluteFilesystemPath(trimmed)) {
+      return t("library.create.existingPathAbsolute", "目录路径必须为绝对路径。");
+    }
+    return undefined;
+  }, [createMode, existingRootPath, locale, submitAttempted]);
+
   const validationIssues = useMemo<PageSaveValidationIssue[]>(() => {
+    if (createMode === "existing") {
+      const trimmed = existingRootPath.trim();
+      if (!trimmed) {
+        return [{
+          fieldId: `${idPrefix}-existing-root`,
+          label: t("library.create.existingPathLabel", "已有工作区目录"),
+          message: t("library.create.existingPathRequired", "请选择已存在的工作区目录。"),
+        }];
+      }
+      if (!isAbsoluteFilesystemPath(trimmed)) {
+        return [{
+          fieldId: `${idPrefix}-existing-root`,
+          label: t("library.create.existingPathLabel", "已有工作区目录"),
+          message: t("library.create.existingPathAbsolute", "目录路径必须为绝对路径。"),
+        }];
+      }
+      return [];
+    }
     const issues: PageSaveValidationIssue[] = [];
     if (pendingTargetMessage) {
       issues.push({
@@ -234,7 +270,7 @@ export function WorkspaceCreatePane({
       });
     }
     return issues;
-  }, [existingWorkspaceIds, idPrefix, locale, name, pendingTargetMessage, targetInspection, targetPaths.length, wsId]);
+  }, [createMode, existingRootPath, existingWorkspaceIds, idPrefix, locale, name, pendingTargetMessage, targetInspection, targetPaths.length, wsId]);
 
   useEffect(() => {
     if (shellRef.current) shellRef.current.inert = Boolean(exiting);
@@ -245,6 +281,45 @@ export function WorkspaceCreatePane({
     setSubmitAttempted(true);
     setSubmitError(null);
     setDefaultDirError(null);
+    if (createMode === "existing") {
+      const trimmedPath = existingRootPath.trim();
+      if (!trimmedPath) {
+        const msg = t("library.create.existingPathRequired", "请选择已存在的工作区目录。");
+        setSubmitError(msg);
+        toast.push({ tone: "error", text: msg });
+        focusFormField(`${idPrefix}-existing-root`);
+        return;
+      }
+      if (!isAbsoluteFilesystemPath(trimmedPath)) {
+        const msg = t("library.create.existingPathAbsolute", "目录路径必须为绝对路径。");
+        setSubmitError(msg);
+        toast.push({ tone: "error", text: msg });
+        focusFormField(`${idPrefix}-existing-root`);
+        return;
+      }
+      setBusy(true);
+      const sourceRect = shellRef.current?.getBoundingClientRect() ?? null;
+      try {
+        const result = await bridge.invoke<{ id: string; rootPath: string }>("workspaces.registerExisting", {
+          rootPath: trimmedPath,
+        });
+        onDirtyChange(false);
+        await onCreated({
+          id: result.id,
+          title: pathBasename(result.rootPath) || result.id,
+          meta: result.rootPath,
+          rootPath: result.rootPath,
+          sourceRect,
+        });
+      } catch (err) {
+        const msg = errorText(err);
+        setSubmitError(msg);
+        toast.push({ tone: "error", text: msg });
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     const livePending = readLivePendingTarget().trim();
     if (livePending) {
       setPendingTargetInput(livePending);
@@ -376,11 +451,35 @@ export function WorkspaceCreatePane({
             <svg className="icon"><use href="#i-folder" /></svg>
           </span>
         }
-        title={t("library.create.title", "新建工作区")}
-        subtitle={t(
-          "library.create.subInverted",
-          "选择目标项目目录（或留空建空白工作区），默认在托管目录创建零拷贝隔离副本，不改动原始代码目录。",
-        )}
+        title={
+          createMode === "existing"
+            ? t("library.create.modeExisting", "登记已有目录")
+            : t("library.create.title", "新建工作区")
+        }
+        subtitle={
+          createMode === "existing"
+            ? undefined
+            : t(
+                "library.create.subInverted",
+                "选择目标项目目录（或留空建空白工作区），默认在托管目录创建零拷贝隔离副本，不改动原始代码目录。",
+              )
+        }
+        actions={
+          <PaperSegmented<"new" | "existing">
+            size="small"
+            ariaLabel={t("library.create.title", "新建工作区")}
+            value={createMode}
+            onChange={(next) => {
+              setCreateMode(next);
+              setSubmitAttempted(false);
+              setSubmitError(null);
+            }}
+            options={[
+              { value: "new", label: t("library.create.modeNew", "新建工作区") },
+              { value: "existing", label: t("library.create.modeExisting", "登记已有目录") },
+            ]}
+          />
+        }
         onBack={onBack}
       />
 
@@ -393,6 +492,31 @@ export function WorkspaceCreatePane({
           void handleSubmit();
         }}
       >
+        {createMode === "existing" ? (
+          <ConfigSectionCard dirty={dirty} title={t("library.create.existingPathLabel", "已有工作区目录")}>
+            <div className="library-config-form">
+              <Field
+                label={t("library.create.existingPathLabel", "已有工作区目录")}
+                htmlFor={`${idPrefix}-existing-root`}
+                fieldId={`${idPrefix}-existing-root`}
+                required
+                reserveMessageSlot
+                error={existingPathError}
+              >
+                <DirectoryPickerField
+                  id={`${idPrefix}-existing-root`}
+                  name="existingRootPath"
+                  value={existingRootPath}
+                  title={t("library.create.existingPathLabel", "已有工作区目录")}
+                  placeholder={t("library.create.existingPathPh", "选择含 .hikoo/workspace.json 的目录")}
+                  disabled={busy}
+                  onChange={(next) => setExistingRootPath(next)}
+                />
+              </Field>
+            </div>
+          </ConfigSectionCard>
+        ) : (
+        <>
         <CreateGuideBanner>
           {isHistorianFeatureEnabled()
             ? t(
@@ -553,6 +677,8 @@ export function WorkspaceCreatePane({
               : []),
           ]}
         />
+        </>
+        )}
       </form>
 
       <PageSaveBar
@@ -561,9 +687,13 @@ export function WorkspaceCreatePane({
         saving={busy}
         canSave={!busy && !exiting}
         validationIssues={validationIssues}
-        changeToken={pageDraft.changeToken}
+        changeToken={createMode === "existing" ? existingRootPath.length : pageDraft.changeToken}
         errorText={submitError}
-        saveLabel={t("library.action.createWorkspace", "创建工作区")}
+        saveLabel={
+          createMode === "existing"
+            ? t("library.action.registerExisting", "登记工作区")
+            : t("library.action.createWorkspace", "创建工作区")
+        }
         cancelLabel={t("library.action.cancel", "取消")}
         onCancel={onCancel}
         onSave={() => void handleSubmit()}

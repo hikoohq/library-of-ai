@@ -42,13 +42,14 @@ import {
 } from "@hikoo-core/ai-weaver-ui/react";
 
 const RESERVED_REPO_IDS = ["worktrees", "artifacts"] as const;
-
-function pathBasename(rawPath: string): string {
-  const trimmed = rawPath.trim().replace(/[\\/]+$/, "");
-  return trimmed.split(/[\\/]/).filter(Boolean).at(-1) ?? "";
-}
 import { t } from "../i18n.js";
 import { validateWorkspaceName } from "../library-validation.js";
+import {
+  buildWorkspaceDetailValidationIssues,
+  isAbsoluteFilesystemPath,
+  pathBasename,
+  readWorkspaceRelayCount,
+} from "../workspace-relay-summary.js";
 import {
   cowPolicyLabel,
   errorText,
@@ -124,7 +125,7 @@ export interface WorkspaceDetailProps {
   onBack?: () => void;
   onRefresh: () => void;
   onOpenHistorian?: () => void;
-  onUnregister: (workspace: { id: string; name: string; rootMissing?: boolean }) => void;
+  onUnregister: (workspace: { id: string; name: string; rootMissing?: boolean; relayThreadCount?: number }) => void;
   onNavigateGroup: () => void;
   onNavigateChat: () => void;
   onNavigateRelay?: (workspaceId: string) => void;
@@ -701,96 +702,45 @@ export function WorkspaceDetail({
     if (!trimmed) {
       return t("library.detail.rootRequired", "工作区根目录不能为空，请填写或选择有效目录。");
     }
-    if (trimmed !== pageDraft.baseline.rootPath.trim() && !/^(?:[\\/]|[A-Za-z]:[\\/])/.test(trimmed)) {
+    if (trimmed !== pageDraft.baseline.rootPath.trim() && !isAbsoluteFilesystemPath(trimmed)) {
       return t("library.detail.rootMustAbsolute", "工作区根目录必须为完整绝对路径。");
     }
     return undefined;
   }, [basicDirty, locale, pageDraft.baseline.rootPath, pageDraft.draft.rootPath]);
 
   const validationIssues = useMemo<PageSaveValidationIssue[]>(() => {
-    if (!pageConfigDirty) return [];
-    const issues: PageSaveValidationIssue[] = [];
+    void locale;
     const snap = pageDraft.draft;
-    const nameIssue = basicDirty ? validateWorkspaceName(snap.name) : null;
-    if (nameIssue === "empty") {
-      issues.push({
-        fieldId: `${idPrefix}-name`,
-        tabId: "overview",
-        label: t("library.detail.fieldName", "工作区名称"),
-        message: t("library.create.nameRequired", "请填写工作区名称。"),
-      });
-    } else if (nameIssue === "too_long") {
-      issues.push({
-        fieldId: `${idPrefix}-name`,
-        tabId: "overview",
-        label: t("library.detail.fieldName", "工作区名称"),
-        message: t("library.create.nameTooLong", "工作区名称不能超过 120 个字符。"),
-      });
-    }
-    if (rootPathIssueMessage) {
-      issues.push({
-        fieldId: `${idPrefix}-root-path`,
-        tabId: "overview",
-        label: t("library.detail.fieldRootRebind", "工作区根目录（安全重绑）"),
-        message: rootPathIssueMessage,
-      });
-    }
-    if (tagsDirty) {
-      if (snap.userTags.length > 32) {
-        issues.push({
-          fieldId: `${idPrefix}-tags`,
-          tabId: "overview",
-          label: t("library.dirty.tags", "我的标签"),
-          message: t("library.ws.tagsOverLimit", "最多保存 32 个标签，请先移除多余项。"),
-        });
-      } else if (snap.userTags.some((tag) => tag.length > 40)) {
-        issues.push({
-          fieldId: `${idPrefix}-tags`,
-          tabId: "overview",
-          label: t("library.dirty.tags", "我的标签"),
-          message: t("library.ws.tagsTooLong", "存在超过 40 字的标签，请先移除后再保存。"),
-        });
-      }
-    }
-    if (reposDirty) {
-      const seenIds = new Set<string>();
-      for (const row of snap.repos) {
-        const isLegacySelf = row.persistedId !== undefined && row.id.trim() === row.persistedId;
-        const reservedForRow = isLegacySelf ? undefined : RESERVED_REPO_IDS;
-        const idCheck = validateHikooIdInput(row.id, {
-          required: true,
-          existingIds: seenIds,
-          reservedIds: reservedForRow,
-        });
-        if (!idCheck.valid) {
-          issues.push({
-            fieldId: `${idPrefix}-repo-id-${row.uid}`,
-            tabId: "overview",
-            label: t("library.detail.colRepoId", "仓库 ID"),
-            message: idCheck.message,
-          });
-        } else {
-          seenIds.add(row.id.trim());
-        }
-        if (!row.path.trim()) {
-          issues.push({
-            fieldId: `${idPrefix}-repo-path-${row.uid}`,
-            tabId: "overview",
-            label: t("library.detail.colRepoPath", "仓库路径"),
-            message: t("library.detail.repoPathRequired", "请选择原始 Git 仓库目录。"),
-          });
-        }
-      }
-    }
-    if (portRangeDirty && livePortRangeError) {
-      issues.push({
-        fieldId: 'input[name="portRangeStart"]',
-        tabId: "services",
-        label: t("library.dirty.portRange", "工作区端口段"),
-        message: livePortRangeError,
-      });
-    }
-    return issues;
+    return buildWorkspaceDetailValidationIssues({
+      idPrefix,
+      pageConfigDirty,
+      basicDirty,
+      tagsDirty,
+      reposDirty,
+      portRangeDirty,
+      nameIssue: basicDirty ? validateWorkspaceName(snap.name) : null,
+      rootPathIssueMessage,
+      userTags: snap.userTags,
+      repos: snap.repos,
+      livePortRangeError,
+      reservedRepoIds: RESERVED_REPO_IDS,
+      validateId: validateHikooIdInput,
+      labels: {
+        name: t("library.detail.fieldName", "工作区名称"),
+        rootRebind: t("library.detail.fieldRootRebind", "工作区根目录（安全重绑）"),
+        tags: t("library.dirty.tags", "我的标签"),
+        repoId: t("library.detail.colRepoId", "仓库 ID"),
+        repoPath: t("library.detail.colRepoPath", "仓库路径"),
+        portRange: t("library.dirty.portRange", "工作区端口段"),
+      },
+      messages: {
+        nameRequired: t("library.create.nameRequired", "请填写工作区名称。"),
+        nameTooLong: t("library.create.nameTooLong", "工作区名称不能超过 120 个字符。"),
+        tagsOverLimit: t("library.ws.tagsOverLimit", "最多保存 32 个标签，请先移除多余项。"),
+        tagsTooLong: t("library.ws.tagsTooLong", "存在超过 40 字的标签，请先移除后再保存。"),
+        repoPathRequired: t("library.detail.repoPathRequired", "请选择原始 Git 仓库目录。"),
+      },
+    });
   }, [basicDirty, idPrefix, livePortRangeError, locale, pageConfigDirty, pageDraft.draft, portRangeDirty, reposDirty, rootPathIssueMessage, tagsDirty]);
 
   const overviewHasError = validationIssues.some((issue) => issue.tabId === "overview");
@@ -1307,6 +1257,25 @@ export function WorkspaceDetail({
                     ? t("library.detail.leadHint", "负责人：{lead}（只读）", { lead: detail.group.leadMemberId })
                     : t("library.detail.bindHint", "可在「项目组」书签绑定"),
                 },
+                ...(readWorkspaceRelayCount(detail) > 0
+                  ? [
+                      {
+                        label: t("library.ws.propRelay", "多身份接力"),
+                        value: (
+                          <div className="library-group-nav">
+                            <StatusBadge tone="info">
+                              {t("library.ws.relayBadge", "接力 {count}", { count: readWorkspaceRelayCount(detail) })}
+                            </StatusBadge>
+                            {onNavigateRelay && (
+                              <Button size="small" variant="quiet" data-action="open-workspace-relay" onClick={() => onNavigateRelay(detail.id)}>
+                                {t("library.action.openRelay", "前往接力 ↗")}
+                              </Button>
+                            )}
+                          </div>
+                        ),
+                      },
+                    ]
+                  : []),
                 {
                   label: t("library.ws.propArchive", "归档状态"),
                   value: detail.archived ? (

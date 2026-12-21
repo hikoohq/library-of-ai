@@ -590,7 +590,10 @@ test('target inspection resolves aliases, describes nested choices and creates i
     name: 'Project', targets: targets.map(sourcePath => ({ sourcePath })), storageParentDir, ...overrides,
   }, groups);
   const missing = join(base, 'missing');
-  await assert.rejects(create([missing]), { code: 'NOT_FOUND', details: { sourcePath: missing, errors: [result.errors.at(-1)] } });
+  await assert.rejects(create([missing]), {
+    code: 'NOT_FOUND',
+    details: { code: 'REPO_PATH_NOT_FOUND', path: missing, sourcePath: missing, errors: [result.errors.at(-1)] },
+  });
   await assert.rejects(create([mono, child]), error => isVortexError(error) && error.details?.code === 'TARGETS_OVERLAP');
   await assert.rejects(create([aggregate, a]), error => isVortexError(error) && error.details?.code === 'TARGETS_OVERLAP');
   await assert.rejects(create([a], { storageParentDir: join(a, 'invalid-storage') }), error =>
