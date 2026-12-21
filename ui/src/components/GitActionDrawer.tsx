@@ -26,7 +26,6 @@ import {
   type WorktreeCreateResult,
   type WorktreeLaunchTree,
 } from "../library-types.js";
-import { validateCloneRelativePath, validateGitBranchName } from "../library-validation.js";
 
 export function GitActionDrawer({
   open,
@@ -164,40 +163,11 @@ export function GitActionDrawer({
 
   const branchValidationError = useMemo(() => {
     void locale;
-    if (worktree) {
-      return submitAttempted && !branch.trim()
-        ? t("library.git.branchRequired", "请选择或填写检出分支。")
-        : undefined;
-    }
-    const issue = validateGitBranchName(branch);
-    if (issue === "empty") {
-      return submitAttempted ? t("library.git.newBranchRequired", "请填写新分支名称。") : undefined;
-    }
-    if (issue === "invalid") {
-      return t(
-        "library.git.invalidBranchName",
-        "Git 分支名称不合法：不能包含空格、「..」、「@{」或特殊符号，也不能以「-」/「/」/「.」开头或结尾。",
-      );
-    }
-    return undefined;
+    if (!submitAttempted || branch.trim()) return undefined;
+    return worktree
+      ? t("library.git.branchRequired", "请选择或填写检出分支。")
+      : t("library.git.newBranchRequired", "请填写新分支名称。");
   }, [branch, locale, submitAttempted, worktree]);
-
-  const clonePathsValidationError = useMemo(() => {
-    void locale;
-    if (!worktree) return undefined;
-    const list = parsePathList(clonePathsText);
-    for (const item of list) {
-      const issue = validateCloneRelativePath(item);
-      if (issue) {
-        return t(
-          "library.git.invalidClonePath",
-          "缓存目录「{path}」无效：必须是工作区内相对路径，且不能包含「..」或指向 .hikoo / .git。",
-          { path: item },
-        );
-      }
-    }
-    return undefined;
-  }, [clonePathsText, locale, worktree]);
 
   const handleSubmit = async () => {
     if (!bridge || !detail || busy || worktreeSubmitBlocked) return;
@@ -213,11 +183,6 @@ export function GitActionDrawer({
         focusFormField(`${idPrefix}-member`);
         return;
       }
-      if (clonePathsValidationError) {
-        toast.push({ tone: "error", text: clonePathsValidationError });
-        focusFormField(`${idPrefix}-clone-paths`);
-        return;
-      }
     }
     if (!trimmedBranch) {
       toast.push({
@@ -226,15 +191,6 @@ export function GitActionDrawer({
           ? t("library.git.branchRequired", "请选择或填写检出分支。")
           : t("library.git.newBranchRequired", "请填写新分支名称。"),
       });
-      focusFormField(`${idPrefix}-branch`);
-      return;
-    }
-    if (!worktree && validateGitBranchName(trimmedBranch) === "invalid") {
-      const msg = t(
-        "library.git.invalidBranchName",
-        "Git 分支名称不合法：不能包含空格、「..」、「@{」或特殊符号，也不能以「-」/「/」/「.」开头或结尾。",
-      );
-      toast.push({ tone: "error", text: msg });
       focusFormField(`${idPrefix}-branch`);
       return;
     }
@@ -453,8 +409,6 @@ export function GitActionDrawer({
               <Field
                 label={t("library.git.clonePaths", "零拷贝同步缓存目录（可选）")}
                 htmlFor={`${idPrefix}-clone-paths`}
-                reserveMessageSlot
-                error={clonePathsValidationError}
                 hint={t("library.git.clonePathsHint", "已自动预填工作区默认缓存目录；可按需微调未跟踪构建缓存（逗号分隔，如 node_modules, .venv）。")}
               >
                 <input
@@ -462,7 +416,6 @@ export function GitActionDrawer({
                   className="sp-input sp-input--mono"
                   name="clonePaths"
                   value={clonePathsText}
-                  aria-invalid={clonePathsValidationError ? "true" : undefined}
                   placeholder={t("library.git.clonePathsPh", "例如 node_modules, .venv")}
                   onChange={(e) => setClonePathsText(e.target.value)}
                 />

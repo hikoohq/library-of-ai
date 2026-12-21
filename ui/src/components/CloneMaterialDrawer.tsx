@@ -18,7 +18,6 @@ import {
   type CloneResult,
   type WorkspaceDetailData,
 } from "../library-types.js";
-import { validateCloneRelativePath } from "../library-validation.js";
 
 function suggestTargetPath(sourcePath: string): string {
   const trimmed = sourcePath.trim().replace(/[\\/]+$/, "");
@@ -27,18 +26,8 @@ function suggestTargetPath(sourcePath: string): string {
 }
 
 function targetPathValidationMessage(raw: string, showEmpty: boolean): string | undefined {
-  const issue = validateCloneRelativePath(raw);
-  if (issue === "empty") {
+  if (!raw.trim()) {
     return showEmpty ? t("library.clone.targetRequired", "请填写工作区内目标相对路径。") : undefined;
-  }
-  if (issue === "absolute") {
-    return t("library.clone.errAbsolute", "目标路径必须是工作区内的相对路径（例如 materials/dataset），不能填写绝对路径。");
-  }
-  if (issue === "escape") {
-    return t("library.clone.errEscape", "目标路径不能包含「..」或指向当前目录「.」。");
-  }
-  if (issue === "reserved") {
-    return t("library.clone.errReserved", "目标路径不能指向保留目录 .hikoo 或 .git。");
   }
   return undefined;
 }
