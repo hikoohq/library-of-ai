@@ -6,7 +6,7 @@ import { test, type TestContext } from 'node:test';
 import { isVortexError } from '@hikoo-core/ai-law-contracts';
 import { worktreePath } from '@hikoo-core/ai-scroll-spec';
 import { runProcess, type ProcessResult, type RunProcessOptions } from '@hikoo-core/ai-tide-core';
-import { git, listWorktrees, scanWorktreePaths } from './git.js';
+import { git, listWorktrees, normalizeClonePaths, scanWorktreePaths } from './git.js';
 
 const missingDevDir = 'xcrun: error: missing DEVELOPER_DIR path';
 
@@ -14,15 +14,15 @@ test('git classifies missing Git and macOS tools without changing other results'
   const cwd = await mkdtemp(join(tmpdir(), 'library-git-'));
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const args = ['rev-parse', 'HEAD'];
-  const invoke = (result: Partial<ProcessResult>, options: { cwd?: string; allowMissing?: boolean } = {}) =>
-    git(options.cwd ?? cwd, args, {
+  const invoke = (result: Partial<ProcessResult>, options: { cwd?: string; allowMissing?: boolean; args?: string[] } = {}) =>
+    git(options.cwd ?? cwd, options.args ?? args, {
       allowMissing: options.allowMissing,
       platform: 'linux',
       run: async () => ({ code: 1, signal: null, stdout: '', stderr: '', timedOut: false, ...result }),
     });
-  const failure = (reason: string, code?: string) => ({
+  const failure = (reason: string, code?: string, failedArgs = args) => ({
     code: 'FAILED_PRECONDITION',
-    details: code ? { args, reason, code } : { args, reason },
+    details: { args: failedArgs, reason, ...(code && { code }) },
   });
   const missing = 'GIT_NOT_INSTALLED';
   const enoent = 'spawn git ENOENT';
@@ -40,8 +40,9 @@ test('git classifies missing Git and macOS tools without changing other results'
 
   const notRepo = 'fatal: not a git repository';
   await assert.rejects(invoke({ stderr: notRepo }), failure(notRepo, 'GIT_NOT_REPO'));
-  for (const stderr of ['fatal: a branch named trial already exists', 'fatal: trial is already used by worktree']) {
-    await assert.rejects(invoke({ stderr }), failure(stderr, 'GIT_BRANCH_OR_DIR_CONFLICT'));
+  const worktreeArgs = ['worktree', 'add', 'checkout', 'trial'];
+  for (const stderr of ['fatal: checkout already exists', 'fatal: trial is already used by worktree']) {
+    await assert.rejects(invoke({ stderr }, { args: worktreeArgs }), failure(stderr, 'GIT_BRANCH_OR_DIR_CONFLICT', worktreeArgs));
   }
   for (const stderr of [
     'fatal: tool reported ENOENT',
@@ -52,6 +53,33 @@ test('git classifies missing Git and macOS tools without changing other results'
   }
   assert.equal(await invoke({ code: 0, stdout: 'ok\n', stderr: xcrun }), 'ok\n');
   assert.equal(await invoke({}, { allowMissing: true }), '');
+});
+
+test('clone paths report structured reasons for invalid repository-relative selections', () => {
+  for (const [path, reason] of [
+    ['/absolute', 'absolute'],
+    ['C:\\absolute', 'absolute'],
+    ['C:relative', 'absolute'],
+    ['~/cache', 'absolute'],
+    ['../escape', 'escape'],
+    ['sub/../docs', 'escape'],
+    ['sub\\..\\docs', 'escape'],
+    ['.git/config', 'reserved'],
+    ['.hikoo', 'reserved'],
+    ['./.hikoo/cache', 'reserved'],
+    ['cache/.HiKoo/files', 'reserved'],
+    ['cache/.git/files', 'reserved'],
+    ['   ', 'empty'],
+    ['.', 'empty'],
+    ['nul\0path', 'invalid-character'],
+    [42, 'type'],
+  ] as const) {
+    assert.throws(() => normalizeClonePaths([path]), {
+      code: 'INVALID_ARGUMENT', details: { code: 'INVALID_CLONE_PATH', path, reason },
+    });
+  }
+  assert.deepEqual(normalizeClonePaths([' cache/ ', 'cache/sub', 'other']), ['cache', 'other']);
+  assert.deepEqual(normalizeClonePaths(['.\\cache\\sub\\', 'cache/sub/child']), ['cache/sub']);
 });
 
 async function cltFixture(t: TestContext) {

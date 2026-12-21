@@ -116,7 +116,7 @@ function categorySubtitle(id: CleanupCategoryId): string {
     case "chatArchive":
       return t(
         "library.cleanup.catSub.chatArchive",
-        "默认明确保留，清理后仍可在侧栏与友AI之馆回看完整历史；勾选移入废纸篓将同时取消本工作区登记。",
+        "默认明确保留，清理后仍可在侧栏与工作区回看完整历史；勾选移入废纸篓将同时取消本工作区登记。",
       );
   }
 }
@@ -821,7 +821,7 @@ export const WorkspaceCleanupPanel = memo(function WorkspaceCleanupPanel({
                     )
                   : t(
                       "library.cleanup.unregisterFreeHint",
-                      "仅从友AI之馆登记表移出，工作区目录、代码仓与 .hikoo/ 均保留在磁盘。",
+                      "仅从工作区登记表移出，工作区目录、代码仓与 .hikoo/ 均保留在磁盘。",
                     )}
               </span>
             </div>

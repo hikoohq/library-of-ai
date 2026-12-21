@@ -32,6 +32,7 @@ const repoSchema = z.looseObject({
 });
 
 const targetModeSchema = z.enum(['isolated-copy', 'in-place']);
+const clonePathsSchema = z.array(z.unknown()).max(32).optional();
 const createWorkspaceSchema = z.object({
   id: hikooIdSchema.optional(),
   name: nonEmptyStringSchema,
@@ -53,7 +54,7 @@ const updateWorkspaceSchema = z.object({
   rootPath: nonEmptyStringSchema.optional(),
   cowPolicy: z.enum(['auto', 'copy']).optional(),
   sandbox: z.object({ enabled: z.boolean().optional(), extraWritePaths: z.array(z.string()).max(32).optional() }).optional(),
-  defaultClonePaths: z.array(nonEmptyStringSchema).max(32).optional(),
+  defaultClonePaths: clonePathsSchema,
   exportExcludes: z.array(nonEmptyStringSchema).max(64).optional(),
   userTags: z.array(z.string()).optional(),
   historian: z.looseObject({}).nullable().optional(),
@@ -83,13 +84,13 @@ const exportWorkspaceSchema = z.object({
 const cloneMaterialSchema = z.object({
   workspaceId: hikooIdSchema,
   sourcePath: nonEmptyStringSchema,
-  targetPath: nonEmptyStringSchema,
+  targetPath: z.unknown().optional(),
 });
 
 const createBranchSchema = z.object({
   workspaceId: hikooIdSchema,
   repoId: hikooIdSchema,
-  name: nonEmptyStringSchema,
+  name: z.string(),
   from: nonEmptyStringSchema.optional(),
 });
 
@@ -98,7 +99,7 @@ const createWorktreeSchema = z.object({
   repoId: hikooIdSchema,
   memberId: hikooIdSchema,
   branch: nonEmptyStringSchema,
-  clonePaths: z.array(nonEmptyStringSchema).max(32).optional(),
+  clonePaths: clonePathsSchema,
 });
 
 const removeWorktreeSchema = z.object({

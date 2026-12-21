@@ -1,10 +1,10 @@
 import { lstat, mkdir, readdir, realpath, stat } from 'node:fs/promises';
-import { dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { failedPrecondition, invalidArgument, isVortexError, notFound } from '@hikoo-core/ai-law-contracts';
 import { isExecutableFile, runProcess, type RunProcessOptions } from '@hikoo-core/ai-tide-core';
 import { SUBAGENT_WORKTREE_PREFIX, worktreePath, workspacePaths, type WorkspaceRepo } from '@hikoo-core/ai-scroll-spec';
 import { cowClone, FORCE_COPY_REASON, inspectSourceSymlinks, preflightCow, type CowMechanism, type CowRuntime, type CowStrategy } from './cow.js';
-import { absent, id, inside, isId, text } from './paths.js';
+import { absent, checkCloneTargetPath, id, inside, invalidClonePath, isId, text } from './paths.js';
 import { cloneWorktreeFiles, completeGitPaths, GIT_PATH_LIMIT, planWorktreeFiles, type WorktreeSourceCloneSummary } from './worktree-cow.js';
 import type { Worktree, WorktreeCloneSummary } from './contract.js';
 export type { Worktree, WorktreeCloneSummary };
@@ -51,7 +51,7 @@ export async function git(cwd: string, args: string[], options: GitOptions = {})
     if (/not a git repository/i.test(reason)) {
       throw failedPrecondition('所选目录不是 Git 仓库，请确认仓库路径后再试。', { args, reason, code: 'GIT_NOT_REPO' });
     }
-    if (/already exists|already checked out|is already used by worktree/i.test(reason)) {
+    if (args[0] === 'worktree' && /already exists|already checked out|is already used by worktree/i.test(reason)) {
       throw failedPrecondition('没能创建工作区副本，目标目录或分支已存在冲突。请换一个空目录或新分支后再试。', { args, reason, code: 'GIT_BRANCH_OR_DIR_CONFLICT' });
     }
     throw failedPrecondition('Git 操作未能完成，请检查仓库状态后再试。', { args, reason });
@@ -155,27 +155,33 @@ export async function listBranches(repo: WorkspaceRepo) {
     .filter(line => line.startsWith(branchPrefix)).map(line => line.slice(branchPrefix.length)))];
   return { branches: refs.trim().split('\n').filter(Boolean), defaultBranch: repo.defaultBranch, currentBranch: head.trim() || undefined, checkedOutBranches };
 }
-export async function createBranch(repo: WorkspaceRepo, nameValue: unknown, fromValue?: unknown) {
-  const name = text(nameValue, 'name');
-  await git(repo.path, ['check-ref-format', '--branch', name]);
+export async function createBranch(repo: WorkspaceRepo, name: unknown, fromValue?: unknown) {
+  const invalidName = () => invalidArgument('Invalid Git branch name.', { code: 'INVALID_BRANCH_NAME', name });
+  if (typeof name !== 'string' || !name.trim() || name.includes('\0')) throw invalidName();
+  try {
+    await git(repo.path, ['check-ref-format', '--branch', name]);
+  } catch (error) {
+    if (!isVortexError(error) || error.details?.code) throw error;
+    throw invalidName();
+  }
   const from = text(fromValue ?? repo.defaultBranch ?? 'HEAD', 'from');
   const commit = (await git(repo.path, ['rev-parse', '--verify', '--end-of-options', from + '^{commit}'])).trim();
-  await git(repo.path, ['branch', '--', name, commit]);
+  try {
+    await git(repo.path, ['branch', '--', name, commit]);
+  } catch (error) {
+    const reason = isVortexError(error) ? error.details?.reason : undefined;
+    if (typeof reason === 'string' && /already exists/i.test(reason)) {
+      throw failedPrecondition('Git 分支已存在，请换一个分支名后再试。', { code: 'GIT_BRANCH_EXISTS', name });
+    }
+    throw error;
+  }
   return { name };
 }
+
 export function normalizeClonePaths(values: unknown): string[] {
   if (values === undefined) return [];
-  if (!Array.isArray(values)) throw invalidArgument('clonePaths must be an array of relative paths.');
-  const clean = [...new Set(values.map((raw) => {
-    const val = text(raw, 'clonePaths item').trim();
-    if (isAbsolute(val)) throw invalidArgument('clonePaths must be relative to the repository root.');
-    const norm = normalize(val).replace(/[\\/]+$/, '');
-    const first = norm.split(/[\\/]/)[0];
-    if (!norm || norm === '.' || norm === '..' || norm.startsWith('..' + sep) || first === '.git') {
-      throw invalidArgument('Invalid or forbidden clonePath: ' + val);
-    }
-    return norm;
-  }))];
+  if (!Array.isArray(values)) throw invalidClonePath(values, 'type');
+  const clean = [...new Set(values.map(path => checkCloneTargetPath(path)))];
   return clean.filter((p) => !clean.some((parent) => p !== parent && inside(parent, p)));
 }
 
@@ -274,7 +280,7 @@ export async function createWorktree(
   await git(repo.path, ['check-ref-format', '--branch', branch]);
   await git(repo.path, ['show-ref', '--verify', '--', 'refs/heads/' + branch]);
   for (const rel of clonePaths) {
-    const tracked = (await git(repo.path, ['ls-files', '--', ':(literal)' + rel.replace(/\\/g, '/')])).trim();
+    const tracked = (await git(repo.path, ['ls-files', '--', ':(literal)' + rel])).trim();
     if (tracked) {
       throw failedPrecondition(
         `clonePath "${rel}" contains Git-tracked files; choose an untracked cache directory instead.`,

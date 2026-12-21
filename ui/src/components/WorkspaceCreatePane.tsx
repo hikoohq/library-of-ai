@@ -1,11 +1,17 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { isHistorianFeatureEnabled, type WorkspaceTargetMode } from "@hikoo-core/ai-law-contracts";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
+  isHistorianFeatureEnabled,
+  resolveDefaultWorkspacesDir,
+  type WorkspaceTargetMode,
+} from "@hikoo-core/ai-law-contracts";
+import {
+  Button,
   ConfigSectionCard,
   CreateGuideBanner,
   DetailBar,
   Field,
   LockedPreviewGrid,
+  Notice,
   PageSaveBar,
   ResourceIdField,
   UserTagEditor,
@@ -18,13 +24,15 @@ import {
   usePaperToast,
   useUiBridge,
   useUiLocale,
+  useUiPreferences,
   validateHikooIdInput,
   type PageSaveValidationIssue,
   type WorkspaceTargetsInspectionState,
 } from "@hikoo-core/ai-weaver-ui/react";
 import { shouldIgnoreFormEsc, type DraftPreview } from "../draft-motion.js";
 import { t } from "../i18n.js";
-import { errorText } from "../library-types.js";
+import { errorText, getErrorDetailCode } from "../library-types.js";
+import { validateWorkspaceName } from "../library-validation.js";
 
 interface WorkspaceCreateDraft {
   targetPaths: string[];
@@ -78,6 +86,7 @@ export function WorkspaceCreatePane({
   onDirtyChange,
   onPreviewChange,
   onCreated,
+  onOpenSettings,
 }: {
   exiting?: boolean;
   allUserTags?: readonly string[];
@@ -88,12 +97,15 @@ export function WorkspaceCreatePane({
   onDirtyChange: (dirty: boolean) => void;
   onPreviewChange: (preview: DraftPreview) => void;
   onCreated: (meta: WorkspaceCreatedMeta) => Promise<void> | void;
+  onOpenSettings?: () => void;
 }) {
   const locale = useUiLocale();
   const bridge = useUiBridge();
+  const { preferences } = useUiPreferences();
   const toast = usePaperToast();
   const idPrefix = useId();
   const shellRef = useRef<HTMLDivElement | null>(null);
+  const targetsWrapRef = useRef<HTMLDivElement | null>(null);
 
   const pageDraft = usePageDraftState(EMPTY_CREATE_DRAFT, {
     entityKey: "workspace-create",
@@ -105,16 +117,34 @@ export function WorkspaceCreatePane({
     result: null,
     error: null,
   });
+  const [pendingTargetInput, setPendingTargetInput] = useState("");
   const [nameEdited, setNameEdited] = useState(false);
   const [busy, setBusy] = useState(false);
   const [submitAttempted, setSubmitAttempted] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [defaultDirError, setDefaultDirError] = useState<{ dir: string; reason: string } | null>(null);
 
-  const dirty = pageDraft.dirty;
+  const readLivePendingTarget = useCallback((): string => {
+    const input = targetsWrapRef.current?.querySelector<HTMLInputElement>("input.sp-wstargets-add-input");
+    return input ? input.value : "";
+  }, []);
+
+  const syncPendingTarget = useCallback(() => {
+    const next = readLivePendingTarget();
+    setPendingTargetInput((prev) => (prev === next ? prev : next));
+  }, [readLivePendingTarget]);
+
+  useEffect(() => {
+    syncPendingTarget();
+  }, [targetPaths, syncPendingTarget]);
+
+  const hasPendingTarget = pendingTargetInput.trim().length > 0;
+  const dirty = pageDraft.dirty || hasPendingTarget;
 
   useEffect(() => {
     setSubmitError(null);
-  }, [pageDraft.changeToken, targetInspection]);
+    setDefaultDirError(null);
+  }, [pageDraft.changeToken, targetInspection, pendingTargetInput]);
 
   useEffect(() => {
     onDirtyChange(dirty);
@@ -138,8 +168,38 @@ export function WorkspaceCreatePane({
     });
   }, [effectiveTargetCount, locale, name, onPreviewChange]);
 
+  const pendingTargetMessage = useMemo(() => {
+    void locale;
+    const trimmed = pendingTargetInput.trim();
+    if (!trimmed) return null;
+    return t(
+      "library.create.pendingTargetPath",
+      "目录输入框中尚有未添加的路径「{path}」，请先点击「添加」将其纳入目标目录，或清空后再创建工作区。",
+      { path: trimmed },
+    );
+  }, [locale, pendingTargetInput]);
+
+  const nameError = useMemo(() => {
+    void locale;
+    const issue = validateWorkspaceName(name);
+    if (issue === "too_long") {
+      return t("library.create.nameTooLong", "工作区名称不能超过 120 个字符。");
+    }
+    if (issue === "empty" && submitAttempted) {
+      return t("library.create.nameRequired", "请填写工作区名称。");
+    }
+    return undefined;
+  }, [locale, name, submitAttempted]);
+
   const validationIssues = useMemo<PageSaveValidationIssue[]>(() => {
     const issues: PageSaveValidationIssue[] = [];
+    if (pendingTargetMessage) {
+      issues.push({
+        fieldId: `${idPrefix}-targets`,
+        label: t("library.create.targetsCard", "目标项目与工作区配置"),
+        message: pendingTargetMessage,
+      });
+    }
     const blockingMsg = getTargetsBlockingError(targetInspection, targetPaths.length);
     if (blockingMsg) {
       issues.push({
@@ -148,11 +208,18 @@ export function WorkspaceCreatePane({
         message: blockingMsg,
       });
     }
-    if (!name.trim()) {
+    const nameIssue = validateWorkspaceName(name);
+    if (nameIssue === "empty") {
       issues.push({
         fieldId: `${idPrefix}-name`,
         label: t("library.detail.fieldName", "工作区名称"),
         message: t("library.create.nameRequired", "请填写工作区名称。"),
+      });
+    } else if (nameIssue === "too_long") {
+      issues.push({
+        fieldId: `${idPrefix}-name`,
+        label: t("library.detail.fieldName", "工作区名称"),
+        message: t("library.create.nameTooLong", "工作区名称不能超过 120 个字符。"),
       });
     }
     const idCheck = validateHikooIdInput(wsId, {
@@ -167,7 +234,7 @@ export function WorkspaceCreatePane({
       });
     }
     return issues;
-  }, [existingWorkspaceIds, idPrefix, locale, name, targetInspection, targetPaths.length, wsId]);
+  }, [existingWorkspaceIds, idPrefix, locale, name, pendingTargetMessage, targetInspection, targetPaths.length, wsId]);
 
   useEffect(() => {
     if (shellRef.current) shellRef.current.inert = Boolean(exiting);
@@ -177,6 +244,20 @@ export function WorkspaceCreatePane({
     if (!bridge || busy || exiting) return;
     setSubmitAttempted(true);
     setSubmitError(null);
+    setDefaultDirError(null);
+    const livePending = readLivePendingTarget().trim();
+    if (livePending) {
+      setPendingTargetInput(livePending);
+      const msg = t(
+        "library.create.pendingTargetPath",
+        "目录输入框中尚有未添加的路径「{path}」，请先点击「添加」将其纳入目标目录，或清空后再创建工作区。",
+        { path: livePending },
+      );
+      setSubmitError(msg);
+      toast.push({ tone: "error", text: msg });
+      focusFormField(`${idPrefix}-targets`);
+      return;
+    }
     const blockingMsg = getTargetsBlockingError(targetInspection, targetPaths.length);
     if (blockingMsg) {
       setSubmitError(blockingMsg);
@@ -185,8 +266,16 @@ export function WorkspaceCreatePane({
       return;
     }
     const trimmedName = name.trim();
-    if (!trimmedName) {
+    const nameIssue = validateWorkspaceName(trimmedName);
+    if (nameIssue === "empty") {
       const msg = t("library.create.nameRequired", "请填写工作区名称。");
+      setSubmitError(msg);
+      toast.push({ tone: "error", text: msg });
+      focusFormField(`${idPrefix}-name`);
+      return;
+    }
+    if (nameIssue === "too_long") {
+      const msg = t("library.create.nameTooLong", "工作区名称不能超过 120 个字符。");
       setSubmitError(msg);
       toast.push({ tone: "error", text: msg });
       focusFormField(`${idPrefix}-name`);
@@ -205,6 +294,7 @@ export function WorkspaceCreatePane({
 
     setBusy(true);
     const sourceRect = shellRef.current?.getBoundingClientRect() ?? null;
+    let effectiveStorageParentDir = "";
     try {
       const trimmedId = wsId.trim();
       const targets = buildWorkspaceCreateTargetsPayload(targetPaths);
@@ -213,7 +303,7 @@ export function WorkspaceCreatePane({
         targetInspection.result,
         targetMode,
       );
-      const effectiveStorageParentDir = !isDirectSingleInPlace ? storageParentDir.trim() : "";
+      effectiveStorageParentDir = !isDirectSingleInPlace ? storageParentDir.trim() : "";
 
       const result = await bridge.invoke<{ id: string; rootPath?: string }>("workspaces.create", {
         ...(trimmedId ? { id: trimmedId } : {}),
@@ -236,8 +326,33 @@ export function WorkspaceCreatePane({
       });
     } catch (err) {
       const msg = errorText(err);
-      setSubmitError(msg);
-      toast.push({ tone: "error", text: msg });
+      const code = getErrorDetailCode(err);
+      const errObj = err as { details?: Record<string, unknown>; message?: string } | null | undefined;
+      const sysCode = typeof errObj?.details?.sysCode === "string" ? errObj.details.sysCode : "";
+      const isDefaultDirFailure =
+        !effectiveStorageParentDir &&
+        (code === "DEFAULT_WORKSPACES_DIR_INVALID" ||
+          /^(?:ENOENT|EACCES|EPERM|EROFS)$/i.test(sysCode) ||
+          /\b(?:ENOENT|EACCES|EPERM|EROFS)\b/i.test(errObj?.message ?? ""));
+      if (isDefaultDirFailure) {
+        const detailPath = typeof errObj?.details?.path === "string" ? errObj.details.path.trim() : "";
+        const resolvedDefaultDir =
+          detailPath ||
+          preferences.defaultWorkspacesDir?.trim() ||
+          resolveDefaultWorkspacesDir(preferences.defaultWorkspacesDir, bridge?.homeDir, bridge?.platform) ||
+          "~/hikoo-workspaces";
+        setDefaultDirError({ dir: resolvedDefaultDir, reason: msg });
+        const fullMsg = t(
+          "library.create.defaultDirFailed",
+          "默认工作区目录（{dir}）当前不可用或无写入权限：{reason}。请前往「设置 → 常规与对话」修改默认工作区目录，或在上方展开改选本次存放位置。",
+          { dir: resolvedDefaultDir, reason: msg },
+        );
+        setSubmitError(fullMsg);
+        toast.push({ tone: "error", text: fullMsg });
+      } else {
+        setSubmitError(msg);
+        toast.push({ tone: "error", text: msg });
+      }
     } finally {
       setBusy(false);
     }
@@ -282,7 +397,7 @@ export function WorkspaceCreatePane({
           {isHistorianFeatureEnabled()
             ? t(
                 "library.create.guideInverted",
-                "先选择 1 个或多个目标项目/代码目录（也可留空直接创建空白工作区）。默认通过系统零拷贝在 Hikoo 托管目录创建隔离副本，安全保护原目录；创建后即可使用并行分支副本、安全导出与 AI 忆庭。",
+                "先选择 1 个或多个目标项目/代码目录（也可留空直接创建空白工作区）。默认通过系统零拷贝在 Hikoo 托管目录创建隔离副本，安全保护原目录；创建后即可使用并行分支副本、安全导出与 AI 知识库。",
               )
             : t(
                 "library.create.guideNoHistorianInverted",
@@ -296,7 +411,14 @@ export function WorkspaceCreatePane({
           footHint={t("library.detail.footHint", "按 Esc 取消编辑，未保存改动会弹出确认。")}
         >
           <div className="library-config-form">
-            <div data-field-id={`${idPrefix}-targets`}>
+            <div
+              ref={targetsWrapRef}
+              data-field-id={`${idPrefix}-targets`}
+              onInput={syncPendingTarget}
+              onPaste={() => window.setTimeout(syncPendingTarget, 0)}
+              onClick={() => window.setTimeout(syncPendingTarget, 0)}
+              onKeyUp={syncPendingTarget}
+            >
               <WorkspaceTargetsEditor
                 id={`${idPrefix}-targets`}
                 paths={targetPaths}
@@ -321,7 +443,28 @@ export function WorkspaceCreatePane({
                 }}
                 disabled={busy}
               />
+              {pendingTargetMessage && (
+                <Notice tone={submitAttempted ? "error" : "warn"} text={pendingTargetMessage} />
+              )}
             </div>
+
+            {defaultDirError && (
+              <Notice
+                tone="error"
+                text={t(
+                  "library.create.defaultDirFailed",
+                  "默认工作区目录（{dir}）当前不可用或无写入权限：{reason}。请前往「设置 → 常规与对话」修改默认工作区目录，或在上方展开改选本次存放位置。",
+                  { dir: defaultDirError.dir, reason: defaultDirError.reason },
+                )}
+                actions={
+                  onOpenSettings ? (
+                    <Button size="small" variant="primary" onClick={onOpenSettings}>
+                      {t("library.create.goSettings", "前往设置修改")}
+                    </Button>
+                  ) : undefined
+                }
+              />
+            )}
 
             <div className="sp-form-row">
               <Field
@@ -330,7 +473,7 @@ export function WorkspaceCreatePane({
                 fieldId={`${idPrefix}-name`}
                 required
                 reserveMessageSlot
-                error={submitAttempted && !name.trim() ? t("library.create.nameRequired", "请填写工作区名称。") : undefined}
+                error={nameError}
               >
                 <input
                   id={`${idPrefix}-name`}
@@ -338,7 +481,7 @@ export function WorkspaceCreatePane({
                   name="name"
                   value={name}
                   required
-                  aria-invalid={submitAttempted && !name.trim() ? "true" : undefined}
+                  aria-invalid={nameError ? "true" : undefined}
                   disabled={busy}
                   placeholder="Website Redesign"
                   onChange={(event) => {
@@ -400,7 +543,7 @@ export function WorkspaceCreatePane({
               ? [
                   {
                     id: "historian",
-                    title: t("library.create.locked3Title", "AI 忆庭与三层知识库"),
+                    title: t("library.create.locked3Title", "AI 知识库与三层文档"),
                     description: t(
                       "library.create.locked3Desc",
                       "从项目讨论与提交提炼结构化 Markdown 知识文档，按工作区/仓库/全局三层沉淀。",

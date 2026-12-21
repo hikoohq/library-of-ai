@@ -24,6 +24,7 @@ export interface WorkspaceBranchesPaneProps {
   externLoading?: boolean;
   externError?: string;
   onGoRebindRoot?: () => void;
+  onGoOverviewRepos?: () => void;
   onRefresh: () => void;
   onBranch: () => void;
   onWorktree: () => void;
@@ -44,6 +45,7 @@ export const WorkspaceBranchesPane = memo(function WorkspaceBranchesPane({
   externLoading = false,
   externError,
   onGoRebindRoot,
+  onGoOverviewRepos,
   onRefresh,
   onBranch,
   onWorktree,
@@ -81,7 +83,7 @@ export const WorkspaceBranchesPane = memo(function WorkspaceBranchesPane({
   if (detail.rootMissing) {
     const missingText = t(
       "library.detail.rootMissingView",
-      "原目录不存在或无法访问（{path}），可在「概览与仓库」原地重绑至已迁移目录，或直接「移除失效登记」（不删本机文件）。",
+      "原目录不存在或无法访问（{path}），可在「概览与清理」原地重绑至已迁移目录，或直接「移除失效登记」（不删本机文件）。",
       { path: detail.rootPath },
     );
     return (
@@ -107,10 +109,21 @@ export const WorkspaceBranchesPane = memo(function WorkspaceBranchesPane({
       count={worktrees.length}
       actions={
         <>
-          <Button size="small" disabled={!hasRepos} onClick={onBranch}>
+          <Button
+            size="small"
+            disabled={!hasRepos}
+            title={!hasRepos ? t("library.branches.needRepoTip", "请先在「概览与清理」登记至少一个 Git 仓库") : undefined}
+            onClick={onBranch}
+          >
             {t("library.action.createBranch", "创建分支")}
           </Button>
-          <Button size="small" variant="primary" disabled={!hasRepos} onClick={onWorktree}>
+          <Button
+            size="small"
+            variant="primary"
+            disabled={!hasRepos}
+            title={!hasRepos ? t("library.branches.needRepoTip", "请先在「概览与清理」登记至少一个 Git 仓库") : undefined}
+            onClick={onWorktree}
+          >
             {t("library.action.createWorktree", "新建 worktree")}
           </Button>
           <Button size="small" onClick={onClone}>
@@ -178,7 +191,7 @@ export const WorkspaceBranchesPane = memo(function WorkspaceBranchesPane({
               detail.workspace.repos.length === 0
                 ? t(
                     "library.branches.emptyNoReposSubtab",
-                    "该工作区尚未登记 Git 仓库，请先在「概览与仓库」添加仓库；大资料目录可直接点击右上角「大资料零拷贝…」。",
+                    "该工作区尚未登记 Git 仓库，请先在「概览与清理」添加仓库；大资料目录可直接点击右上角「大资料零拷贝…」。",
                   )
                 : worktrees.length > 0
                   ? t("library.ws.emptyMatchText", "试试调整筛选条件或清空搜索词。")
@@ -202,6 +215,10 @@ export const WorkspaceBranchesPane = memo(function WorkspaceBranchesPane({
               ) : hasRepos ? (
                 <Button size="small" variant="primary" onClick={onWorktree}>
                   {t("library.action.createWorktree", "新建 worktree")}
+                </Button>
+              ) : onGoOverviewRepos ? (
+                <Button size="small" variant="primary" onClick={onGoOverviewRepos}>
+                  {t("library.branches.goAddRepo", "前往「概览与清理」添加仓库")}
                 </Button>
               ) : undefined
             }
@@ -358,7 +375,7 @@ export const WorkspaceBranchesPane = memo(function WorkspaceBranchesPane({
                 <p className="library-extern-hint">
                   {t(
                     "library.branches.externHint",
-                    "以下 worktree 位于当前工作区外且不属于其他已登记工作区，此处仅只读提示路径，友AI之馆绝不会擅自删除外部目录。",
+                    "以下 worktree 位于当前工作区外且不属于其他已登记工作区，此处仅只读提示路径，工作区绝不会擅自删除外部目录。",
                   )}
                 </p>
                 <div className="library-extern-list" role="list">

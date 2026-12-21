@@ -1,14 +1,14 @@
 import { lstat, readdir, realpath, rm, stat } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { DETAIL_CODES, failedPrecondition, hasAsciiWorkspaceSlug, invalidArgument, isValidHikooId, isVortexError, notFound, type CoreIdentityItem, type GlobalHistorianConfig,
   type IdentitiesListResult, type PluginHostBridge, type PluginLogger, type WorkspaceInspectTargetsInput, type WorkspacePortRange, type WorkspaceServicesRpc } from '@hikoo-core/ai-law-contracts';
 import { canonicalSandboxPath, createWorkspace, createWorkspaceInDefaultDir, findAvailableWorkspaceId, inspectRelayCleanupGuard, MAX_WORKSPACE_CLONED_PATHS, normalizeUserTags, otherWorkspaceLocations, readCatalog, readDefaultWorkspacesDir, readGlobalHistorianConfig, readGroup, readResource, readUserTagsFile, readWorkspaceFile,
   removeResource, resolveEffectiveHistorianConfig, resolveResourceUserTags, resolveSessionRoute, resolveWorkspaceArchived, resolveWorkspaceExtraWritePaths,
   validateDefaultWorkspacesDir, validateWorkspaceFile, validateWorkspaceHistorianConfig, validateWorkspacePortRange, validateWorkspaceSandboxPolicy,
-  workspaceLocationPaths, workspacePaths, workspaceRelativePath, worktreePath, writeGroup, writeResource, writeWorkspaceFile,
+  workspaceLocationPaths, workspacePaths, worktreePath, writeGroup, writeResource, writeWorkspaceFile,
   type Document, type WorkspaceDocumentInput, type WorkspaceEntry, type WorkspaceFile, type WorkspaceRepo } from '@hikoo-core/ai-scroll-spec';
 import { cowClone, inspectSourceSymlinks, type SymlinkRewrite } from './cow.js';
-import { absent, id, inside, text } from './paths.js';
+import { absent, checkCloneTargetPath, id, inside, invalidClonePath, text } from './paths.js';
 import { cleanupBlockers, createBranch, createWorktree, git, hasLinkedWorktree, listBranches, listWorktrees,
   normalizeClonePaths, removeWorktree, scanWorktreePaths, type Worktree } from './git.js';
 import { exportWorkspace, normalizeExportExcludes } from './export.js';
@@ -19,6 +19,40 @@ import type { ActiveSession, LaunchIdentitiesResponse, LaunchIdentityRouteMode, 
   WorkspaceDetailData as WorkspaceDetail, WorkspaceGroupSummary, WorkspaceIdentitySummary, WorkspaceInspectTargetsResult } from './contract.js';
 
 export type { WorkspaceGroupSummary };
+
+const MAX_WORKSPACE_NAME_LENGTH = 120;
+
+function workspaceName(value: unknown): string {
+  const name = text(value, 'name');
+  if (Array.from(name).length > MAX_WORKSPACE_NAME_LENGTH) {
+    throw invalidArgument('Workspace name is too long.', { code: 'WORKSPACE_NAME_TOO_LONG', maxLength: MAX_WORKSPACE_NAME_LENGTH });
+  }
+  return name;
+}
+
+async function resolveCloneTarget(root: string, relative: string, hikooRoot: string, input: unknown): Promise<string> {
+  const parts = relative.split('/');
+  let parent = root;
+  for (const [index, part] of parts.slice(0, -1).entries()) {
+    const candidate = join(parent, part);
+    let info = await lstat(candidate).catch(error => { if (!absent(error)) throw error; });
+    if (!info) return join(parent, ...parts.slice(index));
+    parent = candidate;
+    if (info.isSymbolicLink()) {
+      parent = await realpath(candidate).catch((error: NodeJS.ErrnoException) => {
+        if (absent(error) || error.code === 'ELOOP') throw invalidClonePath(input, 'invalid-symlink');
+        throw error;
+      });
+      if (!inside(root, parent)) throw invalidClonePath(input, 'escape');
+      if (inside(hikooRoot, parent)) throw invalidClonePath(input, 'reserved');
+      const relativeParent = relativeTo(root, parent);
+      if (relativeParent) checkCloneTargetPath(input, relativeParent);
+      info = await stat(parent);
+    }
+    if (!info.isDirectory()) throw invalidClonePath(input, 'not-directory');
+  }
+  return join(parent, parts[parts.length - 1]);
+}
 
 async function requireRelayCleanup(root: string) {
   const guard = await inspectRelayCleanupGuard(root);
@@ -36,7 +70,7 @@ interface WorkspaceUpdate {
   rootPath?: string;
   cowPolicy?: WorkspaceFile['cowPolicy'];
   sandbox?: WorkspaceFile['sandbox'];
-  defaultClonePaths?: string[];
+  defaultClonePaths?: unknown[];
   exportExcludes?: string[];
   userTags?: string[];
   historian?: Document | null;
@@ -331,7 +365,7 @@ export class Workspaces {
     }
   }
   async create(p: WorkspaceCreateInput) {
-    const name = text(p.name, 'name');
+    const name = workspaceName(p.name);
     if (p.rootPath !== undefined && typeof p.rootPath !== 'string') throw invalidArgument('rootPath must be a string.');
     const requestedRoot = p.rootPath?.trim() ? text(p.rootPath, 'rootPath') : undefined;
     if (requestedRoot && !isAbsolute(requestedRoot)) throw invalidArgument('rootPath must be absolute.');
@@ -416,7 +450,7 @@ export class Workspaces {
     const { root, document, rebound } = await this.updateLocation(entry, p.rootPath);
     const portRange = p.portRange == null ? p.portRange : validateWorkspacePortRange(p.portRange);
     const patch: Partial<WorkspaceFile> = {};
-    if (p.name !== undefined) patch.name = text(p.name, 'name');
+    if (p.name !== undefined) patch.name = workspaceName(p.name);
     if (p.repos !== undefined) {
       const repos = this.repos(p.repos);
       await Promise.all(repos.map(repo => git(repo.path, ['rev-parse', '--git-dir'])));
@@ -449,7 +483,7 @@ export class Workspaces {
         : historian?.harnessId ? { kind: 'harness' as const, id: historian.harnessId } : undefined;
       if (ref) await readResource(this.home, ref.kind, ref.id).catch(error => {
         if (!absent(error)) throw error;
-        throw notFound('所选的工作区忆庭身份不存在。', ref);
+        throw notFound('所选的工作区知识沉淀身份不存在。', ref);
       });
       patch.historian = historian && typeof historian.repoDocsRelPath === 'string'
         ? { ...historian, repoDocsRelPath: historian.repoDocsRelPath.trim() } : historian;
@@ -654,13 +688,8 @@ export class Workspaces {
   async clone(p: Document) {
     const { root, document } = await this.location(p.workspaceId);
     const rawSource = text(p.sourcePath, 'sourcePath').trim();
-    const rawTarget = text(p.targetPath, 'targetPath').trim();
-    if (isAbsolute(rawTarget)) throw invalidArgument('targetPath must be relative to the workspace root.');
-    const normalizedTarget = normalize(rawTarget);
-    const topSegment = normalizedTarget.split(/[\\/]/)[0];
-    if (!normalizedTarget || normalizedTarget === '.' || normalizedTarget === '..' || normalizedTarget.startsWith('..' + sep) || topSegment.toLowerCase() === '.hikoo') {
-      throw invalidArgument('targetPath must stay inside the workspace and outside .hikoo.');
-    }
+    const rawTarget = p.targetPath;
+    const targetRelative = checkCloneTargetPath(rawTarget);
 
     const sourceCandidate = isAbsolute(rawSource) ? rawSource : resolve(root, rawSource);
     let sourceReal: string;
@@ -675,44 +704,12 @@ export class Workspaces {
       throw failedPrecondition('Cannot clone workspace .hikoo internal directory.');
     }
 
-    const targetAbs = resolve(root, normalizedTarget);
-    if (!inside(root, targetAbs)) {
-      throw invalidArgument('targetPath escapes the workspace root.');
+    const targetReal = await resolveCloneTarget(root, targetRelative, wsHikooReal, rawTarget);
+    if (inside(wsHikooReal, targetReal) || inside(targetReal, wsHikooReal) ||
+        inside(homeReal, targetReal) || inside(targetReal, homeReal)) {
+      throw invalidClonePath(rawTarget, 'reserved');
     }
-    try { await lstat(targetAbs); throw failedPrecondition('Target path already exists.', { path: targetAbs }); }
-    catch (error) { if (!absent(error)) throw error; }
-
-    // Resolve the real landing path from the nearest existing ancestor before running boundary checks.
-    const tail: string[] = [basename(targetAbs)];
-    let probe = dirname(targetAbs);
-    let existingReal = root;
-    while (probe !== root && inside(root, probe)) {
-      try {
-        await lstat(probe);
-      } catch (error) {
-        if (!absent(error)) throw error;
-        tail.unshift(basename(probe));
-        probe = dirname(probe);
-        continue;
-      }
-      try {
-        existingReal = await realpath(probe);
-      } catch (error) {
-        if (absent(error)) throw invalidArgument('targetPath parent contains a broken symlink.');
-        throw error;
-      }
-      break;
-    }
-    const targetReal = join(existingReal, ...tail);
-    if (!inside(root, targetReal)) {
-      throw invalidArgument('targetPath parent escapes the workspace root.');
-    }
-    if (inside(wsHikooReal, targetReal) || inside(targetReal, wsHikooReal)) {
-      throw invalidArgument('targetPath must stay inside the workspace and outside .hikoo.');
-    }
-    if (inside(homeReal, targetReal) || inside(targetReal, homeReal)) {
-      throw failedPrecondition('Target path cannot overlap with the Hikoo home directory.');
-    }
+    const clonedPath = checkCloneTargetPath(rawTarget, relativeTo(root, targetReal));
     try { await lstat(targetReal); throw failedPrecondition('Target path already exists.', { path: targetReal }); }
     catch (error) { if (!absent(error)) throw error; }
 
@@ -722,10 +719,8 @@ export class Workspaces {
       }
     }
     if (inside(sourceReal, targetReal) || inside(targetReal, sourceReal)) {
-      throw invalidArgument('Source and target cannot overlap.');
+      throw invalidClonePath(rawTarget, 'overlap');
     }
-    const clonedPath = workspaceRelativePath(relativeTo(root, targetReal));
-    if (clonedPath.split('/')[0].toLowerCase() === '.hikoo') throw invalidArgument('targetPath must stay outside .hikoo.');
     const existingClones = (document.clonedPaths ?? []).filter(entry => entry.path !== clonedPath);
     if (existingClones.length >= MAX_WORKSPACE_CLONED_PATHS)
       throw failedPrecondition('工作区的克隆来源记录已达上限。');
@@ -754,6 +749,6 @@ export class Workspaces {
     const clonedPaths = [...(latest.clonedPaths ?? []).filter(entry => entry.path !== clonedPath),
       { path: clonedPath, clonedFrom: sourceReal, clonedAt: new Date().toISOString() }];
     await writeWorkspaceFile(root, { ...latest, clonedPaths });
-    return { targetPath: normalizedTarget, ...res };
+    return { targetPath: targetRelative, ...res };
   }
 }

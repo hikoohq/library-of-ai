@@ -4,12 +4,12 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.tab.workspaces": { "zh-CN": "工作区", en: "Workspaces" },
   "library.tab.branches": { "zh-CN": "分支与副本", en: "Branches & CoW" },
   "library.tab.export": { "zh-CN": "导出与清理", en: "Export & Cleanup" },
-  "library.tab.historian": { "zh-CN": "忆庭与知识", en: "Knowledge & Docs" },
+  "library.tab.historian": { "zh-CN": "知识库与文档", en: "Knowledge & Docs" },
   "library.tab.identities": { "zh-CN": "身份", en: "Identities" },
   "library.tab.cliWorkbench": { "zh-CN": "CLI 工作台", en: "CLI Bench" },
   "library.tab.harnesses": { "zh-CN": "本机引擎", en: "Local Engines" },
   "library.tab.settings": { "zh-CN": "设置", en: "Settings" },
-  "library.nav.aria": { "zh-CN": "友AI之馆分区", en: "Library of AI sections" },
+  "library.nav.aria": { "zh-CN": "工作区分区", en: "Workspaces sections" },
 
   "library.pill.unsaved": { "zh-CN": "有未保存改动", en: "Unsaved changes" },
   "library.pill.effectSave": { "zh-CN": "保存后生效", en: "Applies on save" },
@@ -55,7 +55,7 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.action.bindGroup": { "zh-CN": "前往项目组绑定 ↗", en: "Link to Group ↗" },
   "library.action.openChat": { "zh-CN": "去如AI所书聊天 ↗", en: "Open Group Chat ↗" },
   "library.action.openHistorianBookmark": { "zh-CN": "在知识库书签配置 ↗", en: "Configure in Knowledge ↗" },
-  "library.action.openStandaloneHistorian": { "zh-CN": "前往忆庭与知识 →", en: "Open Knowledge & Docs →" },
+  "library.action.openStandaloneHistorian": { "zh-CN": "前往知识库与文档 →", en: "Open Knowledge & Docs →" },
   "library.action.adjustExcludes": { "zh-CN": "调整过滤规则", en: "Edit Excludes" },
   "library.action.startExport": { "zh-CN": "开始安全导出", en: "Start Safe Export" },
 
@@ -96,7 +96,7 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.ws.reposCount": { "zh-CN": "{count} 仓", en: "{count} repos" },
   "library.ws.ready": { "zh-CN": "就绪", en: "Ready" },
   "library.ws.activeCount": { "zh-CN": "{count} 活动", en: "{count} active" },
-  "library.ws.historianOn": { "zh-CN": "忆庭已开启", en: "Knowledge On" },
+  "library.ws.historianOn": { "zh-CN": "知识库已开启", en: "Knowledge On" },
   "library.ws.historianInheritOn": { "zh-CN": "继承全局 · 已开启", en: "Inherited · On" },
   "library.ws.historianInheritOff": { "zh-CN": "未开启（继承全局）", en: "Off (Inherited)" },
   "library.ws.historianOverrideOn": { "zh-CN": "已开启（工作区覆写）", en: "On (Workspace Override)" },
@@ -120,7 +120,7 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.ws.emptyNoneText": { "zh-CN": "点击右上角「新建」登记本地协作工作区。", en: "Click New above to register a local collaborative workspace." },
   "library.ws.listLoading": { "zh-CN": "正在读取工作区…", en: "Loading workspaces…" },
   "library.ws.detailLoading": { "zh-CN": "正在读取工作区详情…", en: "Loading workspace details…" },
-  "library.ws.detailEmptyTitle": { "zh-CN": "友AI之馆 · 工作区", en: "Library of AI · Workspaces" },
+  "library.ws.detailEmptyTitle": { "zh-CN": "工作区", en: "Workspaces" },
   "library.ws.detailEmptyText": { "zh-CN": "选择左侧工作区卡片即可查看与编辑根目录、登记仓、副本策略与导出过滤规则。", en: "Select a workspace on the left to inspect and edit its root path, repos, copy policy, and export excludes." },
 
   "library.subtab.aria": { "zh-CN": "工作区详情分区", en: "Workspace detail sections" },
@@ -128,7 +128,7 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.subtab.repos": { "zh-CN": "Git 仓库", en: "Git Repos" },
   "library.subtab.filesSessions": { "zh-CN": "目录与会话", en: "Files & Sessions" },
   "library.detail.sessionsCard": { "zh-CN": "活跃会话与快捷入口", en: "Active Sessions & Shortcuts" },
-  "library.detail.sessionsSub": { "zh-CN": "查看当前成员会话、项目组关联与忆庭配置入口。", en: "Inspect running sessions, group binding, and workspace shortcuts." },
+  "library.detail.sessionsSub": { "zh-CN": "查看当前成员会话、项目组关联与知识库配置入口。", en: "Inspect running sessions, group binding, and workspace shortcuts." },
   "library.detail.reposSub": { "zh-CN": "原地增删改登记仓库，原始目录始终保持原位；修改后点击底部「保存」统一生效。", en: "Edit registered Git repositories in place. Original folders stay untouched; click Save in the bottom bar to persist." },
   "library.detail.rootMissingLocked": { "zh-CN": "原工作区根目录无法访问，请先在「概览与清理」重绑根目录后再编辑此区块。", en: "Workspace root is inaccessible. Rebind the root path in Overview & Cleanup first." },
 
@@ -169,7 +169,7 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.detail.factRoot": { "zh-CN": "根目录", en: "Root Path" },
   "library.detail.factDesc": { "zh-CN": "简介", en: "Description" },
   "library.detail.factGroup": { "zh-CN": "项目组归属", en: "Group Binding" },
-  "library.detail.factHistorian": { "zh-CN": "工作区忆庭", en: "Workspace Knowledge" },
+  "library.detail.factHistorian": { "zh-CN": "工作区知识库", en: "Workspace Knowledge" },
   "library.detail.factClonePaths": { "zh-CN": "默认缓存目录", en: "Default Cache Paths" },
   "library.detail.factExcludes": { "zh-CN": "导出过滤规则", en: "Export Excludes" },
   "library.detail.unset": { "zh-CN": "未设置", en: "Not set" },
@@ -187,7 +187,7 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.create.title": { "zh-CN": "新建工作区", en: "New Workspace" },
   "library.create.sub": { "zh-CN": "原始 Git 仓库保持原位，仅在工作区根目录写入声明式登记。", en: "Source Git repositories stay in place; only declarative registration is written." },
   "library.create.guide": {
-    "zh-CN": "输入名称即自动在默认工作区目录下分配子目录，也可随时改选本地文件夹并顺手挂载代码仓库（原始代码保持原位，仅在工作区目录写入 .hikoo 登记信息）；创建后即可使用并行分支副本、安全导出与 AI 忆庭。",
+    "zh-CN": "输入名称即自动在默认工作区目录下分配子目录，也可随时改选本地文件夹并顺手挂载代码仓库（原始代码保持原位，仅在工作区目录写入 .hikoo 登记信息）；创建后即可使用并行分支副本、安全导出与 AI 知识库。",
     en: "Enter a name to allocate a subfolder under your default workspaces directory (or pick any folder) and optionally link Git repos (source files stay in place; only .hikoo metadata is written). Unlocks parallel branch copies, safe export, and AI Knowledge.",
   },
   "library.create.guideNoHistorian": {
@@ -213,7 +213,7 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.create.locked1Desc": { "zh-CN": "为多位 AI 成员检出互不干扰的独立分支目录，支持快速克隆与一键启动终端或桌面端。", en: "Check out isolated branch folders per AI member with fast cloning and one-click terminal or desktop launch." },
   "library.create.locked2Title": { "zh-CN": "缓存加速与安全导出", en: "Cache Reuse & Safe Export" },
   "library.create.locked2Desc": { "zh-CN": "自定义依赖缓存复用目录与导出排除规则，始终自动隔离登录凭据与浏览器资料。", en: "Configure cache reuse paths and export filters while automatically isolating credentials and browser data." },
-  "library.create.locked3Title": { "zh-CN": "AI 忆庭与三层知识库", en: "AI Knowledge & 3-Tier Docs" },
+  "library.create.locked3Title": { "zh-CN": "AI 知识库与三层文档", en: "AI Knowledge & 3-Tier Docs" },
   "library.create.locked3Desc": { "zh-CN": "从项目讨论与提交提炼结构化 Markdown 知识文档，按工作区/仓库/全局三层沉淀。", en: "Distill discussions and changes into structured Markdown across workspace, repo, and global tiers." },
 
   "library.branches.currentWs": { "zh-CN": "当前工作区", en: "Workspace" },
@@ -302,7 +302,7 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.status.endNote": { "zh-CN": "原有 Git 仓库保持原位", en: "Source Git repos stay in place" },
   "library.status.syncClock": { "zh-CN": "同步时间", en: "Synced" },
 
-  "library.guide.title": { "zh-CN": "友AI之馆 · 速查指引", en: "Library of AI · Quick Guide" },
+  "library.guide.title": { "zh-CN": "工作区 · 速查指引", en: "Workspaces · Quick Guide" },
   "library.guide.sub": {
     "zh-CN": "管理你的项目文件夹，给每个任务开独立的代码副本，并把项目知识整理成文档。",
     en: "Manage project folders, give each task its own code copy, and turn project knowledge into docs.",
@@ -330,14 +330,14 @@ const LIBRARY_MESSAGES: MessageBundle = {
   },
   "library.guide.s.wtAction": { "zh-CN": "前往分支与副本", en: "Open Branches" },
   "library.guide.s.histTitle": {
-    "zh-CN": "让 AI 忆庭整理项目知识",
+    "zh-CN": "让 AI 整理项目知识",
     en: "Let AI Knowledge write project notes",
   },
   "library.guide.s.histDetail": {
     "zh-CN": "挑出有价值的讨论或代码提交，让 AI 提炼成 Markdown 项目文档，方便以后查阅和复用。",
     en: "Pick key discussions or commits and have AI distill them into Markdown project docs you can look up and reuse later.",
   },
-  "library.guide.s.histAction": { "zh-CN": "前往忆庭与知识", en: "Open Knowledge & Docs" },
+  "library.guide.s.histAction": { "zh-CN": "前往知识库与文档", en: "Open Knowledge & Docs" },
   "library.guide.s.histActionEmbedded": { "zh-CN": "前往知识库书签 ↗", en: "Open Knowledge ↗" },
 
   "library.historian.l1Scope": { "zh-CN": "全局知识库 · ~/.hikoo/knowledge/", en: "Global Knowledge · ~/.hikoo/knowledge/" },
@@ -351,23 +351,23 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.historian.identitySearchPh": { "zh-CN": "搜索名称、我的标签或引擎…", en: "Search name, tags, or harness…" },
   "library.historian.identityDefaultDesc": { "zh-CN": "直接使用本机原生配置，无需新建身份", en: "Uses local native configuration directly" },
   "library.historian.saveIdentity": { "zh-CN": "保存默认身份", en: "Save Identity" },
-  "library.historian.savedIdentity": { "zh-CN": "已更新全局默认忆庭身份。", en: "Updated default global Knowledge identity." },
+  "library.historian.savedIdentity": { "zh-CN": "已更新全局默认知识库身份。", en: "Updated default global Knowledge identity." },
   "library.historian.sourceWs": { "zh-CN": "提炼素材来源", en: "Distill source" },
-  "library.historian.distillAction": { "zh-CN": "忆庭提炼…", en: "Distill…" },
-  "library.historian.distillTitle": { "zh-CN": "全局忆庭提炼（L1）", en: "Global Knowledge Distill (L1)" },
+  "library.historian.distillAction": { "zh-CN": "知识提炼…", en: "Distill…" },
+  "library.historian.distillTitle": { "zh-CN": "全局知识提炼（L1）", en: "Global Knowledge Distill (L1)" },
   "library.historian.distillEyebrow": { "zh-CN": "单维度全局沉淀 · 产物固定写入 ~/.hikoo/knowledge/", en: "Single-tier distillation · saves to ~/.hikoo/knowledge/" },
   "library.historian.sourceGroup": { "zh-CN": "{name} · 群聊记录与编号文档", en: "{name} · group chat & numbered docs" },
   "library.historian.sourceDocs": { "zh-CN": "{name} · docs/ 顶层 Markdown（编号优先）", en: "{name} · top-level docs/ Markdown" },
   "library.historian.sourceSummaryGroup": { "zh-CN": "来源：群聊记录与编号文档（产物写入全局知识库）", en: "Source: group chat & numbered docs (outputs to global knowledge)" },
   "library.historian.sourceSummaryDocs": { "zh-CN": "来源：工作区 docs/ 顶层 Markdown（产物写入全局知识库）", en: "Source: workspace docs/ Markdown (outputs to global knowledge)" },
   "library.historian.savedEntry": { "zh-CN": "已保存全局知识文档「{path}」。", en: "Saved global knowledge doc \"{path}\"." },
-  "library.historian.jobStarted": { "zh-CN": "已派发全局忆庭提炼任务…", en: "Dispatched global Knowledge distill job…" },
-  "library.historian.jobCancelled": { "zh-CN": "已取消本次忆庭提炼。", en: "Cancelled Knowledge distillation." },
+  "library.historian.jobStarted": { "zh-CN": "已派发全局知识提炼任务…", en: "Dispatched global Knowledge distill job…" },
+  "library.historian.jobCancelled": { "zh-CN": "已取消本次知识提炼。", en: "Cancelled Knowledge distillation." },
   "library.historian.savedAction": { "zh-CN": "在知识库中查看 →", en: "View in Knowledge Base →" },
   "library.historian.selectWsRequired": { "zh-CN": "请先选择工作区作为提炼素材来源。", en: "Select a workspace as the distillation source first." },
   "library.status.standaloneHint": { "zh-CN": "当前为独立窗口，请到主应用对应书签查看。", en: "Running in standalone mode; open the corresponding bookmark in the main app." },
-  "library.status.historianDone": { "zh-CN": "忆庭沉淀已完成，新增 {count} 份开放 Markdown 知识文档。", en: "Knowledge distillation completed with {count} new Markdown doc(s)." },
-  "library.status.historianFailed": { "zh-CN": "忆庭沉淀失败：{error}", en: "Knowledge distillation failed: {error}" },
+  "library.status.historianDone": { "zh-CN": "知识沉淀已完成，新增 {count} 份开放 Markdown 知识文档。", en: "Knowledge distillation completed with {count} new Markdown doc(s)." },
+  "library.status.historianFailed": { "zh-CN": "知识沉淀失败：{error}", en: "Knowledge distillation failed: {error}" },
 
   "library.confirm.discardCreateTitle": { "zh-CN": "放弃新建工作区草稿？", en: "Discard new workspace draft?" },
   "library.confirm.discardCreateText": { "zh-CN": "当前新建表单中已有未保存内容，离开将放弃草稿，确定继续吗？", en: "You have unsaved draft inputs. Leaving will discard them." },
@@ -381,7 +381,7 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.confirm.unregisterMissingTitle": { "zh-CN": "确认移除失效登记「{name}」？", en: "Remove stale registration \"{name}\"?" },
   "library.confirm.unregisterTitle": { "zh-CN": "确认取消工作区登记「{name}」？", en: "Unregister workspace \"{name}\"?" },
   "library.confirm.unregisterMissingText": { "zh-CN": "仅移除 ~/.hikoo/workspaces 中的失效登记，不会删除任何本机磁盘文件。", en: "Removes only the stale registration under ~/.hikoo/workspaces without deleting any local files." },
-  "library.confirm.unregisterText": { "zh-CN": "仅移除全局工作区登记，保留磁盘目录、.hikoo 数据与原始 Git 仓库；若仍绑定项目组，请先在「如AI所书」解绑项目组。", en: "Removes only the global workspace registration while keeping local folders, .hikoo data, and source Git repos. Unbind any linked group in As AI Has Written first." },
+  "library.confirm.unregisterText": { "zh-CN": "仅移除全局工作区登记，保留磁盘目录、.hikoo 数据与原始 Git 仓库；关联的多身份接力会话将随工作区移出列表而隐藏（历史数据仍保留在磁盘）；若仍绑定项目组，请先在「如AI所书」解绑项目组。", en: "Removes only the global workspace registration while keeping local folders, .hikoo data, and source Git repos. Linked relay sessions will be hidden once unregistered (their files stay on disk). Unbind any linked group in As AI Has Written first." },
   "library.confirm.unregisterBtn": { "zh-CN": "取消登记", en: "Unregister" },
 
   "library.err.alreadyExists": { "zh-CN": "工作区 ID 已存在", en: "Workspace ID already exists" },
@@ -397,10 +397,10 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.err.worktreeNotFound": { "zh-CN": "未找到可启动的 Git 工作树。", en: "Could not find the target Git worktree." },
   "library.err.historianNoGroup": { "zh-CN": "当前项目组暂无群聊消息或编号文档可提炼。", en: "No group messages or numbered docs available to distill yet." },
   "library.err.historianNoDocs": { "zh-CN": "当前工作区暂无可提炼内容，请先在工作区 docs/ 中放入 Markdown 文档再试。", en: "No distillable content yet; add Markdown docs in workspace docs/ first." },
-  "library.err.historianBusy": { "zh-CN": "忆庭正在沉淀中，请稍后再试。", en: "Knowledge distillation is currently running; please try again later." },
-  "library.err.historianUnavailable": { "zh-CN": "忆庭当前不可启动，请稍后重试。", en: "Knowledge distillation is currently unavailable; please try again later." },
-  "library.err.historianIdReq": { "zh-CN": "请先在忆庭配置中选择底层身份。", en: "Select an underlying identity in Knowledge settings first." },
-  "library.err.historianIdMissing": { "zh-CN": "配置的忆庭身份不存在，请重新选择。", en: "Configured Knowledge identity no longer exists; please pick another." },
+  "library.err.historianBusy": { "zh-CN": "知识库正在沉淀中，请稍后再试。", en: "Knowledge distillation is currently running; please try again later." },
+  "library.err.historianUnavailable": { "zh-CN": "知识库沉淀当前不可启动，请稍后重试。", en: "Knowledge distillation is currently unavailable; please try again later." },
+  "library.err.historianIdReq": { "zh-CN": "请先在知识库配置中选择底层身份。", en: "Select an underlying identity in Knowledge settings first." },
+  "library.err.historianIdMissing": { "zh-CN": "配置的知识库身份不存在，请重新选择。", en: "Configured Knowledge identity no longer exists; please pick another." },
   "library.err.historianNoRepos": { "zh-CN": "工作区尚未登记仓库。", en: "No repositories registered in this workspace." },
   "library.err.workspaceChanged": { "zh-CN": "工作区已变更，请重新操作。", en: "Workspace root changed; please retry." },
   "library.err.fileConflict": { "zh-CN": "文件已在外部被修改，请刷新最新内容后再保存。", en: "File was modified externally. Reload before saving." },
@@ -434,7 +434,7 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.overview.assocEmpty": { "zh-CN": "暂无自动识别的关联身份；绑定项目组或在此工作区使用身份开展会话后，将自动汇总并优先置顶。", en: "No linked identities detected yet. Bind a group or launch sessions here to pin them automatically." },
 
   "library.branches.subtabSub": { "zh-CN": "当前工作区 CoW 策略：{policy} · 为成员拉出独立 Git worktree 或对大资料执行零拷贝。", en: "Workspace CoW policy: {policy} · Create isolated Git worktrees or CoW clones." },
-  "library.branches.emptyNoReposSubtab": { "zh-CN": "该工作区尚未登记 Git 仓库，请先在「概览与仓库」添加仓库；大资料目录可直接点击右上角「大资料零拷贝…」。", en: "No Git repositories registered yet. Add one in Overview & Repos, or use CoW Clone above." },
+  "library.branches.emptyNoReposSubtab": { "zh-CN": "该工作区尚未登记 Git 仓库，请先在「概览与清理」添加仓库；大资料目录可直接点击右上角「大资料零拷贝…」。", en: "No Git repositories registered yet. Add one in Overview & Cleanup, or use CoW Clone above." },
   "library.branches.inspectPath": { "zh-CN": "详情", en: "Details" },
 
   "library.history.cardTitle": { "zh-CN": "工作区历史会话", en: "Workspace Session History" },
@@ -682,7 +682,7 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.branches.externTitle": { "zh-CN": "关联仓库外部孤儿 Worktree", en: "External Orphan Worktrees" },
   "library.branches.externReadOnly": { "zh-CN": "只读 · 不自动删除", en: "Read-only · Never auto-deleted" },
   "library.branches.externHint": {
-    "zh-CN": "以下 worktree 位于当前工作区外且不属于其他已登记工作区，此处仅只读提示路径，友AI之馆绝不会擅自删除外部目录。",
+    "zh-CN": "以下 worktree 位于当前工作区外且不属于其他已登记工作区，此处仅只读提示路径，工作区绝不会擅自删除外部目录。",
     en: "These linked worktrees belong to registered repos but live outside all registered workspaces. Paths are shown read-only and never deleted automatically.",
   },
 
@@ -835,7 +835,7 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.cleanup.cat.otherFiles": { "zh-CN": "其他根目录文件", en: "Other Root Files" },
   "library.cleanup.catSub.otherFiles": { "zh-CN": "工作区根下其余普通文件与目录，默认保留，可按需勾选移入废纸篓。", en: "Other top-level files and folders; preserved by default unless manually checked." },
   "library.cleanup.cat.chatArchive": { "zh-CN": "聊天归档与工作区元数据（.hikoo/）", en: "Chat Archive & Metadata (.hikoo/)" },
-  "library.cleanup.catSub.chatArchive": { "zh-CN": "默认明确保留，清理后仍可在侧栏与友AI之馆回看完整历史；勾选移入废纸篓将同时取消本工作区登记。", en: "Preserved by default so history stays searchable; moving .hikoo/ to Trash also unregisters this workspace." },
+  "library.cleanup.catSub.chatArchive": { "zh-CN": "默认明确保留，清理后仍可在侧栏与工作区回看完整历史；勾选移入废纸篓将同时取消本工作区登记。", en: "Preserved by default so history stays searchable; moving .hikoo/ to Trash also unregisters this workspace." },
   "library.cleanup.itemCount": { "zh-CN": "{count} 项", en: "{count} item(s)" },
   "library.cleanup.coveredByParent": { "zh-CN": "随父项一并清理（不重复计体积）", en: "Included with parent (not double-counted)" },
   "library.cleanup.docsTracked": { "zh-CN": "已随 Git 跟踪", en: "Tracked in Git" },
@@ -868,14 +868,14 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.cleanup.prunedRepos": { "zh-CN": "已同步清理 {count} 条失效仓库登记：{ids}", en: "Pruned {count} removed repo entry(s): {ids}" },
   "library.cleanup.emptyAll": { "zh-CN": "当前工作区目录很干净，没有需要清理的条目。", en: "This workspace is clean with nothing to reclaim." },
   "library.cleanup.unregisterZoneLabel": { "zh-CN": "仅取消登记（不动磁盘任何文件）", en: "Unregister Only (keeps all local files)" },
-  "library.cleanup.unregisterBoundHint": { "zh-CN": "当前工作区绑定了项目组，请先在如AI所书解绑后再取消登记。", en: "Linked to a project group — unlink it in As AI Has Written first." },
-  "library.cleanup.unregisterFreeHint": { "zh-CN": "仅从友AI之馆登记表移出，工作区目录、代码仓与 .hikoo/ 均保留在磁盘。", en: "Removes only the registration record; folder, repos, and .hikoo/ stay on disk." },
+  "library.cleanup.unregisterBoundHint": { "zh-CN": "当前工作区绑定了项目组，请先在项目组中解绑后再取消登记。", en: "Linked to a project group — unlink it in Groups first." },
+  "library.cleanup.unregisterFreeHint": { "zh-CN": "仅从工作区登记表移出，工作区目录、代码仓与 .hikoo/ 均保留在磁盘。", en: "Removes only the registration record; folder, repos, and .hikoo/ stay on disk." },
   "library.reason.EXTERNAL_MOUNT": { "zh-CN": "外部挂载仓由原位置管理。", en: "Externally mounted repository is managed at its original location." },
   "library.reason.HAS_OTHER_WORKTREES": { "zh-CN": "该仓库还有其他 Git 工作树。", en: "This repository has other Git worktrees." },
   "library.reason.GROUP_ACTIVE": { "zh-CN": "请先暂停或结项关联项目组。", en: "Pause or complete the linked project group first." },
   "library.reason.ACTIVE_SESSION": { "zh-CN": "有活跃或待启动会话正在使用该路径。", en: "An active or pending session is using this path." },
   "library.reason.RELAY_ACTIVE": { "zh-CN": "有活跃的多身份接力会话正在使用该工作区。", en: "An active relay thread is using this workspace." },
-  "library.reason.HISTORIAN_BUSY": { "zh-CN": "忆庭后台任务正在运行，暂不可操作。", en: "Knowledge background task is currently running." },
+  "library.reason.HISTORIAN_BUSY": { "zh-CN": "知识库后台任务正在运行，暂不可操作。", en: "Knowledge background task is currently running." },
   "library.reason.WORKTREE_LOCKED": { "zh-CN": "该 Git 工作树已锁定或正在被会话使用。", en: "This Git worktree is locked or currently in use." },
   "library.reason.PROTECTED_PATH": {
     "zh-CN": "受保护路径或用户原始仓库，禁止在此移入废纸篓。",
@@ -886,7 +886,7 @@ const LIBRARY_MESSAGES: MessageBundle = {
     en: "Select target project folder(s) or leave blank for an empty workspace. Defaults to an isolated CoW copy without modifying original directories.",
   },
   "library.create.guideInverted": {
-    "zh-CN": "先选择 1 个或多个目标项目/代码目录（也可留空直接创建空白工作区）。默认通过系统零拷贝在 Hikoo 托管目录创建隔离副本，安全保护原目录；创建后即可使用并行分支副本、安全导出与 AI 忆庭。",
+    "zh-CN": "先选择 1 个或多个目标项目/代码目录（也可留空直接创建空白工作区）。默认通过系统零拷贝在 Hikoo 托管目录创建隔离副本，安全保护原目录；创建后即可使用并行分支副本、安全导出与 AI 知识库。",
     en: "Choose one or more target project folders (or leave empty for a blank workspace). Hikoo creates an isolated CoW copy by default so your original directory stays untouched; parallel worktrees, safe exports, and AI Knowledge unlock right after creation.",
   },
   "library.create.guideNoHistorianInverted": {
@@ -928,8 +928,8 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.ws.tagsOverLimit": { "zh-CN": "最多保存 32 个标签，请先移除多余项。", en: "At most 32 tags can be saved. Remove extra tags first." },
   "library.ws.tagsTooLong": { "zh-CN": "存在超过 40 字的标签，请先移除后再保存。", en: "Some tags exceed 40 characters. Remove them before saving." },
   "library.confirm.discardHistorianText": {
-    "zh-CN": "当前默认忆庭身份设置尚未保存，离开将放弃修改，确定继续吗？",
-    en: "Your default Historian identity change has not been saved. Leaving will discard it. Continue?",
+    "zh-CN": "当前默认知识库身份设置尚未保存，离开将放弃修改，确定继续吗？",
+    en: "Your default Knowledge identity change has not been saved. Leaving will discard it. Continue?",
   },
   "library.services.rangeErrBoth": {
     "zh-CN": "起始端口与结束端口需同时填写，或全部留空使用默认池。",
@@ -946,6 +946,152 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.detail.rootMustAbsolute": {
     "zh-CN": "工作区根目录必须为完整绝对路径。",
     en: "Workspace root folder must be an absolute path.",
+  },
+  "library.err.invalidBranchName": {
+    "zh-CN": "Git 分支名称不合法，请避免空格、控制字符、「..」、「@{」或以「-」/「/」/「.」开头或结尾。",
+    en: "Invalid Git branch name. Avoid spaces, control characters, \"..\", \"@{\", or leading/trailing \"-\", \"/\", or \".\".",
+  },
+  "library.err.gitBranchExists": {
+    "zh-CN": "同名 Git 分支已存在，请更换其他分支名称后再试。",
+    en: "A Git branch with this name already exists. Choose a different branch name and try again.",
+  },
+  "library.err.invalidClonePath": {
+    "zh-CN": "目标相对路径无效：必须为工作区内的相对路径，且不能包含「..」或指向 .hikoo / .git 目录。",
+    en: "Invalid relative path: must stay inside the workspace and cannot contain \"..\" or target .hikoo / .git.",
+  },
+  "library.err.nameTooLong": {
+    "zh-CN": "工作区名称不能超过 120 个字符，请精简后再试。",
+    en: "Workspace name cannot exceed 120 characters. Shorten it and try again.",
+  },
+  "library.create.nameTooLong": {
+    "zh-CN": "工作区名称不能超过 120 个字符。",
+    en: "Workspace name must be 120 characters or fewer.",
+  },
+  "library.create.pendingTargetPath": {
+    "zh-CN": "目录输入框中尚有未添加的路径「{path}」，请先点击「添加」将其纳入目标目录，或清空后再创建工作区。",
+    en: "The folder input still contains an un-added path “{path}”. Click Add to include it, or clear the input before creating a workspace.",
+  },
+  "library.create.defaultDirFailed": {
+    "zh-CN": "默认工作区目录（{dir}）当前不可用或无写入权限：{reason}。请前往「设置 → 常规与对话」修改默认工作区目录，或在上方展开改选本次存放位置。",
+    en: "Default workspaces folder ({dir}) is unavailable or not writable: {reason}. Update it in Settings → General & Chat, or override the storage folder above.",
+  },
+  "library.create.goSettings": {
+    "zh-CN": "前往设置修改",
+    en: "Open Settings",
+  },
+  "library.export.refreshEntries": {
+    "zh-CN": "刷新清单",
+    en: "Refresh List",
+  },
+  "library.export.removedStale": {
+    "zh-CN": "清单已同步更新，以下不再存在的目录已自动取消勾选：{items}",
+    en: "Export list refreshed. Removed entries that no longer exist: {items}",
+  },
+  "library.export.excludesDirtyWarn": {
+    "zh-CN": "上方「导出排除规则」存在未保存修改。现在导出将沿用上次已保存的旧规则，可能会多带出文件；建议先点击底部「保存」后再导出。",
+    en: "Export exclusion rules have unsaved edits above. Exporting now will use the previously saved rules and may include unwanted files. Save your changes first.",
+  },
+  "library.export.excludesDirtyTitle": {
+    "zh-CN": "导出排除规则尚未保存",
+    en: "Unsaved Export Exclusion Rules",
+  },
+  "library.export.excludesDirtyText": {
+    "zh-CN": "你已修改导出排除规则但尚未保存，现在执行导出将按已保存的旧规则运行，可能多带出敏感或不需要的文件。本次不会自动保存工作区的其他未保存改动。",
+    en: "Your export exclusion edits are not saved yet. Continuing will export using the previously saved rules and may include extra files. Other unsaved workspace edits will not be saved automatically.",
+  },
+  "library.export.excludesDirtyBack": {
+    "zh-CN": "先返回保存排除规则（推荐）",
+    en: "Go Back & Save Rules (Recommended)",
+  },
+  "library.export.excludesDirtyProceed": {
+    "zh-CN": "仍按已保存旧规则导出",
+    en: "Export With Saved Rules Anyway",
+  },
+  "library.files.externalChangedDirty": {
+    "zh-CN": "「{name}」已在外部被修改；为保护你的未保存改动未自动覆盖，可点击「刷新最新内容」重新载入。",
+    en: "“{name}” changed on disk. Your unsaved edits were kept — click Reload Latest to discard edits and load the new version.",
+  },
+  "library.files.dirtyLabelWithFile": {
+    "zh-CN": "文件编辑（{name}）",
+    en: "File Editor ({name})",
+  },
+  "library.dirty.configAndFile": {
+    "zh-CN": "{config}与文件编辑（{name}）",
+    en: "{config} & File Editor ({name})",
+  },
+  "library.confirm.discardSourceTitle": {
+    "zh-CN": "放弃「{label}」未保存改动？",
+    en: "Discard unsaved changes in “{label}”?",
+  },
+  "library.confirm.discardSourceText": {
+    "zh-CN": "当前「{label}」存在未保存改动，离开将丢失这些修改，确定继续吗？",
+    en: "You have unsaved changes in “{label}”. Leaving will discard them. Continue?",
+  },
+  "library.branches.needRepoTip": {
+    "zh-CN": "请先在「概览与清理」登记至少一个 Git 仓库",
+    en: "Register at least one Git repository in Overview & Cleanup first",
+  },
+  "library.branches.goAddRepo": {
+    "zh-CN": "前往「概览与清理」添加仓库",
+    en: "Add Repo in Overview & Cleanup",
+  },
+  "library.git.invalidBranchName": {
+    "zh-CN": "Git 分支名称不合法：不能包含空格、「..」、「@{」或特殊符号，也不能以「-」/「/」/「.」开头或结尾。",
+    en: "Invalid Git branch name: cannot contain spaces, \"..\", \"@{\", special characters, or start/end with \"-\", \"/\", or \".\".",
+  },
+  "library.git.invalidClonePath": {
+    "zh-CN": "缓存目录「{path}」无效：必须是工作区内相对路径，且不能包含「..」或指向 .hikoo / .git。",
+    en: "Invalid cache path “{path}”: must be a relative path inside the workspace and cannot contain \"..\" or target .hikoo / .git.",
+  },
+  "library.clone.eyebrow": {
+    "zh-CN": "大资料零拷贝 · 工作区",
+    en: "CoW Data Clone · Workspaces",
+  },
+  "library.clone.title": {
+    "zh-CN": "零拷贝资料到「{name}」",
+    en: "CoW Clone Data into “{name}”",
+  },
+  "library.clone.close": { "zh-CN": "关闭", en: "Close" },
+  "library.clone.submit": { "zh-CN": "创建副本", en: "Create Copy" },
+  "library.clone.infoCopy": {
+    "zh-CN": "当前工作区策略为「{policy}」，本次将执行标准复制且绝不覆盖已有目录。",
+    en: "Workspace policy is “{policy}”. Standard file copy will be used and existing directories will never be overwritten.",
+  },
+  "library.clone.infoAuto": {
+    "zh-CN": "优先通过文件系统写时复制（macOS APFS / Linux reflink）为大资料目录建可写副本；若卷不支持或跨卷，将透明降级为普通复制并提示，绝不覆盖已有目录。",
+    en: "Uses copy-on-write cloning (macOS APFS / Linux reflink) when available and transparently falls back to standard copy across volumes without overwriting existing directories.",
+  },
+  "library.clone.sourceLabel": { "zh-CN": "源资料目录", en: "Source Data Directory" },
+  "library.clone.sourceRequired": { "zh-CN": "请先选择源资料目录。", en: "Please choose a source data directory." },
+  "library.clone.sourceChooseTitle": { "zh-CN": "选择要零拷贝的大资料目录", en: "Choose Data Directory to Clone" },
+  "library.clone.sourcePh": { "zh-CN": "选择本地大资料或数据集目录", en: "Pick a local dataset or data folder" },
+  "library.clone.sourceChooseBtn": { "zh-CN": "选择源目录…", en: "Choose Source…" },
+  "library.clone.targetLabel": { "zh-CN": "工作区内目标相对路径", en: "Target Relative Path in Workspace" },
+  "library.clone.targetHint": {
+    "zh-CN": "落盘在当前工作区根目录下，不能填绝对路径、「..」或指向 .hikoo / .git 及已存在的目录。",
+    en: "Created under the workspace root. Absolute paths, \"..\", .hikoo / .git, and existing folders are not allowed.",
+  },
+  "library.clone.targetRequired": { "zh-CN": "请填写工作区内目标相对路径。", en: "Please enter a target relative path." },
+  "library.clone.targetPh": { "zh-CN": "例如 materials/dataset", en: "e.g. materials/dataset" },
+  "library.clone.errAbsolute": {
+    "zh-CN": "目标路径必须是工作区内的相对路径（例如 materials/dataset），不能填写绝对路径。",
+    en: "Target path must be a relative path inside the workspace (e.g. materials/dataset), not an absolute path.",
+  },
+  "library.clone.errEscape": {
+    "zh-CN": "目标路径不能包含「..」或指向当前目录「.」。",
+    en: "Target path cannot contain \"..\" or point to \".\".",
+  },
+  "library.clone.errReserved": {
+    "zh-CN": "目标路径不能指向保留目录 .hikoo 或 .git。",
+    en: "Target path cannot target reserved directories .hikoo or .git.",
+  },
+  "library.err.cleanupBlocked": {
+    "zh-CN": "工作区暂时无法清理，因为还有未结束的会话或未保存的改动（{items}）。请先停止相关会话、提交或处理改动后，再点「重新检查」。",
+    en: "Workspace cannot be cleaned up yet because active sessions or unsaved changes remain ({items}). Stop sessions or resolve changes and click Rescan.",
+  },
+  "library.sandbox.errProtectedPath": {
+    "zh-CN": "「{path}」属于系统根目录或受保护敏感目录（如 /、/Volumes、~/.hikoo 等），不允许加入额外写入白名单。",
+    en: "“{path}” is a protected system root or sensitive folder (such as /, /Volumes, or ~/.hikoo) and cannot be added to the writable whitelist.",
   },
 };
 

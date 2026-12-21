@@ -1,9 +1,35 @@
-import { invalidArgument } from '@hikoo-core/ai-law-contracts';
-import { checkId } from '@hikoo-core/ai-scroll-spec';
+import { posix, win32 } from 'node:path';
+import { invalidArgument, isVortexError } from '@hikoo-core/ai-law-contracts';
+import { checkId, workspaceRelativePath } from '@hikoo-core/ai-scroll-spec';
 import { isPathWithin } from '@hikoo-core/ai-tide-core';
 
 export const absent = (e: unknown) => (e as NodeJS.ErrnoException).code === 'ENOENT';
 export const inside = (root: string, path: string): boolean => isPathWithin(root, path);
+
+export function invalidClonePath(path: unknown, reason: string) {
+  return invalidArgument('Invalid or forbidden clone path.', { code: 'INVALID_CLONE_PATH', path, reason });
+}
+
+/** Validate a clone path while reporting the original input if its resolved location is invalid. */
+export function checkCloneTargetPath(input: unknown, resolvedRelative?: string): string {
+  if (typeof input !== 'string') throw invalidClonePath(input ?? null, 'type');
+  const target = resolvedRelative ?? input.trim();
+  if (!target) throw invalidClonePath(input, 'empty');
+  if (win32.isAbsolute(target) || /^[a-z]:/i.test(target) || (resolvedRelative === undefined && target.startsWith('~'))) {
+    throw invalidClonePath(input, 'absolute');
+  }
+  const parts = target.split(/[\\/]/);
+  if (parts.includes('..')) throw invalidClonePath(input, 'escape');
+  if (parts.some(part => /^\.(?:hikoo|git)$/i.test(part))) throw invalidClonePath(input, 'reserved');
+  const path = resolvedRelative ?? posix.normalize(parts.join('/')).replace(/\/$/, '');
+  if (path === '.') throw invalidClonePath(input, 'empty');
+  try {
+    return workspaceRelativePath(path);
+  } catch (error) {
+    if (isVortexError(error) && error.code === 'INVALID_ARGUMENT') throw invalidClonePath(input, 'invalid-character');
+    throw error;
+  }
+}
 
 export function id(value: unknown): string {
   try { return checkId(value); } catch { throw invalidArgument('Invalid resource ID.'); }

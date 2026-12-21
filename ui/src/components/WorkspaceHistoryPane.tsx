@@ -406,7 +406,7 @@ export const WorkspaceHistoryPane = memo(function WorkspaceHistoryPane({
     return (
       <Notice
         tone="warn"
-        text={t("library.detail.rootMissingLocked", "原工作区根目录无法访问，请先在「概览与仓库」重绑根目录后再查看历史会话。")}
+        text={t("library.detail.rootMissingLocked", "原工作区根目录无法访问，请先在「概览与清理」重绑根目录后再查看历史会话。")}
       />
     );
   }

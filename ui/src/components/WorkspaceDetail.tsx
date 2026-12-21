@@ -48,6 +48,7 @@ function pathBasename(rawPath: string): string {
   return trimmed.split(/[\\/]/).filter(Boolean).at(-1) ?? "";
 }
 import { t } from "../i18n.js";
+import { validateWorkspaceName } from "../library-validation.js";
 import {
   cowPolicyLabel,
   errorText,
@@ -271,6 +272,7 @@ export function WorkspaceDetail({
   const bridge = useUiBridge();
   const idPrefix = useId();
   const uidRef = useRef(1);
+  const repoUidByPersistedIdRef = useRef<Map<string, number>>(new Map());
   const overviewCardRef = useRef<HTMLDivElement | null>(null);
   const reposCardRef = useRef<HTMLDivElement | null>(null);
   const sandboxCardRef = useRef<HTMLDivElement | null>(null);
@@ -293,6 +295,7 @@ export function WorkspaceDetail({
     seq: number;
   } | null>(null);
   const [filesEditorDirty, setFilesEditorDirty] = useState(false);
+  const [filesDirtyPath, setFilesDirtyPath] = useState<string | null>(null);
   const [servicesModalDirty, setServicesModalDirty] = useState(false);
   const [servicesSummary, setServicesSummary] = useState<WorkspaceServicesSummary | null>(null);
   const [loadedPortRange, setLoadedPortRange] = useState<{ workspaceId: string; range?: WorkspacePortRange } | null>(null);
@@ -363,7 +366,9 @@ export function WorkspaceDetail({
     setCleanupError(null);
     setCleanupLoading(false);
     setFilesEditorDirty(false);
+    setFilesDirtyPath(null);
     setServicesModalDirty(false);
+    repoUidByPersistedIdRef.current.clear();
     setServicesSummary(null);
     setLoadedPortRange(null);
     servicesSummarySeqRef.current += 1;
@@ -429,6 +434,15 @@ export function WorkspaceDetail({
   const needsCleanupInspect =
     !detail.rootMissing && (subTab === "overview" || subTab === "branches");
 
+  const lastOverviewRefreshRef = useRef<{ id: string; subTab: WorkspaceSubTabId }>({ id: detail.id, subTab });
+  useEffect(() => {
+    const prev = lastOverviewRefreshRef.current;
+    lastOverviewRefreshRef.current = { id: detail.id, subTab };
+    if (!detail.rootMissing && subTab === "overview" && (prev.subTab !== "overview" || prev.id !== detail.id)) {
+      onRefresh();
+    }
+  }, [detail.id, detail.rootMissing, onRefresh, subTab]);
+
   useEffect(() => {
     if (!needsCleanupInspect) return;
     if (inspectLoadedWsRef.current === detail.id) return;
@@ -488,15 +502,22 @@ export function WorkspaceDetail({
       cowPolicy: detail.workspace.cowPolicy ?? "auto",
       clonePathsText: (detail.workspace.defaultClonePaths ?? []).join(", "),
       excludesText: (detail.workspace.exportExcludes ?? []).join(", "),
-      repos: detail.workspace.repos.map((r) => ({
-        uid: uidRef.current++,
-        persistedId: r.id,
-        id: r.id,
-        path: r.path,
-        defaultBranch: r.defaultBranch ?? "",
-        origin: r.origin === "cloned" || r.origin === "mounted" ? r.origin : undefined,
-        clonedFrom: typeof r.clonedFrom === "string" ? r.clonedFrom : undefined,
-      })),
+      repos: detail.workspace.repos.map((r) => {
+        let uid = repoUidByPersistedIdRef.current.get(r.id);
+        if (uid === undefined) {
+          uid = uidRef.current++;
+          repoUidByPersistedIdRef.current.set(r.id, uid);
+        }
+        return {
+          uid,
+          persistedId: r.id,
+          id: r.id,
+          path: r.path,
+          defaultBranch: r.defaultBranch ?? "",
+          origin: r.origin === "cloned" || r.origin === "mounted" ? r.origin : undefined,
+          clonedFrom: typeof r.clonedFrom === "string" ? r.clonedFrom : undefined,
+        };
+      }),
       sandbox: {
         enabled: policy?.enabled ?? true,
         extraWritePaths: [...(policy?.extraWritePaths ?? [])],
@@ -569,6 +590,10 @@ export function WorkspaceDetail({
   const basicDirty = !sameBasic(pageDraft.draft, pageDraft.baseline, rootMissing);
   const tagsDirty = !sameList(pageDraft.draft.userTags, pageDraft.baseline.userTags);
   const cowDirty = !rootMissing && !sameCow(pageDraft.draft, pageDraft.baseline);
+  const excludesDirty =
+    !rootMissing &&
+    JSON.stringify(parsePathList(pageDraft.draft.excludesText)) !==
+      JSON.stringify(parsePathList(pageDraft.baseline.excludesText));
   const reposDirty = !rootMissing && !sameRepoRows(pageDraft.draft.repos, pageDraft.baseline.repos);
   const sandboxDirty = !rootMissing && !sameSandbox(pageDraft.draft.sandbox, pageDraft.baseline.sandbox);
   const portRangeDirty = !rootMissing && !samePortRangeDraft(pageDraft.draft.portRange, pageDraft.baseline.portRange);
@@ -582,14 +607,25 @@ export function WorkspaceDetail({
   const anyDirty = pageConfigDirty || filesEditorDirty || servicesModalDirty;
 
   useEffect(() => {
-    const label =
-      (portRangeDirty || servicesModalDirty) && !overviewConfigDirty && !filesEditorDirty
+    const fileBaseName = filesDirtyPath ? filesDirtyPath.split("/").pop() || filesDirtyPath : "";
+    const fileLabel = fileBaseName
+      ? t("library.files.dirtyLabelWithFile", "文件编辑（{name}）", { name: fileBaseName })
+      : t("library.files.dirtyLabel", "文件编辑");
+    const configLabel =
+      (portRangeDirty || servicesModalDirty) && !overviewConfigDirty
         ? t("library.dirty.services", "服务与端口配置")
-        : filesEditorDirty && !pageConfigDirty
-          ? t("library.files.dirtyLabel", "文件编辑")
-          : t("library.dirty.workspaceConfig", "工作区配置");
+        : t("library.dirty.workspaceConfig", "工作区配置");
+    const label =
+      filesEditorDirty && !pageConfigDirty && !servicesModalDirty
+        ? fileLabel
+        : filesEditorDirty && (pageConfigDirty || servicesModalDirty)
+          ? t("library.dirty.configAndFile", "{config}与文件编辑（{name}）", {
+              config: configLabel,
+              name: fileBaseName || t("library.files.dirtyLabel", "文件编辑"),
+            })
+          : configLabel;
     onDirtyChange?.(anyDirty, label);
-  }, [anyDirty, filesEditorDirty, overviewConfigDirty, pageConfigDirty, portRangeDirty, servicesModalDirty, onDirtyChange]);
+  }, [anyDirty, filesDirtyPath, filesEditorDirty, locale, overviewConfigDirty, pageConfigDirty, portRangeDirty, servicesModalDirty, onDirtyChange]);
 
   useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 
@@ -675,12 +711,20 @@ export function WorkspaceDetail({
     if (!pageConfigDirty) return [];
     const issues: PageSaveValidationIssue[] = [];
     const snap = pageDraft.draft;
-    if (basicDirty && !snap.name.trim()) {
+    const nameIssue = basicDirty ? validateWorkspaceName(snap.name) : null;
+    if (nameIssue === "empty") {
       issues.push({
         fieldId: `${idPrefix}-name`,
         tabId: "overview",
         label: t("library.detail.fieldName", "工作区名称"),
         message: t("library.create.nameRequired", "请填写工作区名称。"),
+      });
+    } else if (nameIssue === "too_long") {
+      issues.push({
+        fieldId: `${idPrefix}-name`,
+        tabId: "overview",
+        label: t("library.detail.fieldName", "工作区名称"),
+        message: t("library.create.nameTooLong", "工作区名称不能超过 120 个字符。"),
       });
     }
     if (rootPathIssueMessage) {
@@ -825,7 +869,7 @@ export function WorkspaceDetail({
       if (sameWorkspacePageDraft(latestDraftRef.current, snap, Boolean(updated.rootMissing))) {
         pageDraft.replace(nextServer);
       } else {
-        pageDraft.commit(nextServer, workspaceId);
+        pageDraft.commit(nextServer, workspaceId, snap);
       }
       setBasicSubmitAttempted(false);
       setReposSubmitAttempted(false);
@@ -856,9 +900,13 @@ export function WorkspaceDetail({
     setSaveError(null);
     setPortRangeError(null);
 
-    if (basicDirty && !snap.name.trim()) {
+    const nameIssue = basicDirty ? validateWorkspaceName(snap.name) : null;
+    if (nameIssue === "empty" || nameIssue === "too_long") {
       setBasicSubmitAttempted(true);
-      const msg = t("library.create.nameRequired", "请填写工作区名称。");
+      const msg =
+        nameIssue === "too_long"
+          ? t("library.create.nameTooLong", "工作区名称不能超过 120 个字符。")
+          : t("library.create.nameRequired", "请填写工作区名称。");
       setSaveError(msg);
       toast.push({ tone: "error", text: msg });
       jumpToOverviewCard("basic");
@@ -1066,7 +1114,7 @@ export function WorkspaceDetail({
             ? t("library.ws.historianInheritOff", "未开启（继承全局）")
             : t("library.ws.historianOverrideOff", "未开启（工作区覆写）")
       : cfg?.enabled
-        ? t("library.ws.historianOn", "忆庭已开启")
+        ? t("library.ws.historianOn", "知识库已开启")
         : t("library.detail.unset", "未设置");
     return cfg?.enabled && actor ? `${statusLabel} · ${actor}` : statusLabel;
   })();
@@ -1211,10 +1259,14 @@ export function WorkspaceDetail({
             detail={detail}
             focusDocsSeq={focusDocsSeq}
             refreshSignal={filesRefreshSeq}
-            onDirtyChange={setFilesEditorDirty}
+            onDirtyChange={(dirty, filePath) => {
+              setFilesEditorDirty(dirty);
+              setFilesDirtyPath(dirty ? (filePath ?? null) : null);
+            }}
             onGoRebindRoot={handleGoRebindRoot}
             onUnregister={onUnregister}
             onWorkspaceChanged={handleRefreshAll}
+            onRefreshEntries={onRefresh}
             onStatus={onStatus}
           />
         </ConfigSubTabPanel>
@@ -1374,7 +1426,7 @@ export function WorkspaceDetail({
                 ...(isHistorianFeatureEnabled()
                   ? [
                       {
-                        label: t("library.detail.factHistorian", "工作区忆庭"),
+                        label: t("library.detail.factHistorian", "工作区知识库"),
                         value: (
                           <div className="library-group-nav">
                             <span>{historianSummary}</span>
@@ -1382,7 +1434,7 @@ export function WorkspaceDetail({
                               <Button size="small" variant="quiet" onClick={onOpenHistorian}>
                                 {embedded
                                   ? t("library.action.openHistorianBookmark", "在知识库书签配置 ↗")
-                                  : t("library.action.openStandaloneHistorian", "前往忆庭与知识 →")}
+                                  : t("library.action.openStandaloneHistorian", "前往知识库与文档 →")}
                               </Button>
                             )}
                           </div>
@@ -1401,7 +1453,10 @@ export function WorkspaceDetail({
               inspect={cleanupInspect}
               loading={cleanupLoading}
               error={cleanupError}
-              onRefreshInspect={() => void loadCleanupInspect(detail.id)}
+              onRefreshInspect={() => {
+                onRefresh();
+                void loadCleanupInspect(detail.id);
+              }}
               onAfterCleanup={handleRefreshAll}
               onBeforeArchiveCleanup={onBeforeArchiveCleanup}
               onArchiveCleanupAborted={onArchiveCleanupAborted}
@@ -1597,9 +1652,11 @@ export function WorkspaceDetail({
                   required
                   reserveMessageSlot
                   error={
-                    basicSubmitAttempted && !pageDraft.draft.name.trim()
-                      ? t("library.create.nameRequired", "请填写工作区名称。")
-                      : undefined
+                    validateWorkspaceName(pageDraft.draft.name) === "too_long"
+                      ? t("library.create.nameTooLong", "工作区名称不能超过 120 个字符。")
+                      : basicSubmitAttempted && !pageDraft.draft.name.trim()
+                        ? t("library.create.nameRequired", "请填写工作区名称。")
+                        : undefined
                   }
                 >
                   <input
@@ -1607,7 +1664,12 @@ export function WorkspaceDetail({
                     className="sp-input"
                     value={pageDraft.draft.name}
                     required
-                    aria-invalid={basicSubmitAttempted && !pageDraft.draft.name.trim() ? "true" : undefined}
+                    aria-invalid={
+                      validateWorkspaceName(pageDraft.draft.name) === "too_long" ||
+                      (basicSubmitAttempted && !pageDraft.draft.name.trim())
+                        ? "true"
+                        : undefined
+                    }
                     onChange={(e) => pageDraft.patchDraft({ name: e.target.value })}
                   />
                 </Field>
@@ -1718,9 +1780,11 @@ export function WorkspaceDetail({
           <div ref={exportCardRef}>
             <WorkspaceExportCard
               detail={detail}
+              excludesDirty={excludesDirty}
               onEditExcludes={() => {
                 cowCardRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
               }}
+              onRefreshEntries={onRefresh}
               onExported={onExported}
             />
           </div>
@@ -1745,6 +1809,7 @@ export function WorkspaceDetail({
             externLoading={cleanupLoading && !cleanupInspect}
             externError={cleanupErrorText ?? undefined}
             onGoRebindRoot={handleGoRebindRoot}
+            onGoOverviewRepos={() => jumpToOverviewCard("repos")}
             onRefresh={handleRefreshAll}
             onBranch={onBranch}
             onWorktree={onWorktree}
@@ -1785,6 +1850,7 @@ export function WorkspaceDetail({
         canSave={!saving}
         dirtySections={dirtySections}
         validationIssues={validationIssues}
+        conflictedKeys={pageDraft.conflictedKeys}
         onSwitchTab={(tabId) => setSubTab(tabId as WorkspaceSubTabId)}
         errorText={saveError}
         changeToken={pageDraft.changeToken}

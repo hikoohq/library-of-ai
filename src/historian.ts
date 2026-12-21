@@ -207,7 +207,7 @@ export class Historian {
 
   requireFeatureEnabled() {
     if (!isHistorianFeatureEnabled(this.historianMode))
-      throw failedPrecondition('忆庭功能即将上线，当前暂未开放。', { code: HISTORIAN_COMING_SOON_CODE });
+      throw failedPrecondition('知识沉淀功能即将上线，当前暂未开放。', { code: HISTORIAN_COMING_SOON_CODE });
   }
 
   private draftFile(jobId: string) {
@@ -234,7 +234,7 @@ export class Historian {
 
   suspend(workspaceId: string): void {
     if (this.isRunning(workspaceId))
-      throw failedPrecondition('忆庭正在沉淀，请稍后清理。', { code: 'HISTORIAN_BUSY' });
+      throw failedPrecondition('知识沉淀正在运行，请稍后清理。', { code: 'HISTORIAN_BUSY' });
     this.suspended.add(workspaceId);
   }
 
@@ -321,16 +321,16 @@ export class Historian {
 
   private assertAvailable(workspaceId: string): void {
     this.requireFeatureEnabled();
-    if (this.disposed || this.suspended.has(workspaceId)) throw failedPrecondition('忆庭当前不可启动，请稍后重试。', { code: 'HISTORIAN_UNAVAILABLE' });
+    if (this.disposed || this.suspended.has(workspaceId)) throw failedPrecondition('知识沉淀当前不可启动，请稍后重试。', { code: 'HISTORIAN_UNAVAILABLE' });
   }
 
   private async identity(global: GlobalHistorianConfig, location?: WorkLocation, override: HistorianSelection = {}): Promise<CoreIdentityRef> {
     const { identityId, harnessId } = override.identityId || override.harnessId
       ? override : resolveEffectiveHistorianConfig(global, location?.document.historian).config;
     const id = identityId ?? harnessId, kind = identityId ? 'identity' : 'harness';
-    if (!id) throw failedPrecondition('请先在忆庭配置中选择底层身份。', { code: 'HISTORIAN_IDENTITY_REQUIRED' });
+    if (!id) throw failedPrecondition('请先在知识沉淀配置中选择底层身份。', { code: 'HISTORIAN_IDENTITY_REQUIRED' });
     await readResource(this.workspaces.home, kind, id).catch(error => {
-      if (absent(error)) throw failedPrecondition('配置的忆庭身份不存在，请重新选择。', { code: 'HISTORIAN_IDENTITY_NOT_FOUND' });
+      if (absent(error)) throw failedPrecondition('配置的知识沉淀身份不存在，请重新选择。', { code: 'HISTORIAN_IDENTITY_NOT_FOUND' });
       throw error;
     });
     return kind === 'identity' ? { identity: id } : { harness: id };
@@ -375,7 +375,7 @@ export class Historian {
   async run(params: RunInput): Promise<HistorianRunStart> {
     const { workspaceId, scope, repoId } = params;
     this.assertAvailable(workspaceId);
-    if (this.running.has(workspaceId)) throw failedPrecondition('忆庭当前不可启动，请稍后重试。', { code: 'HISTORIAN_BUSY' });
+    if (this.running.has(workspaceId)) throw failedPrecondition('知识沉淀当前不可启动，请稍后重试。', { code: 'HISTORIAN_BUSY' });
     this.running.add(workspaceId);
     try {
       const location = await this.workspaces.location(workspaceId);
@@ -407,7 +407,7 @@ export class Historian {
       return await new Promise((resolve, reject) => {
         runner = new HistorianJobRunner(this.workspaces.host, snapshot => {
           if (snapshot.draft) resolve(snapshot.draft);
-          else if (snapshot.state !== 'running') reject(failedPrecondition(snapshot.error ?? '忆庭已停止。'));
+          else if (snapshot.state !== 'running') reject(failedPrecondition(snapshot.error ?? '知识沉淀已停止。'));
         });
         this.automaticRunners.add(runner);
         runner.start(request);

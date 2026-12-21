@@ -1,6 +1,6 @@
 import { lstat, mkdir, readdir, realpath, stat } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path';
-import { failedPrecondition, invalidArgument } from '@hikoo-core/ai-law-contracts';
+import { basename, dirname, isAbsolute, join, normalize, sep } from 'node:path';
+import { DETAIL_CODES, failedPrecondition, invalidArgument } from '@hikoo-core/ai-law-contracts';
 import { workspacePaths } from '@hikoo-core/ai-scroll-spec';
 import { copyFileCowBestEffort } from './cow.js';
 import { absent, inside, text } from './paths.js';
@@ -35,6 +35,33 @@ function matchesExportExclude(local: string, rule: string): boolean {
   return local.split('/').includes(rule);
 }
 
+async function resolveExportParent(target: string, path: string): Promise<string> {
+  const actual = await realpath(path);
+  if (!inside(target, actual)) throw failedPrecondition('Export destination escapes target directory.', { path });
+  return actual;
+}
+
+async function exportConflict(target: string, local: string): Promise<string | undefined> {
+  const parts = local.split(sep);
+  let path = target;
+  for (const [index, part] of parts.entries()) {
+    path = join(path, part);
+    const info = await lstat(path).catch(error => { if (!absent(error)) throw error; });
+    if (!info) return;
+    if (index < parts.length - 1) {
+      if (info.isDirectory()) continue;
+      if (info.isSymbolicLink()) {
+        const actual = await resolveExportParent(target, path).catch(error => { if (!absent(error)) throw error; });
+        if (actual && (await stat(actual)).isDirectory()) {
+          path = actual;
+          continue;
+        }
+      }
+    }
+    return parts.slice(0, index + 1).join('/');
+  }
+}
+
 export async function exportWorkspace(
   root: string, home: string, values: unknown, destination: unknown, extraExcludes: readonly string[] = [],
 ) {
@@ -63,20 +90,24 @@ export async function exportWorkspace(
     else skipped.push(local); // sockets, pipes and devices are not workspace content
   }
   for (const selection of selections) await visit(selection, []);
-  // Check all destinations before copying; existing output is never overwritten.
+  const conflicts = new Set<string>();
   for (const local of files.keys()) {
-    let cur = target;
-    for (const part of dirname(local).split(sep).filter(part => part && part !== '.')) {
-      cur = join(cur, part);
-      await mkdir(cur, { recursive: true });
-      if (!inside(target, await realpath(cur))) {
-        throw failedPrecondition('Export destination escapes target directory.', { path: cur });
-      }
-    }
-    const file = resolve(target, local);
-    try { await lstat(file); throw failedPrecondition('Export destination already exists.', { path: file }); }
-    catch (e) { if (!absent(e)) throw e; }
+    const conflict = await exportConflict(target, local);
+    if (conflict !== undefined) conflicts.add(conflict);
   }
-  for (const [local, source] of files) await copyFileCowBestEffort(source, resolve(target, local));
+  if (conflicts.size) {
+    throw failedPrecondition('Export destination already exists.', {
+      code: DETAIL_CODES.EXPORT_DEST_EXISTS, conflicts: [...conflicts].sort(),
+    });
+  }
+  for (const [local, source] of files) {
+    let parent = target;
+    for (const part of dirname(local).split(sep).filter(part => part !== '.')) {
+      const path = join(parent, part);
+      try { await mkdir(path); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+      parent = await resolveExportParent(target, path);
+    }
+    await copyFileCowBestEffort(source, join(parent, basename(local)));
+  }
   return { destination: target, files: [...files.keys()], skipped };
 }

@@ -109,6 +109,7 @@ export interface WorkspacesTabProps {
   onBeforeArchiveCleanup?: (workspaceId: string) => void;
   onArchiveCleanupAborted?: (workspaceId: string) => void;
   onCleaned: (receipt?: { workspaceName: string; res: WorkspaceCleanupExecuteResponse }) => void;
+  onOpenSettings?: () => void;
   onStatus: (text: string, isError?: boolean) => void;
 }
 
@@ -161,6 +162,7 @@ export const WorkspacesTab = memo(function WorkspacesTab({
   onBeforeArchiveCleanup,
   onArchiveCleanupAborted,
   onCleaned,
+  onOpenSettings,
   onStatus,
 }: WorkspacesTabProps) {
   const locale = useUiLocale();
@@ -242,12 +244,16 @@ export const WorkspacesTab = memo(function WorkspacesTab({
     [createToken, onDirtyChange],
   );
 
+  const editDirtyLabelRef = useRef("");
+
   const handleEditDirtyChange = useCallback(
     (dirty: boolean, label?: string) => {
       if (createOpenRef.current) return;
       editDirtyRef.current = dirty;
+      const effectiveLabel = dirty ? (label || t("library.dirty.workspaceConfig", "工作区配置")) : "";
+      editDirtyLabelRef.current = effectiveLabel;
       setEditDirty(dirty);
-      onDirtyChange(dirty, label || t("library.dirty.workspaceConfig", "工作区配置"));
+      onDirtyChange(dirty, effectiveLabel);
     },
     [onDirtyChange],
   );
@@ -293,9 +299,10 @@ export const WorkspacesTab = memo(function WorkspacesTab({
         return;
       }
       if (!createOpen && editDirtyRef.current) {
+        const dirtyLabel = editDirtyLabelRef.current || t("library.dirty.workspaceConfig", "工作区配置");
         onRequestConfirm({
-          title: t("library.confirm.discardEditTitle", "放弃工作区未保存修改？"),
-          text: t("library.confirm.discardEditText", "当前工作区配置存在未保存改动，离开将放弃修改，确定继续吗？"),
+          title: t("library.confirm.discardSourceTitle", "放弃「{label}」未保存改动？", { label: dirtyLabel }),
+          text: t("library.confirm.discardSourceText", "当前「{label}」存在未保存改动，离开将丢失这些修改，确定继续吗？", { label: dirtyLabel }),
           confirmLabel: t("library.action.discardLeave", "放弃并离开"),
           danger: true,
           onConfirm: action,
@@ -321,6 +328,7 @@ export const WorkspacesTab = memo(function WorkspacesTab({
     setFlipGhost(null);
     createDirtyRef.current = false;
     editDirtyRef.current = false;
+    editDirtyLabelRef.current = "";
     setEditDirty(false);
     onDirtyChange(false, "");
   }, [discardSignal, onDirtyChange]);
@@ -597,6 +605,7 @@ export const WorkspacesTab = memo(function WorkspacesTab({
       if (tier === "mobile") setMobileView("detail");
       else if (desktopMode === "list") setDesktopMode("split");
       toast.push({
+        id: `ws-created-${created.id}`,
         tone: "ok",
         title: t("library.create.title", "新建工作区"),
         text: created.rootPath ? `${created.title} · ${created.rootPath}` : created.title,
@@ -651,7 +660,7 @@ export const WorkspacesTab = memo(function WorkspacesTab({
       tags: [
         ...(w.userTags ?? []),
         w.group ? w.group.name : t("library.filter.plain", "纯工作区"),
-        ...(isHistorianFeatureEnabled() && w.historianEnabled ? [t("library.ws.historianOn", "忆庭已开启")] : []),
+        ...(isHistorianFeatureEnabled() && w.historianEnabled ? [t("library.ws.historianOn", "知识库已开启")] : []),
         cowPolicyLabel(w.cowPolicy),
       ],
       metrics: [
@@ -852,6 +861,7 @@ export const WorkspacesTab = memo(function WorkspacesTab({
                 onDirtyChange={handleCreateDirtyChange}
                 onPreviewChange={setDraftPreview}
                 onCreated={handleCreated}
+                onOpenSettings={onOpenSettings}
               />
             ) : effectiveDetail ? (
               <>
@@ -950,7 +960,7 @@ export const WorkspacesTab = memo(function WorkspacesTab({
                 ) : (
                   <EmptyState
                     center
-                    title={t("library.ws.detailEmptyTitle", "友AI之馆 · 工作区")}
+                    title={t("library.ws.detailEmptyTitle", "工作区")}
                     text={t("library.ws.detailEmptyText", "选择左侧工作区卡片即可查看与编辑根目录、登记仓、CoW 策略与导出过滤规则。")}
                     actions={
                       <Button size="small" variant="primary" onClick={openCreatePane}>

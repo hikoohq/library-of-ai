@@ -12,6 +12,7 @@ import {
 } from "@hikoo-core/ai-weaver-ui/react";
 import { t } from "../i18n.js";
 import type { WorkspaceDetailData, WorkspaceSandboxInspect } from "../library-types.js";
+import { isProtectedSandboxPath } from "../library-validation.js";
 
 export const MAX_EXTRA_WRITE_PATHS = 32;
 
@@ -84,6 +85,16 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
     if (!normalized) return false;
     if (!isValidAbsolutePath(normalized)) {
       failAdd(t("library.sandbox.errInvalidPath", "请输入有效的绝对目录路径（例如 /path/to/cache）。"));
+      return false;
+    }
+    if (isProtectedSandboxPath(normalized)) {
+      failAdd(
+        t(
+          "library.sandbox.errProtectedPath",
+          "「{path}」属于系统根目录或受保护敏感目录（如 /、/Volumes、~/.hikoo 等），不允许加入额外写入白名单。",
+          { path: normalized },
+        ),
+      );
       return false;
     }
     if (draft.extraWritePaths.includes(normalized)) {

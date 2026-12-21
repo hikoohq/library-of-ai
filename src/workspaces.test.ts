@@ -144,7 +144,7 @@ test('workspace file RPCs report hidden files and previews, and save only the cu
   assert.equal(skipped[0]?.code, 'PROTECTED');
 });
 
-test('workspace clone resolves a symlinked root parent and rejects a destination outside the real root', async t => {
+test('workspace clone resolves a symlinked root parent and reports invalid target paths through RPC', async t => {
   const base = await temporary(t, tmpdir());
   const storage = join(base, 'storage'), alias = join(base, 'storage-link');
   const workspace = join(storage, 'workspace'), outside = join(storage, 'workspace-neighbor');
@@ -164,9 +164,47 @@ test('workspace clone resolves a symlinked root parent and rejects a destination
   await clone('copy.txt');
   assert.equal(await readFile(join(rootPath, 'copy.txt'), 'utf8'), 'contents');
 
+  const hikoo = workspacePaths(rootPath).hikoo, materials = join(rootPath, 'materials');
+  await mkdir(materials);
+  await symlink(materials, join(rootPath, 'internal'), 'junction');
+  await clone('internal/safe.txt');
+  assert.equal(await readFile(join(materials, 'safe.txt'), 'utf8'), 'contents');
+  await clone('internal\\nested\\safe.txt');
+  assert.equal(await readFile(join(materials, 'nested', 'safe.txt'), 'utf8'), 'contents');
+
+  await writeFile(join(outside, 'existing.txt'), 'keep');
   await symlink(realpathSync(outside), join(rootPath, 'linked'), 'junction');
-  await assert.rejects(clone('linked/new/copy.txt'), { code: 'INVALID_ARGUMENT' });
-  assert.deepEqual(await readdir(outside), []);
+  await symlink(hikoo, join(rootPath, 'protected'), 'junction');
+  await symlink(materials, join(hikoo, 'back'), 'junction');
+  await symlink(join(rootPath, 'absent'), join(rootPath, 'broken'), 'junction');
+  const rootEntries = await readdir(rootPath), hikooEntries = await readdir(hikoo);
+  const document = await readWorkspaceFile(rootPath);
+  for (const [path, reason] of [
+    ['', 'empty'],
+    ['   ', 'empty'],
+    ['.', 'empty'],
+    ['.hikoo', 'reserved'],
+    ['.HiKoo/new/copy.txt', 'reserved'],
+    ['materials/.git/copy.txt', 'reserved'],
+    ['sub/../docs', 'escape'],
+    ['sub\\..\\docs', 'escape'],
+    [join(rootPath, 'absolute.txt'), 'absolute'],
+    ['C:\\materials\\copy.txt', 'absolute'],
+    ['broken/new/copy.txt', 'invalid-symlink'],
+    ['copy.txt/child', 'not-directory'],
+    ['linked/new/copy.txt', 'escape'],
+    ['linked/existing.txt', 'escape'],
+    ['protected/new/copy.txt', 'reserved'],
+    ['protected/back/copy.txt', 'reserved'],
+  ]) {
+    await assert.rejects(clone(path), {
+      code: 'INVALID_ARGUMENT', details: { code: 'INVALID_CLONE_PATH', path, reason },
+    });
+  }
+  assert.deepEqual(await readdir(rootPath), rootEntries);
+  assert.deepEqual(await readdir(hikoo), hikooEntries);
+  assert.deepEqual(await readWorkspaceFile(rootPath), document);
+  assert.deepEqual(await readdir(outside), ['existing.txt']);
 });
 
 test('cleanup replans stale selections, de-duplicates parent contents and moves an eligible archive last', async t => {
@@ -358,6 +396,25 @@ test('export filters sensitive paths and fences source and destination', async t
     await assert.rejects(lstat(join(output, file)), { code: 'ENOENT' });
 });
 
+test('export reports every destination conflict before creating directories or copying files', async t => {
+  const base = await realpath(await temporary(t, tmpdir())), root = join(base, 'workspace'), output = join(base, 'output');
+  const files = ['new/deep/note.txt', 'new.txt', 'docs/old.txt', 'docs/same-name', 'blocked/one.txt', 'blocked/two.txt'];
+  for (const file of files) {
+    await mkdir(dirname(join(root, file)), { recursive: true });
+    await writeFile(join(root, file), 'source');
+  }
+  await mkdir(join(output, 'docs', 'same-name'), { recursive: true });
+  await writeFile(join(output, 'docs', 'old.txt'), 'original');
+  await writeFile(join(output, 'blocked'), 'parent is a file');
+  await assert.rejects(exportWorkspace(root, join(root, 'home'), files, output), {
+    code: 'FAILED_PRECONDITION', message: 'Export destination already exists.',
+    details: { code: DETAIL_CODES.EXPORT_DEST_EXISTS, conflicts: ['blocked', 'docs/old.txt', 'docs/same-name'] },
+  });
+  assert.deepEqual((await readdir(output)).sort(), ['blocked', 'docs']);
+  assert.deepEqual((await readdir(join(output, 'docs'))).sort(), ['old.txt', 'same-name']);
+  assert.equal(await readFile(join(output, 'docs', 'old.txt'), 'utf8'), 'original');
+});
+
 test('cleanup preserves Hikoo home and its workspace registration', async t => {
   const root = await temporary(t), home = join(root, '.hikoo'), skill = join(home, 'skills', 'mine', 'SKILL.md');
   await mkdir(dirname(skill), { recursive: true });
@@ -418,6 +475,23 @@ test('workspace settings and group summary survive a moved root', async t => {
   await rename(moved, root);
   assert.deepEqual(await service.unregister({ workspaceId }), { removed: true });
   assert.equal((await readdir(root)).includes('.hikoo'), true);
+});
+
+test('workspace create and update limit names to 120 Unicode code points', async t => {
+  const base = await temporary(t, tmpdir()), rootPath = join(base, 'workspace');
+  await mkdir(rootPath);
+  const call = await activate(t, join(base, 'home'));
+  const maxName = '🐈'.repeat(120), overlongName = maxName + '猫';
+  const invalid = { code: 'INVALID_ARGUMENT', details: { code: 'WORKSPACE_NAME_TOO_LONG', maxLength: 120 } };
+  await assert.rejects(call('workspaces.create', { rootPath, name: overlongName }), invalid);
+  assert.deepEqual(await readdir(rootPath), []);
+  const { id: workspaceId } = await call<{ id: string }>('workspaces.create', { rootPath, name: maxName });
+  await assert.rejects(call('workspaces.update', { workspaceId, name: overlongName, description: 'Rejected' }), invalid);
+  const saved = await readWorkspaceFile(rootPath);
+  assert.equal(saved?.name, maxName);
+  assert.equal(saved?.description, undefined);
+  const renamed = '猫'.repeat(120);
+  assert.equal((await call<WorkspaceDetailData>('workspaces.update', { workspaceId, name: renamed })).name, renamed);
 });
 
 test('workspace creation uses the configured parent, keeps Git sources in place and removes failed allocations', async t => {
@@ -818,7 +892,13 @@ test('worktree isolates source and cache edits and protects dirty and registered
   const { id: workspaceId } = await createWorkspace(home, { name: 'Lab', rootPath: root, ownership: 'managed',
     repos: [{ id: 'app', path: repo }, { id: 'original', path: original }] });
   const selection = { workspaceId, memberId: 'subagent-dev', repoId: 'app' };
+  await assert.rejects(service.branch({ ...selection, name: 'bad branch' }), {
+    code: 'INVALID_ARGUMENT', message: 'Invalid Git branch name.', details: { code: 'INVALID_BRANCH_NAME', name: 'bad branch' },
+  });
   await service.branch({ ...selection, name: 'feature' });
+  await assert.rejects(service.branch({ ...selection, name: 'feature' }), {
+    code: 'FAILED_PRECONDITION', details: { code: 'GIT_BRANCH_EXISTS', name: 'feature' },
+  });
   assert.deepEqual(await service.branches(selection), { branches: ['feature', 'main'], defaultBranch: undefined, currentBranch: 'main', checkedOutBranches: ['main'] });
   await writeFile(join(repo, 'dirty.txt'), 'local only');
   await mkdir(cache);
@@ -835,6 +915,9 @@ test('worktree isolates source and cache edits and protects dirty and registered
   const call = await activate(t, service.home, { async callCapability(...args: unknown[]) {
     if (args[1] === 'sessions.activeInWorkspace') return []; forwarded.push(args); return { opened: true };
   } } as unknown as PluginHostBridge);
+  await assert.rejects(call('worktrees.create', { ...selection, branch: 'feature', clonePaths: [' '] }), {
+    code: 'INVALID_ARGUMENT', details: { code: 'INVALID_CLONE_PATH', path: ' ', reason: 'empty' },
+  });
   const worktree = { memberId: selection.memberId, repoId: selection.repoId };
   await rename(sibling, join(base, 'offline'));
   for (const [method, ref] of [['openTerminal', { identity: 'isolated' }], ['openDesktop', { harness: 'engine' }]] as const) {

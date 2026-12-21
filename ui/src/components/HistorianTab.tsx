@@ -281,7 +281,7 @@ export const HistorianTab = memo(function HistorianTab({
       const nextSavedKey = encodeIdentityKey(saved.global ?? saved.historian ?? {});
       setState(saved);
       identityDraft.commit(nextSavedKey, "library-global-historian-identity");
-      const msg = t("library.historian.savedIdentity", "已更新全局默认忆庭身份。");
+      const msg = t("library.historian.savedIdentity", "已更新全局默认知识库身份。");
       toast.push({ tone: "ok", text: msg, sound: "knock" });
       onStatus(msg);
       onChanged();
@@ -439,7 +439,7 @@ export const HistorianTab = memo(function HistorianTab({
           })
           .catch(() => {});
       }
-      onStatus(t("library.historian.jobStarted", "已派发全局忆庭提炼任务…"));
+      onStatus(t("library.historian.jobStarted", "已派发全局知识提炼任务…"));
       return started;
     },
     [bridge, onStatus],
@@ -454,7 +454,7 @@ export const HistorianTab = memo(function HistorianTab({
         if (activeJobIdRef.current === jobId && jobWorkspacesRef.current.get(jobId) === selectedRef.current) {
           setActiveJob(snap);
         }
-        onStatus(t("library.historian.jobCancelled", "已取消本次忆庭提炼。"));
+        onStatus(t("library.historian.jobCancelled", "已取消本次知识提炼。"));
       } catch (err) {
         onStatus(errorText(err), true);
       }
@@ -551,7 +551,7 @@ export const HistorianTab = memo(function HistorianTab({
           onSave={handleSaveEntry}
           onRefresh={scheduleLoadEntries}
           onTriggerDistill={canDistill ? () => setDistillOpen(true) : undefined}
-          distillButtonLabel={t("library.historian.distillAction", "忆庭提炼…")}
+          distillButtonLabel={t("library.historian.distillAction", "知识提炼…")}
         />
       </div>
 
@@ -584,7 +584,7 @@ export const HistorianTab = memo(function HistorianTab({
         key={selected || "global"}
         open={distillOpen}
         onClose={() => setDistillOpen(false)}
-        title={t("library.historian.distillTitle", "全局忆庭提炼（L1）")}
+        title={t("library.historian.distillTitle", "全局知识提炼（L1）")}
         eyebrow={t("library.historian.distillEyebrow", "单维度全局沉淀 · 产物固定写入 ~/.hikoo/knowledge/")}
         identities={identityOptions}
         defaultIdentityId={savedIdentityKey}

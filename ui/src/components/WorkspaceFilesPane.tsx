@@ -42,16 +42,23 @@ import {
   toggleWorkspaceFileSelection,
   type DirectoryListingMeta,
 } from "../../../src/workspace-files-selection.js";
+import {
+  detectTextEol,
+  normalizeTextToLf,
+  restoreTextEol,
+  type TextEol,
+} from "../library-validation.js";
 
 export interface WorkspaceFilesPaneProps {
   active: boolean;
   detail: WorkspaceDetailData;
   focusDocsSeq: number;
   refreshSignal: number;
-  onDirtyChange?: (dirty: boolean) => void;
+  onDirtyChange?: (dirty: boolean, filePath?: string | null) => void;
   onGoRebindRoot: () => void;
   onUnregister: (workspace: { id: string; name: string; rootMissing?: boolean }) => void;
   onWorkspaceChanged: () => void;
+  onRefreshEntries?: () => void;
   onStatus?: (text: string, isError?: boolean) => void;
 }
 
@@ -194,6 +201,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   onGoRebindRoot,
   onUnregister,
   onWorkspaceChanged,
+  onRefreshEntries,
   onStatus,
 }: WorkspaceFilesPaneProps) {
   const locale = useUiLocale();
@@ -221,6 +229,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
 
   const [editMode, setEditMode] = useState(false);
   const [editDraft, setEditDraft] = useState("");
+  const [fileEol, setFileEol] = useState<TextEol>("\n");
   const [saving, setSaving] = useState(false);
 
   const [pendingTrash, setPendingTrash] = useState<PendingTrashState | null>(null);
@@ -239,6 +248,12 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   dirEntriesRef.current = dirEntries;
   const activePathRef = useRef(activePath);
   activePathRef.current = activePath;
+  const activeDeletedRef = useRef(activeDeleted);
+  activeDeletedRef.current = activeDeleted;
+  const fileDataRef = useRef(fileData);
+  fileDataRef.current = fileData;
+  const editModeRef = useRef(editMode);
+  editModeRef.current = editMode;
   const detailIdRef = useRef(detail.id);
   detailIdRef.current = detail.id;
   const conflictToastIdRef = useRef<string | null>(null);
@@ -256,19 +271,24 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     };
   }, [detail.id, activePath, dismissConflictToast]);
 
+  const editBaseContent = useMemo(() => normalizeTextToLf(fileData?.content ?? ""), [fileData?.content]);
+
   const editorDirty = Boolean(
     editMode &&
       !activeDeleted &&
       fileData?.kind === "text" &&
       fileData.editable &&
-      editDraft !== (fileData.content ?? ""),
+      editDraft !== editBaseContent,
   );
+  const editorDirtyRef = useRef(editorDirty);
+  editorDirtyRef.current = editorDirty;
 
   useEffect(() => {
-    onDirtyChange?.(editorDirty);
-  }, [editorDirty, onDirtyChange]);
+    const dirtyFile = editorDirty ? (fileData?.relativePath ?? activePath) : null;
+    onDirtyChange?.(editorDirty, dirtyFile);
+  }, [activePath, editorDirty, fileData?.relativePath, onDirtyChange]);
 
-  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
+  useEffect(() => () => onDirtyChange?.(false, null), [onDirtyChange]);
 
   const loadDirectory = useCallback(
     async (
@@ -339,10 +359,11 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   );
 
   const openFile = useCallback(
-    async (workspaceId: string, relativePath: string, opts?: { deleted?: boolean }) => {
+    async (workspaceId: string, relativePath: string, opts?: { deleted?: boolean; preserveEditMode?: boolean }) => {
       if (!workspaceId || !relativePath) return;
       if (opts?.deleted) {
         readSeqRef.current += 1;
+        activePathRef.current = relativePath;
         setActivePath(relativePath);
         setActiveDeleted(true);
         setFileLoading(false);
@@ -350,28 +371,45 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         setFileError(null);
         setEditMode(false);
         setEditDraft("");
+        setFileEol("\n");
         return;
       }
       if (!bridge) return;
+      const preserveEditMode = Boolean(opts?.preserveEditMode);
       const seq = ++readSeqRef.current;
+      if (!preserveEditMode) setEditMode(false);
+      activePathRef.current = relativePath;
       setActivePath(relativePath);
       setActiveDeleted(false);
       setFileLoading(true);
       setFileError(null);
-      setEditMode(false);
       try {
         const res = await bridge.invoke<WorkspaceFileReadResponse>("workspaces.files.read", {
           workspaceId,
           relativePath,
         });
         if (seq !== readSeqRef.current) return;
+        if (detailIdRef.current !== workspaceId || activePathRef.current !== relativePath) return;
+        if (preserveEditMode && editorDirtyRef.current) return;
+        const rawText = res.content ?? "";
         setFileData(res);
-        setEditDraft(res.content ?? "");
+        setFileEol(detectTextEol(rawText));
+        setEditDraft(normalizeTextToLf(rawText));
+        if (preserveEditMode && (res.kind !== "text" || !res.editable)) {
+          setEditMode(false);
+        }
         onStatus?.("", false);
       } catch (err) {
         if (seq !== readSeqRef.current) return;
+        if (detailIdRef.current !== workspaceId || activePathRef.current !== relativePath) return;
+        if (preserveEditMode && editorDirtyRef.current) {
+          onStatus?.(errorText(err), true);
+          return;
+        }
         setFileData(null);
         setEditDraft("");
+        setFileEol("\n");
+        setEditMode(false);
         setFileError(err);
       } finally {
         if (seq === readSeqRef.current) setFileLoading(false);
@@ -394,7 +432,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   guardEditorThenRef.current = guardEditorThen;
 
   const reloadAll = useCallback(
-    async (opts?: { showHidden?: boolean; onlyChanged?: boolean; keepExpanded?: boolean }) => {
+    async (opts?: { showHidden?: boolean; onlyChanged?: boolean; keepExpanded?: boolean; syncOpenFile?: boolean }) => {
       if (detail.rootMissing) return;
       const nextShowHidden = opts?.showHidden ?? showHidden;
       const nextOnlyChanged = opts?.onlyChanged ?? onlyChanged;
@@ -422,8 +460,55 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       setSelectedPaths((prev) =>
         pruneSelectedPaths(prev, { dirEntries: freshEntries, onlyChanged: nextOnlyChanged }),
       );
+      if (opts?.syncOpenFile && bridge && activePathRef.current && !activeDeletedRef.current) {
+        const currentWs = detail.id;
+        const currentPath = activePathRef.current;
+        if (!editorDirtyRef.current) {
+          await openFile(currentWs, currentPath, { preserveEditMode: editModeRef.current });
+        } else {
+          try {
+            const latest = await bridge.invoke<WorkspaceFileReadResponse>("workspaces.files.read", {
+              workspaceId: currentWs,
+              relativePath: currentPath,
+            });
+            if (
+              detailIdRef.current === currentWs &&
+              activePathRef.current === currentPath &&
+              latest.etag &&
+              fileDataRef.current?.etag &&
+              latest.etag !== fileDataRef.current.etag
+            ) {
+              dismissConflictToast();
+              const id = toast.push({
+                tone: "warn",
+                text: t(
+                  "library.files.externalChangedDirty",
+                  "「{name}」已在外部被修改；为保护你的未保存改动未自动覆盖，可点击「刷新最新内容」重新载入。",
+                  { name: fileDataRef.current.name || currentPath },
+                ),
+                action: {
+                  label: t("library.files.reloadLatest", "刷新最新内容"),
+                  onClick: () => {
+                    conflictToastIdRef.current = null;
+                    if (detailIdRef.current !== currentWs || activePathRef.current !== currentPath) return;
+                    guardEditorThenRef.current(() => {
+                      onStatus?.("", false);
+                      void openFile(currentWs, currentPath);
+                      void reloadAll({ keepExpanded: true });
+                    });
+                  },
+                },
+                durationMs: 6000,
+              });
+              if (id) conflictToastIdRef.current = id;
+            }
+          } catch {
+            // Keep existing draft intact when background probe fails.
+          }
+        }
+      }
     },
-    [detail.id, detail.rootMissing, expandedDirs, loadDirectory, onlyChanged, showHidden],
+    [bridge, detail.id, detail.rootMissing, dismissConflictToast, expandedDirs, loadDirectory, onStatus, onlyChanged, openFile, showHidden, toast],
   );
 
   // Reset state on workspace change
@@ -446,6 +531,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     setFileError(null);
     setEditMode(false);
     setEditDraft("");
+    setFileEol("\n");
     setPendingTrash(null);
     setPendingDiscard(null);
     if (!detail.rootMissing) {
@@ -610,20 +696,25 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
 
   const handleSave = useCallback(async () => {
     if (!bridge || !fileData || !fileData.editable || !fileData.etag || saving || !editorDirty) return;
+    const saveWsId = detail.id;
+    const savePath = fileData.relativePath;
     setSaving(true);
     selfMutateUntilRef.current = Date.now() + 1500;
+    const wireContent = restoreTextEol(editDraft, fileEol);
     try {
       const saved = await bridge.invoke<WorkspaceFileWriteResponse>("workspaces.files.write", {
-        workspaceId: detail.id,
-        relativePath: fileData.relativePath,
-        content: editDraft,
+        workspaceId: saveWsId,
+        relativePath: savePath,
+        content: wireContent,
         expectedEtag: fileData.etag,
       });
-      setFileData((prev) =>
-        prev && prev.relativePath === saved.relativePath
-          ? { ...prev, content: editDraft, size: saved.size, mtime: saved.mtime, etag: saved.etag }
-          : prev,
-      );
+      if (detailIdRef.current === saveWsId) {
+        setFileData((prev) =>
+          prev && prev.relativePath === saved.relativePath
+            ? { ...prev, content: wireContent, size: saved.size, mtime: saved.mtime, etag: saved.etag }
+            : prev,
+        );
+      }
       const msg = t("library.files.savedToast", "已保存 {path}", { path: saved.relativePath });
       dismissConflictToast();
       onStatus?.(msg, false);
@@ -649,6 +740,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                   guardEditorThenRef.current(() => {
                     onStatus?.("", false);
                     void openFile(conflictWsId, conflictPath);
+                    void reloadAll({ keepExpanded: true });
                   });
                 },
               },
@@ -660,7 +752,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     } finally {
       setSaving(false);
     }
-  }, [bridge, detail.id, dismissConflictToast, editDraft, editorDirty, fileData, onStatus, openFile, reloadAll, saving, toast]);
+  }, [bridge, detail.id, dismissConflictToast, editDraft, editorDirty, fileData, fileEol, onStatus, openFile, reloadAll, saving, toast]);
 
   // Cmd/Ctrl+S shortcut while editing (blocked whenever any confirm dialog is open)
   useEffect(() => {
@@ -1094,7 +1186,10 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
             size="small"
             variant="quiet"
             busy={rootLoading}
-            onClick={() => void reloadAll({ keepExpanded: true })}
+            onClick={() => {
+              void reloadAll({ keepExpanded: true, syncOpenFile: true });
+              onRefreshEntries?.();
+            }}
           >
             {t("library.action.refresh", "刷新")}
           </Button>
@@ -1333,7 +1428,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                           if (!editMode) return;
                           if (editorDirty) {
                             guardEditorThen(() => {
-                              setEditDraft(fileData.content ?? "");
+                              setEditDraft(editBaseContent);
                               setEditMode(false);
                             });
                           } else {
@@ -1349,7 +1444,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                         aria-pressed={editMode}
                         onClick={() => {
                           if (editMode) return;
-                          setEditDraft(fileData.content ?? "");
+                          setEditDraft(editBaseContent);
                           setEditMode(true);
                         }}
                       >
@@ -1375,7 +1470,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                           variant="quiet"
                           disabled={saving}
                           onClick={() => {
-                            setEditDraft(fileData.content ?? "");
+                            setEditDraft(editBaseContent);
                           }}
                         >
                           {t("library.files.discard", "放弃改动")}
@@ -1539,7 +1634,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         onConfirm={() => {
           const action = pendingDiscard?.run;
           setPendingDiscard(null);
-          setEditDraft(fileData?.content ?? "");
+          setEditDraft(normalizeTextToLf(fileData?.content ?? ""));
           setEditMode(false);
           action?.();
         }}

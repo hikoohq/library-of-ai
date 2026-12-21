@@ -245,8 +245,8 @@ export function LibraryApp() {
       if (activeTabRef.current === "workspaces" && workspacesDirtyRef.current.dirty) {
         const label = workspacesDirtyRef.current.modeLabel || t("library.tab.workspaces", "工作区");
         requestConfirm({
-          title: t("library.confirm.discardTabTitle", "放弃「{label}」未保存内容？", { label }),
-          text: t("library.confirm.discardTabText", "当前工作区表单中存在未保存改动，离开将放弃修改，确定继续吗？"),
+          title: t("library.confirm.discardSourceTitle", "放弃「{label}」未保存改动？", { label }),
+          text: t("library.confirm.discardSourceText", "当前「{label}」存在未保存改动，离开将丢失这些修改，确定继续吗？", { label }),
           confirmLabel: t("library.action.discardLeave", "放弃并离开"),
           danger: true,
           onConfirm: () => {
@@ -261,7 +261,7 @@ export function LibraryApp() {
         const label = t("library.historian.defaultIdentityBtn", "默认身份");
         requestConfirm({
           title: t("library.confirm.discardTabTitle", "放弃「{label}」未保存内容？", { label }),
-          text: t("library.confirm.discardHistorianText", "当前默认忆庭身份设置尚未保存，离开将放弃修改，确定继续吗？"),
+          text: t("library.confirm.discardHistorianText", "当前默认知识库身份设置尚未保存，离开将放弃修改，确定继续吗？"),
           confirmLabel: t("library.action.discardLeave", "放弃并离开"),
           danger: true,
           onConfirm: () => {
@@ -469,7 +469,7 @@ export function LibraryApp() {
     if (payload.status === "completed") {
       toast.push({
         tone: payload.error ? "warn" : "ok",
-        text: t("library.status.historianDone", "忆庭沉淀已完成，新增 {count} 份开放 Markdown 知识文档。", {
+        text: t("library.status.historianDone", "知识沉淀已完成，新增 {count} 份开放 Markdown 知识文档。", {
           count: payload.entriesCount ?? 0,
         }),
       });
@@ -480,8 +480,8 @@ export function LibraryApp() {
     if (payload.status === "failed") {
       toast.push({
         tone: "error",
-        text: t("library.status.historianFailed", "忆庭沉淀失败：{error}", {
-          error: payload.error || t("library.err.historianUnavailable", "忆庭当前不可启动，请稍后重试。"),
+        text: t("library.status.historianFailed", "知识沉淀失败：{error}", {
+          error: payload.error || t("library.err.historianUnavailable", "知识库沉淀当前不可启动，请稍后重试。"),
         }),
       });
       return;
@@ -508,7 +508,7 @@ export function LibraryApp() {
   });
 
   const handleNavigateBookmark = useCallback(
-    (pageId: "written-groups" | "written-chat" | "written-historian", workspaceId?: string, tab?: string) => {
+    (pageId: "written-groups" | "written-chat" | "written-historian" | "settings", workspaceId?: string, tab?: string) => {
       if (!bridge) return;
       void bridge
         .invoke("shell.navigate", {
@@ -612,14 +612,17 @@ export function LibraryApp() {
     [show],
   );
 
+  const handleOpenSettings = useCallback(() => {
+    if (embeddedRef.current) {
+      handleNavigateBookmark("settings", undefined, "general");
+      return;
+    }
+    setActiveTab("settings");
+  }, [handleNavigateBookmark]);
+
   const handleCreatedWorkspace = useCallback(
-    async (savedId: string, title: string, isStillActive?: () => boolean) => {
+    async (savedId: string, _title: string, isStillActive?: () => boolean) => {
       const stillActive = () => !isStillActive || isStillActive();
-      toast.push({
-        tone: "ok",
-        text: t("library.ws.created", "工作区「{title}」已创建。", { title }),
-        sound: "stamp",
-      });
       if (!stillActive()) {
         await refresh({ keepNotice: true });
         return;
@@ -627,7 +630,7 @@ export function LibraryApp() {
       setActiveTab("workspaces");
       await refresh({ nextSelected: savedId, canSelectNext: stillActive });
     },
-    [refresh, setActiveTab, toast],
+    [refresh, setActiveTab],
   );
 
   const handleOpenHistorian = useCallback(
@@ -999,6 +1002,7 @@ export function LibraryApp() {
         onBeforeArchiveCleanup={handleBeforeArchiveCleanup}
         onArchiveCleanupAborted={handleArchiveCleanupAborted}
         onCleaned={handleCleaned}
+        onOpenSettings={handleOpenSettings}
         onStatus={setStatus}
       />
     ),
@@ -1016,6 +1020,7 @@ export function LibraryApp() {
       handleBeforeArchiveCleanup,
       handleBeforeSaveWorkspace,
       handleCleaned,
+      handleOpenSettings,
       handleConsumeSubTabRequest,
       handleCreatedWorkspace,
       handleExported,
@@ -1214,7 +1219,7 @@ export function LibraryApp() {
         ? [
             {
               id: "historian",
-              title: t("library.guide.s.histTitle", "让 AI 忆庭整理项目知识"),
+              title: t("library.guide.s.histTitle", "让 AI 整理项目知识"),
               detail: t(
                 "library.guide.s.histDetail",
                 "挑出有价值的讨论或代码提交，让 AI 提炼成 Markdown 项目文档，方便以后查阅和复用。",
@@ -1222,7 +1227,7 @@ export function LibraryApp() {
               status: hasHistorian ? ("ready" as const) : ("pending" as const),
               actionLabel: embedded
                 ? t("library.guide.s.histActionEmbedded", "前往知识库书签 ↗")
-                : t("library.guide.s.histAction", "前往忆庭与知识"),
+                : t("library.guide.s.histAction", "前往知识库与文档"),
               onAction: () => {
                 if (embeddedRef.current) {
                   guardWorkspacesDirtyThen(() =>
@@ -1242,7 +1247,7 @@ export function LibraryApp() {
   const guideBand = guide.open ? (
     <ProgressiveGuidePanel
       storageKey="hikoo.guide.library"
-      title={t("library.guide.title", "友AI之馆 · 速查指引")}
+      title={t("library.guide.title", "工作区 · 速查指引")}
       subtitle={
         historianEnabled
           ? t("library.guide.sub", "管理你的项目文件夹，给每个任务开独立的代码副本，并把项目知识整理成文档。")
@@ -1261,7 +1266,7 @@ export function LibraryApp() {
     () => [
       { id: "workspaces", label: t("library.tab.workspaces", "工作区"), content: <>{activeTab === "workspaces" ? guideBand : null}{workspacesContent}</> },
       ...(historianEnabled
-        ? [{ id: "historian", label: t("library.tab.historian", "忆庭与知识"), align: "end" as const, standaloneOnly: true, content: <>{activeTab === "historian" ? guideBand : null}{historianContent}</> }]
+        ? [{ id: "historian", label: t("library.tab.historian", "知识库与文档"), align: "end" as const, standaloneOnly: true, content: <>{activeTab === "historian" ? guideBand : null}{historianContent}</> }]
         : []),
       { id: "identities", label: t("library.tab.identities", "身份"), align: "end", standaloneOnly: true, content: <>{activeTab === "identities" ? guideBand : null}{identitiesContent}</> },
       {
@@ -1312,7 +1317,7 @@ export function LibraryApp() {
             activeId={activeTab}
             surface="standalone"
             onChange={handleTabChange}
-            ariaLabel={t("library.nav.aria", "友AI之馆分区")}
+            ariaLabel={t("library.nav.aria", "工作区分区")}
             trailing={<GuideTriggerButton open={guide.open} onToggle={guide.toggle} attention={libraryEmpty} />}
           />
         )}
@@ -1406,7 +1411,7 @@ export function LibraryApp() {
             ? t("library.confirm.unregisterMissingText", "仅移除 ~/.hikoo/workspaces 中的失效登记，不会删除任何本机磁盘文件。")
             : t(
                 "library.confirm.unregisterText",
-                "仅移除全局工作区登记，保留磁盘目录、.hikoo 数据与原始 Git 仓库；若仍绑定项目组，请先在「如AI所书」解绑项目组。",
+                "仅移除全局工作区登记，保留磁盘目录、.hikoo 数据与原始 Git 仓库；关联的多身份接力会话将随工作区移出列表而隐藏（历史数据仍保留在磁盘）；若仍绑定项目组，请先在「如AI所书」解绑项目组。",
               )
         }
         confirmLabel={
