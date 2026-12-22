@@ -409,7 +409,6 @@ export const WorkspaceHistoryPane = memo(function WorkspaceHistoryPane({
     void locale;
     return filterVisibleHistoryWarnings(warnings, sourceFilter)
       .map((w) => formatHistoryWarningMessage(w, speakerCatalog))
-      .filter(Boolean)
       .join(" · ");
   }, [locale, sourceFilter, speakerCatalog, warnings]);
 

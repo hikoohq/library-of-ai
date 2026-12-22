@@ -481,6 +481,16 @@ test('workspace settings and group summary survive a moved root', async t => {
   assert.equal((await readdir(root)).includes('.hikoo'), true);
 });
 
+test('unregistering a missing workspace publishes its removal', async t => {
+  const base = await temporary(t, tmpdir()), home = join(base, 'home'), workspaceId = 'missing-workspace';
+  await writeResource(home, 'workspace', workspaceId, { specVersion: '1', name: 'Missing Workspace', rootPath: join(base, 'missing') });
+  const events: unknown[] = [];
+  const call = await activate(t, home, { ...host, emitEvent: (topic, payload) => events.push([topic, payload]) });
+  assert.deepEqual([await call('workspaces.unregister', { workspaceId }), events], [
+    { removed: true }, [[`${PLUGIN_ID}.changed`, { workspaceId, workspaceChanged: true, removed: true }]],
+  ]);
+});
+
 test('workspace create and update limit names to 120 Unicode code points', async t => {
   const base = await temporary(t, tmpdir()), rootPath = join(base, 'workspace');
   await mkdir(rootPath);

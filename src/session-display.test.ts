@@ -1,10 +1,27 @@
 import * as assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  filterVisibleHistoryWarnings,
+  parseNativeSessionListWarning,
   resolveHistoryAssistantRoleLabel,
   resolveHistorySpeakerLabel,
+  resolveHistoryWarningEngineLabel,
   type HistorySpeakerCatalog,
 } from "./session-display.js";
+
+test("native scan warnings use the engine label and stay in native history views", () => {
+  const legacy = { message: "Could not list native sessions for antigravity-cli." };
+  const structured = { code: "NATIVE_SESSIONS_LIST_FAILED", targetId: "codex-cli", message: "Could not list native sessions." };
+  const other = { message: "Workspace history could not be read." };
+  assert.deepEqual([parseNativeSessionListWarning(legacy)?.targetId, parseNativeSessionListWarning(structured)?.targetId],
+    ["antigravity-cli", "codex-cli"]);
+  const engine = (name: string) => resolveHistoryWarningEngineLabel("antigravity-cli", { targetNames: { "antigravity-cli": name } });
+  assert.deepEqual([engine("ANTIGRAVITY-CLI"), engine("Antigravity CLI"), resolveHistoryWarningEngineLabel("custom-engine")],
+    ["Antigravity", "Antigravity CLI", "custom-engine"]);
+  const warnings = [legacy, structured, other];
+  assert.deepEqual([filterVisibleHistoryWarnings(warnings, "all"), filterVisibleHistoryWarnings(warnings, "native"),
+    filterVisibleHistoryWarnings(warnings, "workspace")], [warnings, warnings, [other]]);
+});
 
 const CATALOG: HistorySpeakerCatalog = {
   identityNames: { neko: "猫猫", "whale-max": "大肥鱼" },

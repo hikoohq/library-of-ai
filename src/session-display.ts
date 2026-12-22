@@ -1,4 +1,4 @@
-import type { CoreIdentityRef, SessionRecordSummary } from "@hikoo-core/ai-law-contracts";
+import type { CoreIdentityRef, SessionRecordSourceKind, SessionRecordSummary } from "@hikoo-core/ai-law-contracts";
 import type { WorkspaceIdentitySummary } from "./contract.js";
 
 export type HistorySpeakerInput = Partial<
@@ -16,6 +16,14 @@ export interface ResolveHistorySpeakerOptions {
   fallback?: string;
   includeSeat?: boolean;
 }
+
+export interface WorkspaceHistoryWarning {
+  code?: string;
+  message: string;
+  targetId?: string;
+}
+
+const LEGACY_NATIVE_LIST_WARNING_RE = /^Could not list native sessions for ([^.\s]+)\.?$/i;
 
 const KNOWN_ENGINE_LABELS: Readonly<Record<string, string>> = {
   aider: "Aider",
@@ -118,6 +126,29 @@ function resolveEngineName(
   }
 
   return undefined;
+}
+
+export function parseNativeSessionListWarning(warning: WorkspaceHistoryWarning): { targetId?: string } | undefined {
+  const legacy = LEGACY_NATIVE_LIST_WARNING_RE.exec(warning.message.trim());
+  if (warning.code !== "NATIVE_SESSIONS_LIST_FAILED" && !legacy) return;
+  return { targetId: clean(warning.targetId) || legacy?.[1] };
+}
+
+export function resolveHistoryWarningEngineLabel(
+  targetId?: string,
+  catalog?: Pick<HistorySpeakerCatalog, "targetNames">,
+): string | undefined {
+  const id = clean(targetId);
+  const label = ownString(catalog?.targetNames, id);
+  return label && label.toLowerCase() !== id.toLowerCase() ? label : resolveEngineName({ targetId: id });
+}
+
+export function filterVisibleHistoryWarnings(
+  warnings: readonly WorkspaceHistoryWarning[],
+  sourceFilter: "all" | SessionRecordSourceKind,
+): WorkspaceHistoryWarning[] {
+  if (sourceFilter === "all" || sourceFilter === "native") return [...warnings];
+  return warnings.filter(warning => !parseNativeSessionListWarning(warning));
 }
 
 /**

@@ -377,6 +377,7 @@ export const createLibraryOfAiPlugin = (
         handler: async (p) => {
           const result = await service.unregister(p);
           historian.forget(p.workspaceId);
+          filesChanged(p.workspaceId, true);
           return result;
         },
       }),
