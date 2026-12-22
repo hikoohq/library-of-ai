@@ -267,40 +267,7 @@ export interface WorkspaceArtifactsCleanResult {
 
 export function readWorkspaceSandboxPolicy(workspace?: WorkspaceDetailData["workspace"]): WorkspaceSandboxPolicy | undefined {
   const raw = (workspace as (WorkspaceDetailData["workspace"] & { sandbox?: WorkspaceSandboxPolicy }) | undefined)?.sandbox;
-  if (!raw || typeof raw !== "object") return undefined;
-  const fileScope =
-    raw.fileScope === "workspace" || raw.fileScope === "workspace-plus" || raw.fileScope === "full-machine"
-      ? raw.fileScope
-      : undefined;
-  const localPortMode =
-    raw.localPortMode === "restricted" || raw.localPortMode === "all-local"
-      ? raw.localPortMode
-      : undefined;
-  const egressMode =
-    raw.egressMode === "proxy-routed" || raw.egressMode === "proxy-only" || raw.egressMode === "offline"
-      ? raw.egressMode
-      : raw.egressMode === null
-        ? null
-        : undefined;
-  return {
-    ...(typeof raw.enabled === "boolean" ? { enabled: raw.enabled } : {}),
-    ...(fileScope !== undefined ? { fileScope } : {}),
-    ...(Array.isArray(raw.extraWritePaths)
-      ? { extraWritePaths: raw.extraWritePaths.filter((p): p is string => typeof p === "string") }
-      : {}),
-    ...(localPortMode !== undefined ? { localPortMode } : {}),
-    ...(Array.isArray(raw.allowedLocalPorts)
-      ? {
-          allowedLocalPorts: raw.allowedLocalPorts.filter(
-            (p): p is number => typeof p === "number" && Number.isInteger(p) && p >= 1 && p <= 65535,
-          ),
-        }
-      : {}),
-    ...(egressMode !== undefined ? { egressMode } : {}),
-    ...(Array.isArray(raw.allowedDomains)
-      ? { allowedDomains: raw.allowedDomains.filter((d): d is string => typeof d === "string") }
-      : {}),
-  };
+  return raw && typeof raw === "object" ? raw : undefined;
 }
 
 export function resolveWorkspaceSandboxDraft(policy?: WorkspaceSandboxPolicy): WorkspaceSandboxDraft {

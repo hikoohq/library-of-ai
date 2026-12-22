@@ -8,9 +8,7 @@ import {
   Notice,
   PaperSegmented,
   Select,
-  StatusBadge,
   focusFormField,
-  usePaperToast,
   useUiLocale,
   type PaperSegmentedOption,
   type SelectOptionItem,
@@ -86,7 +84,6 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
 }: WorkspaceSandboxCardProps) {
   const locale = useUiLocale();
   const idPrefix = useId();
-  const toast = usePaperToast();
   const extraDirInputId = `${idPrefix}-extra-dir`;
   const portInputId = `${idPrefix}-local-port`;
   const domainsInputId = `${idPrefix}-allowed-domains`;
@@ -152,7 +149,6 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
 
   const failAddPath = (msg: string) => {
     setAddPathError(msg);
-    toast.push({ tone: "error", text: msg });
     focusFormField(extraDirInputId);
   };
 
@@ -184,7 +180,6 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
 
   const failAddPort = (msg: string) => {
     setAddPortError(msg);
-    toast.push({ tone: "error", text: msg });
     focusFormField(portInputId);
   };
 
@@ -218,16 +213,6 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
   const defaultPaths = sandboxInspect?.defaultWritePaths ?? [];
   const cachePaths = sandboxInspect?.cacheWritePaths ?? [];
 
-  const statusBadge = inspectLoading && !sandboxInspect ? (
-    <StatusBadge tone="idle">{t("library.sandbox.stateProbing", "检测沙箱能力…")}</StatusBadge>
-  ) : draft.fileScope === "full-machine" ? (
-    <StatusBadge tone="waiting">{t("library.sandbox.badgeFullMachine", "整机文件")}</StatusBadge>
-  ) : draft.fileScope === "workspace-plus" ? (
-    <StatusBadge tone="ok">{t("library.sandbox.badgeWorkspacePlus", "工作区 + 额外目录")}</StatusBadge>
-  ) : (
-    <StatusBadge tone="ok">{t("library.sandbox.badgeWorkspace", "仅当前工作区")}</StatusBadge>
-  );
-
   const innerContent = detail.rootMissing ? (
     <Notice
       tone="warn"
@@ -235,20 +220,12 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
     />
   ) : (
     <div className="library-sandbox-body" data-sandbox-card="">
-      <div className="library-sandbox-toggle-bar">
-        <div className="library-sandbox-head-copy">
-          <strong className="library-sandbox-switch-text">
-            {t("library.sandbox.v2Title", "工作区安全边界")}
-          </strong>
-          <span className="library-sandbox-honest-note">
-            {t(
-              "library.sandbox.honestShortNote",
-              "默认保护自动运行的项目组；多身份接力与 CLI 工作台默认自由运行，可按需勾选隔离。",
-            )}
-          </span>
-        </div>
-        <div className="library-sandbox-status-pill">{statusBadge}</div>
-      </div>
+      <p className="library-sandbox-honest-note">
+        {t(
+          "library.sandbox.honestShortNote",
+          "默认保护自动运行的项目组；多身份接力与 CLI 工作台默认自由运行，可按需勾选隔离。",
+        )}
+      </p>
 
       {unsupported && (
         <Notice
@@ -262,10 +239,6 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
                 )
           }
         />
-      )}
-
-      {!unsupported && sandboxInspect?.reason && (
-        <Notice tone="info" quiet text={sandboxInspect.reason} />
       )}
 
       {/* Lock 1: File Scope */}
@@ -293,16 +266,6 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
           onChange={(fileScope) => onPatchDraft({ fileScope })}
         />
       </Field>
-
-      {draft.fileScope === "full-machine" && (
-        <Notice
-          tone="warn"
-          text={t(
-            "library.sandbox.fullMachineWarn",
-            "已放开整机文件读写（保留密钥库与宿主运行态底线保护）；已运行会话需重绑后生效。",
-          )}
-        />
-      )}
 
       {draft.fileScope === "workspace-plus" && (
         <Field

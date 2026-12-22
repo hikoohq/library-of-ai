@@ -970,7 +970,6 @@ export function WorkspaceDetail({
     }
     if (sandboxDirty) {
       payload.sandbox = {
-        enabled: snap.sandbox.fileScope !== "full-machine",
         fileScope: snap.sandbox.fileScope,
         extraWritePaths: [...snap.sandbox.extraWritePaths],
         localPortMode: snap.sandbox.localPortMode,

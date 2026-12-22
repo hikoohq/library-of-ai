@@ -179,18 +179,11 @@ export function GitActionDrawer({
         reservedIds: RESERVED_MEMBER_IDS,
       });
       if (!idCheck.valid) {
-        toast.push({ tone: "error", text: idCheck.message });
         focusFormField(`${idPrefix}-member`);
         return;
       }
     }
     if (!trimmedBranch) {
-      toast.push({
-        tone: "error",
-        text: worktree
-          ? t("library.git.branchRequired", "请选择或填写检出分支。")
-          : t("library.git.newBranchRequired", "请填写新分支名称。"),
-      });
       focusFormField(`${idPrefix}-branch`);
       return;
     }
