@@ -3,7 +3,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { DETAIL_CODES, failedPrecondition, hasAsciiWorkspaceSlug, invalidArgument, isValidHikooId, isVortexError, notFound, type CoreIdentityItem, type GlobalHistorianConfig,
   type IdentitiesListResult, type PluginHostBridge, type PluginLogger, type WorkspaceInspectTargetsInput, type WorkspacePortRange, type WorkspaceServicesRpc } from '@hikoo-core/ai-law-contracts';
 import { canonicalSandboxPath, countWorkspaceRelayThreads, createWorkspace, createWorkspaceInDefaultDir, findAvailableWorkspaceId, inspectRelayCleanupGuard, MAX_WORKSPACE_CLONED_PATHS, normalizeUserTags, otherWorkspaceLocations, readCatalog, readDefaultWorkspacesDir, readGlobalHistorianConfig, readGroup, readResource, readUserTagsFile, readWorkspaceFile,
-  removeResource, resolveEffectiveHistorianConfig, resolveResourceUserTags, resolveSessionRoute, resolveWorkspaceArchived, resolveWorkspaceExtraWritePaths,
+  removeResource, resolveEffectiveHistorianConfig, resolveResourceUserTags, resolveSandboxPolicy, resolveSessionRoute, resolveWorkspaceArchived, resolveWorkspaceExtraWritePaths,
   validateDefaultWorkspacesDir, validateWorkspaceFile, validateWorkspaceHistorianConfig, validateWorkspacePortRange, validateWorkspaceSandboxPolicy,
   workspaceLocationPaths, workspacePaths, worktreePath, writeGroup, writeResource, writeWorkspaceFile,
   type Document, type WorkspaceDocumentInput, type WorkspaceEntry, type WorkspaceFile, type WorkspaceRepo } from '@hikoo-core/ai-scroll-spec';
@@ -339,8 +339,10 @@ export class Workspaces {
           if (!row.isGitRepo && !direct) mountedPaths.push(source);
         }
       }
-      const sandbox = mountedPaths.length ? { extraWritePaths: await resolveWorkspaceExtraWritePaths(mountedPaths, this.home) } : undefined;
-      return { repos, ...(clonedPaths.length && { clonedPaths }), ...(sandbox && { mountedPaths, sandbox }) };
+      const sandbox = mountedPaths.length
+        ? await this.sandboxPolicy({ ...input.sandbox, extraWritePaths: [...new Set([...(input.sandbox?.extraWritePaths ?? []), ...mountedPaths])] })
+        : input.sandbox;
+      return { repos, ...(clonedPaths.length && { clonedPaths }), ...(mountedPaths.length && { mountedPaths }), ...(sandbox && { sandbox }) };
     };
     if (direct) {
       const id = input.id ?? (!hasAsciiWorkspaceSlug(input.name) ? await findAvailableWorkspaceId(this.home, input.name) : undefined);
@@ -402,6 +404,7 @@ export class Workspaces {
 
   async create(p: WorkspaceCreateInput) {
     const name = workspaceName(p.name);
+    const sandbox = p.sandbox === undefined ? undefined : await this.sandboxPolicy(p.sandbox);
     if (p.rootPath !== undefined && typeof p.rootPath !== 'string') throw invalidArgument('rootPath must be a string.');
     const requestedRoot = p.rootPath?.trim() ? text(p.rootPath, 'rootPath') : undefined;
     if (requestedRoot && !isAbsolute(requestedRoot)) throw invalidArgument('rootPath must be absolute.');
@@ -418,7 +421,7 @@ export class Workspaces {
       }
     } : undefined;
     if (p.targets?.length) {
-      return this.createTargets({ ...p, name, id: p.id === undefined ? undefined : id(p.id) }, rootPath, afterRegister);
+      return this.createTargets({ ...p, sandbox, name, id: p.id === undefined ? undefined : id(p.id) }, rootPath, afterRegister);
     }
     const root = rootPath && p.storageParentDir === undefined ? await realpath(rootPath) : undefined;
     const repos = this.repos(p.repos ?? []);
@@ -426,7 +429,7 @@ export class Workspaces {
     const suppliedId = p.id === undefined ? undefined : id(p.id);
     const resolvedId = root && suppliedId === undefined && !hasAsciiWorkspaceSlug(name)
       ? await findAvailableWorkspaceId(this.home, name) : suppliedId;
-    const input = { id: resolvedId, name, repos };
+    const input = { id: resolvedId, name, repos, ...(sandbox && { sandbox }) };
     let created: { id: string; rootPath: string };
     try {
       created = root
@@ -469,6 +472,23 @@ export class Workspaces {
     }
     return { root, document, rebound };
   }
+  private async sandboxPolicy(input: NonNullable<WorkspaceFile['sandbox']>, previous?: WorkspaceFile['sandbox']) {
+    const patch = validateWorkspaceSandboxPolicy(input);
+    if (patch.extraWritePaths !== undefined)
+      patch.extraWritePaths = await resolveWorkspaceExtraWritePaths(patch.extraWritePaths, this.home);
+    const sandbox = { ...previous, ...patch };
+    if (patch.enabled !== undefined && patch.fileScope === undefined) delete sandbox.fileScope;
+    if (patch.egressMode === null) delete sandbox.egressMode;
+    sandbox.enabled = resolveSandboxPolicy(sandbox).fileScope !== 'full-machine';
+    return sandbox;
+  }
+  async updateSandbox({ workspaceId, sandbox }: { workspaceId: string; sandbox: NonNullable<WorkspaceFile['sandbox']> }) {
+    const { root, document } = await this.location(workspaceId);
+    const patch = await this.sandboxPolicy(sandbox, document.sandbox);
+    const latest = await matchingWorkspace(root, workspaceId);
+    await writeWorkspaceFile(root, { ...latest, sandbox: patch });
+    return { workspaceId, sandbox: patch };
+  }
   async update(p: WorkspaceUpdate) {
     const entry = await this.workspaceEntry(p.workspaceId);
     const { workspaceId, userTags: rawTags, ...fields } = p;
@@ -493,12 +513,7 @@ export class Workspaces {
     if (p.description !== undefined) patch.description = p.description.trim() || undefined;
     if (p.archived !== undefined) patch.archived = p.archived;
     if (p.cowPolicy !== undefined) patch.cowPolicy = p.cowPolicy;
-    if (p.sandbox !== undefined) {
-      const sandbox = validateWorkspaceSandboxPolicy(p.sandbox);
-      if (sandbox.extraWritePaths !== undefined)
-        sandbox.extraWritePaths = await resolveWorkspaceExtraWritePaths(sandbox.extraWritePaths, this.home);
-      patch.sandbox = { ...document.sandbox, ...sandbox };
-    }
+    if (p.sandbox !== undefined) patch.sandbox = await this.sandboxPolicy(p.sandbox, document.sandbox);
     if (p.defaultClonePaths !== undefined) {
       const paths = normalizeClonePaths(p.defaultClonePaths);
       patch.defaultClonePaths = paths.length ? paths : undefined;
@@ -707,8 +722,11 @@ export class Workspaces {
       s.worktreeMemberId === p.memberId && (s.repoId === undefined || s.repoId === p.repoId));
     if (activeSubagents.length) throw failedPrecondition('子 Agent 仍在运行中，请先在如AI所书停止后再移除工作树。',
       { code: 'RELAY_ACTIVE', activeSubagents });
-    const activeSessions = (await this.active(entry.id)).filter(s => s.memberId === p.memberId);
-    if (activeSessions.length) throw failedPrecondition('Member has active sessions.', { activeSessions });
+    const [sessions, group] = await Promise.all([this.active(entry.id, true), readGroup(root)]);
+    const member = group?.members.find(row => row.id === p.memberId);
+    const activeSessions = sessions.filter(s => s.cwd && inside(targetReal, s.cwd));
+    if (activeSessions.length || member && inside(targetReal, await canonicalSandboxPath(resolve(root, member.cwd ?? '.'))))
+      throw failedPrecondition('工作树仍被会话或成员的工作目录占用，请先停止会话并切换工作目录。', { activeSessions });
     return removeWorktree(root, p.memberId, p.repoId);
   }
   async export(p: Document) {

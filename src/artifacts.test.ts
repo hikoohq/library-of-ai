@@ -148,7 +148,7 @@ test('clean rechecks live sessions and relay, preserves event locks and protects
   await Promise.all([write(sandboxFile, 'sandbox'), write(lock, 'lock'), write(artifact, 'report')]);
 
   assert.equal((await f.call<WorkspaceArtifactsInspect>(inspect)).activeSessionCount, 0);
-  active = [{ memberId: 'lead', recordId: 'current' }];
+  active = [{ memberId: 'lead', recordId: 'current', cwd: f.root }];
   const busy = await f.call<WorkspaceArtifactsCleanResult>(clean, { ...selection, categories: ['sandboxTmp', 'buildArtifacts'] });
   assert.deepEqual(busy.removed, ['artifacts']);
   assert.equal(busy.skipped[0]?.id, 'tmp');
@@ -377,7 +377,7 @@ test('cleanup waits for workspace startup to register activity before acting on 
     await setTimeout(120);
     assert.equal(finished, false);
     await write(material, 'frozen');
-    active = [{ memberId: 'lead', recordId: 'starting' }];
+    active = [{ memberId: 'lead', recordId: 'starting', cwd: f.root }];
   } finally { await unlock(); }
   const result = await cleaning;
   assert.deepEqual(result.removed, []);

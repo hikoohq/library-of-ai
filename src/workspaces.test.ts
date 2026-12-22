@@ -435,7 +435,7 @@ test('workspace RPCs enforce the caller matrix before validation', async t => {
   const historian = (names: string[]) => names.map(name => 'workspaces.historian.' + name);
   const scopes = [
     ['workspaces.get', ...historian(['get', 'listEntries', 'readEntry'])],
-    ['workspaces.create', 'branches.create', 'worktrees.create', 'worktrees.list', 'worktrees.remove', ...historian(['run'])],
+    ['workspaces.create', 'workspaces.updateSandbox', 'branches.create', 'worktrees.create', 'worktrees.list', 'worktrees.remove', ...historian(['run'])],
     ['workspaces.update', 'workspaces.setUserTags', 'workspaces.export', 'workspaces.clone', 'workspaces.cleanup',
       'workspaces.sessions.list', 'workspaces.sessions.read', 'workspaces.docs.list', 'workspaces.docs.read',
       'worktrees.openTerminal', 'worktrees.openDesktop', 'workspaces.unregister', 'branches.list',
@@ -929,8 +929,13 @@ test('worktree isolates source and cache edits and protects dirty and registered
   assert.equal(await readFile(join(cache, 'data.bin'), 'utf8'), 'cache');
   const tree = await service.worktree({ ...selection, branch: 'feature', clonePaths: ['cache'] });
   const forwarded: unknown[] = [];
+  let active: { memberId: string; recordId: string; cwd: string }[] = [];
   const call = await activate(t, service.home, { async callCapability(...args: unknown[]) {
-    if (args[1] === 'sessions.activeInWorkspace') return []; forwarded.push(args); return { opened: true };
+    if (args[1] === 'sessions.activeInWorkspace') {
+      assert.equal((args[2] as { includePending?: boolean }).includePending, true);
+      return active;
+    }
+    forwarded.push(args); return { opened: true };
   } } as unknown as PluginHostBridge);
   await assert.rejects(call('worktrees.create', { ...selection, branch: 'feature', clonePaths: [' '] }), {
     code: 'INVALID_ARGUMENT', details: { code: 'INVALID_CLONE_PATH', path: ' ', reason: 'empty' },
@@ -977,8 +982,11 @@ test('worktree isolates source and cache edits and protects dirty and registered
   await mkdir(ledger.dir, { recursive: true }); await saveRun('running');
   for (const attempt of [() => service.cleanup(selection), () => service.unregister(selection), () => service.removeWorktree(selection)]) await assert.rejects(attempt, error => isVortexError(error) && error.details?.code === 'RELAY_ACTIVE');
   await saveRun('completed');
-  await assert.rejects(call('worktrees.remove', { ...selection, memberId: 'dev' }, groups), { code: 'FORBIDDEN' });
+  await assert.rejects(call('worktrees.remove', { ...selection, memberId: 'dev' }, groups), { code: 'NOT_FOUND' });
   await git(tree.path, ['restore', 'source.txt']);
+  active = [{ memberId: 'other-seat', recordId: 'pending-record', cwd: join(tree.path, 'nested') }];
+  await assert.rejects(call('worktrees.remove', selection, groups), /工作目录占用/);
+  active = [{ memberId: selection.memberId, recordId: 'at-workspace-root', cwd: root }];
   assert.deepEqual(await call('worktrees.remove', selection, groups), { removed: true });
   const disposable = await service.worktree({ ...selection, memberId: 'cleanup-check', branch: 'feature' });
   await service.cleanup({ workspaceId });
@@ -986,6 +994,28 @@ test('worktree isolates source and cache edits and protects dirty and registered
   assert.equal(await readFile(join(base, 'trash', '0', 'source.txt'), 'utf8'), 'source');
   assert(!(await git(repo, ['worktree', 'list', '--porcelain'])).includes(disposable.path));
   assert.equal(await readFile(join(original, 'source.txt'), 'utf8'), 'source');
+});
+
+test('workspace creation and the group sandbox RPC save policy fields and clear an egress override', async t => {
+  const base = await temporary(t), home = join(base, 'home'), root = join(base, 'workspace'), more = join(base, 'more');
+  await Promise.all([mkdir(root), mkdir(more)]);
+  const call = await activate(t, home);
+  await call('workspaces.create', { id: 'scope', name: 'Workspace', rootPath: root, sandbox: {
+    fileScope: 'workspace-plus', extraWritePaths: [more], localPortMode: 'all-local',
+    allowedLocalPorts: [5432], egressMode: 'offline', allowedDomains: ['example.org'],
+  } });
+  assert.deepEqual((await readWorkspaceFile(root))?.sandbox, {
+    enabled: true, fileScope: 'workspace-plus', extraWritePaths: [await realpath(more)], localPortMode: 'all-local',
+    allowedLocalPorts: [5432], egressMode: 'offline', allowedDomains: ['example.org'],
+  });
+  await assert.rejects(call('workspaces.updateSandbox', { workspaceId: 'scope', name: 'No rename', sandbox: {} }, groups),
+    { code: 'INVALID_ARGUMENT' });
+  await call('workspaces.updateSandbox', { workspaceId: 'scope', sandbox: { fileScope: 'full-machine', egressMode: null } }, groups);
+  const saved = await readWorkspaceFile(root);
+  assert.deepEqual([saved?.name, saved?.sandbox?.fileScope, saved?.sandbox?.enabled, saved?.sandbox?.egressMode,
+    saved?.sandbox?.allowedLocalPorts], ['Workspace', 'full-machine', false, undefined, [5432]]);
+  await call('workspaces.update', { workspaceId: 'scope', sandbox: { enabled: true } });
+  assert.equal((await readWorkspaceFile(root))?.sandbox?.enabled, true);
 });
 
 test('an unreadable worktree index blocks unregister and cleanup', async t => {

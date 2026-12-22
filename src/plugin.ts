@@ -1,6 +1,7 @@
 import { join } from 'node:path';
-import { forbidden, registerErrorRefs, type HistorianFeatureMode, type PluginModule } from '@hikoo-core/ai-law-contracts';
-import { MAX_WORKSPACE_CLONED_PATHS, readCatalog, resolveHikooHome, SUBAGENT_WORKTREE_PREFIX, type Harness, type Identity } from '@hikoo-core/ai-scroll-spec';
+import { registerErrorRefs, SANDBOX_EGRESS_MODES, SANDBOX_FILE_SCOPES, SANDBOX_LOCAL_PORT_MODES,
+  type HistorianFeatureMode, type PluginModule } from '@hikoo-core/ai-law-contracts';
+import { MAX_WORKSPACE_CLONED_PATHS, readCatalog, resolveHikooHome, type Harness, type Identity } from '@hikoo-core/ai-scroll-spec';
 import { nonEmptyStringSchema, hikooIdSchema, z } from '@hikoo-core/ai-tide-core';
 import { definePlugin, rpcMethod } from '@hikoo-core/ai-tide-core/plugin';
 import { PLUGIN_MANIFEST, type WorkspaceSessionHistory, type WorkspaceSessionsResult, type WorkspaceSessionsListResponse } from './contract.js';
@@ -33,12 +34,22 @@ const repoSchema = z.looseObject({
 
 const targetModeSchema = z.enum(['isolated-copy', 'in-place']);
 const clonePathsSchema = z.array(z.unknown()).max(32).optional();
+const sandboxSchema = z.strictObject({
+  enabled: z.boolean().optional(),
+  fileScope: z.enum(SANDBOX_FILE_SCOPES).optional(),
+  extraWritePaths: z.array(z.string()).max(32).optional(),
+  localPortMode: z.enum(SANDBOX_LOCAL_PORT_MODES).optional(),
+  allowedLocalPorts: z.array(z.number()).optional(),
+  egressMode: z.enum(SANDBOX_EGRESS_MODES).nullable().optional(),
+  allowedDomains: z.array(z.string()).optional(),
+});
 const createWorkspaceSchema = z.object({
   id: hikooIdSchema.optional(),
   name: nonEmptyStringSchema,
   rootPath: z.string().optional(),
   repos: z.array(repoSchema).optional(),
   tags: z.array(z.string()).max(32).optional(),
+  sandbox: sandboxSchema.optional(),
   targets: z.array(z.strictObject({ sourcePath: nonEmptyStringSchema, targetName: hikooIdSchema.optional() })).max(MAX_WORKSPACE_CLONED_PATHS).optional(),
   targetMode: targetModeSchema.optional(),
   storageParentDir: nonEmptyStringSchema.optional(),
@@ -53,7 +64,7 @@ const updateWorkspaceSchema = z.object({
   stopActive: z.boolean().optional(),
   rootPath: nonEmptyStringSchema.optional(),
   cowPolicy: z.enum(['auto', 'copy']).optional(),
-  sandbox: z.object({ enabled: z.boolean().optional(), extraWritePaths: z.array(z.string()).max(32).optional() }).optional(),
+  sandbox: sandboxSchema.optional(),
   defaultClonePaths: clonePathsSchema,
   exportExcludes: z.array(nonEmptyStringSchema).max(64).optional(),
   userTags: z.array(z.string()).optional(),
@@ -282,6 +293,15 @@ export const createLibraryOfAiPlugin = (
           return updated;
         },
       }),
+      'workspaces.updateSandbox': rpcMethod({
+        access: ownUiOrGroupAccess, serialize: true,
+        input: workspaceIdSchema.extend({ sandbox: sandboxSchema }).strict(),
+        handler: async p => {
+          const updated = await service.updateSandbox(p);
+          if (typeof context.host.emitEvent === 'function') kit.events.emit('changed', { workspaceId: p.workspaceId, workspaceChanged: true });
+          return updated;
+        },
+      }),
       'workspaces.setUserTags': rpcMethod({
         access: 'ownUi',
         serialize: true,
@@ -390,13 +410,21 @@ export const createLibraryOfAiPlugin = (
         access: ownUiOrGroupAccess,
         serialize: true,
         input: createBranchSchema,
-        handler: (p) => service.branch(p),
+        handler: async p => {
+          const result = await service.branch(p);
+          if (typeof context.host.emitEvent === 'function') kit.events.emit('changed', { workspaceId: p.workspaceId, workspaceChanged: true });
+          return result;
+        },
       }),
       'worktrees.create': rpcMethod({
         access: ownUiOrGroupAccess,
         serialize: true,
         input: createWorktreeSchema,
-        handler: (p) => service.worktree(p),
+        handler: async p => {
+          const result = await service.worktree(p);
+          if (typeof context.host.emitEvent === 'function') kit.events.emit('changed', { workspaceId: p.workspaceId, workspaceChanged: true });
+          return result;
+        },
       }),
       'worktrees.list': rpcMethod({
         access: ownUiOrGroupAccess,
@@ -417,10 +445,10 @@ export const createLibraryOfAiPlugin = (
         access: ownUiOrGroupAccess,
         serialize: true,
         input: removeWorktreeSchema,
-        handler: (p, caller) => {
-          if (caller?.callerKind === 'plugin' && caller.callerId === 'hikoo.as-ai-has-written' &&
-              !p.memberId.startsWith(SUBAGENT_WORKTREE_PREFIX)) throw forbidden('仅允许跨插件移除多身份子 Agent 关联的工作树。');
-          return service.removeWorktree(p);
+        handler: async p => {
+          const result = await service.removeWorktree(p);
+          if (typeof context.host.emitEvent === 'function') kit.events.emit('changed', { workspaceId: p.workspaceId, workspaceChanged: true });
+          return result;
         },
       }),
     }),

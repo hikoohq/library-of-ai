@@ -25,6 +25,7 @@
         "workspaces.cleanup.inspect",
         "workspaces.inspectTargets",
         "workspaces.create",
+        "workspaces.updateSandbox",
         "workspaces.historian.get",
         "workspaces.historian.run",
         "workspaces.historian.listEntries",

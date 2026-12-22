@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import { lstat, mkdir, mkdtemp, open, readdir, realpath, rmdir, unlink } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { invalidArgument, isVortexError } from '@hikoo-core/ai-law-contracts';
-import { acquireWorkspaceArtifactLock, canonicalSandboxPath, inspectRelayCleanupGuard, inspectWorkspaceTmpLink, isWorkspaceVolumeRoot, otherWorkspaceLocations, probeWorkspaceSeatbelt,
+import { acquireWorkspaceArtifactLock, canonicalSandboxPath, inspectRelayCleanupGuard, inspectWorkspaceTmpLink, isWorkspaceVolumeRoot, otherWorkspaceLocations, probeWorkspaceSandbox, resolveSandboxPolicy,
   removeStaleWorkspaceTmpLink, workspacePaths, workspaceQuarantineName, workspaceSandboxWriteRoots,
   type WorkspaceFile } from '@hikoo-core/ai-scroll-spec';
 import type { ArtifactCategory, ArtifactCategoryId, ArtifactItem, WorkspaceArtifactsCleanResult, WorkspaceArtifactsInspect } from './contract.js';
@@ -365,10 +365,10 @@ export class WorkspaceArtifacts {
     const registered = supplied ?? await this.registeredPaths(location);
     const [tmpLink, externWorktrees, platform, writeRoots] = await Promise.all([
       inspectWorkspaceTmpLink(root), externalWorktrees(root, document, registered.workspaces, registered.repositories),
-      probeWorkspaceSeatbelt(), workspaceSandboxWriteRoots(root, document.repos),
+      probeWorkspaceSandbox(), workspaceSandboxWriteRoots(root, document.repos),
     ]);
     return { tmpLink, externWorktrees,
-      sandbox: { ...platform, enabled: document.sandbox?.enabled ?? true, cacheWritePaths: [],
+      sandbox: { ...document.sandbox, ...platform, enabled: resolveSandboxPolicy(document.sandbox).fileScope !== 'full-machine', cacheWritePaths: [],
         defaultWritePaths: [...new Set([...writeRoots, workspacePaths(root).tmp])],
         extraWritePaths: document.sandbox?.extraWritePaths ?? [] } };
   }

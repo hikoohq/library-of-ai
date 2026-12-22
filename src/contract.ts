@@ -11,6 +11,7 @@ import {
   type KnowledgeTier,
   type PluginManifest,
   type SessionRecordSummary,
+  type WorkspaceActiveSession,
   type SessionsListRecordsResult,
   type WorkspaceCleanupSummary,
   type WorkspaceCreateTargetInput,
@@ -88,10 +89,7 @@ export type WorktreeLaunchTree = Pick<Worktree, 'memberId' | 'repoId' | 'path' |
   changes?: string[];
 };
 
-export interface ActiveSession {
-  memberId: string;
-  recordId: string;
-}
+export type ActiveSession = WorkspaceActiveSession;
 
 export type ArtifactCategoryId = 'worktrees' | 'sandboxTmp' | 'buildArtifacts';
 
@@ -125,8 +123,10 @@ export interface WorkspaceArtifactsInspect {
   groupCompleted: boolean;
   tmpLink: { path: string; exists: boolean; valid: boolean; target?: string };
   externWorktrees: { repoId: string; branch?: string; path: string }[];
-  sandbox: {
+  sandbox: NonNullable<WorkspaceFile['sandbox']> & {
     supported: boolean;
+    platform: NodeJS.Platform;
+    proxyEnforced: boolean;
     enabled: boolean;
     defaultWritePaths: string[];
     extraWritePaths: string[];
@@ -377,6 +377,7 @@ export interface WorkspaceCreateInput {
   rootPath?: string;
   repos?: WorkspaceRepo[];
   tags?: string[];
+  sandbox?: WorkspaceFile['sandbox'];
   targets?: WorkspaceCreateTargetInput[];
   targetMode?: WorkspaceTargetMode;
   storageParentDir?: string;
