@@ -1,12 +1,12 @@
 import { strict as assert } from 'node:assert';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { isVortexError } from '@hikoo-core/ai-law-contracts';
 import { worktreePath } from '@hikoo-core/ai-scroll-spec';
 import { runProcess, type ProcessResult, type RunProcessOptions } from '@hikoo-core/ai-tide-core';
-import { git, listWorktrees, normalizeClonePaths, scanWorktreePaths } from './git.js';
+import { git, listWorktrees, normalizeClonePaths, removeWorktree, scanWorktreePaths } from './git.js';
 
 const missingDevDir = 'xcrun: error: missing DEVELOPER_DIR path';
 
@@ -142,6 +142,23 @@ test('host Git ignores repository hooks and fsmonitor during a worktree checkout
     },
   });
   assert.equal(status, '');
+});
+
+test('removing a worktree prunes empty parents and preserves sibling worktrees', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'library-worktree-parents-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await git(root, ['init', '-q']);
+  await git(root, ['-c', 'user.name=Tests', '-c', 'user.email=tests@example.invalid', 'commit', '--allow-empty', '-qm', 'Initial']);
+  const first = worktreePath(root, 'reviewer', 'first'), second = worktreePath(root, 'reviewer', 'second');
+  const memberDir = dirname(first);
+  await mkdir(memberDir, { recursive: true });
+  await git(root, ['worktree', 'add', '-q', '-b', 'first', first]);
+  await git(root, ['worktree', 'add', '-q', '-b', 'second', second]);
+
+  await removeWorktree(root, 'reviewer', 'first');
+  assert.deepEqual(await readdir(memberDir), ['second']);
+  await removeWorktree(root, 'reviewer', 'second');
+  await assert.rejects(readdir(dirname(memberDir)), { code: 'ENOENT' });
 });
 
 test('listing worktrees skips bad links in scan order and still reports missing Git', async t => {

@@ -1,4 +1,4 @@
-import { lstat, mkdir, readdir, realpath, stat } from 'node:fs/promises';
+import { lstat, mkdir, readdir, realpath, rmdir, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { failedPrecondition, invalidArgument, isVortexError, notFound } from '@hikoo-core/ai-law-contracts';
 import { isExecutableFile, runProcess, type RunProcessOptions } from '@hikoo-core/ai-tide-core';
@@ -355,5 +355,10 @@ export async function removeWorktree(root: string, memberId: unknown, repoId: un
   if (!tree) throw notFound('Worktree not found.');
   if (tree.changes.length) throw failedPrecondition('Worktree contains uncommitted files.', { dirtyWorktrees: [{ ...tree, files: tree.changes }] });
   await git(root, ['--git-dir', tree.commonDir, 'worktree', 'remove', '--', path]);
+  for (const directory of [dirname(path), base]) {
+    await rmdir(directory).catch((error: NodeJS.ErrnoException) => {
+      if (!absent(error) && error.code !== 'ENOTEMPTY') throw error;
+    });
+  }
   return { removed: true };
 }
