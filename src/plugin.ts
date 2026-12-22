@@ -294,7 +294,8 @@ export const createLibraryOfAiPlugin = (
         },
       }),
       'workspaces.updateSandbox': rpcMethod({
-        access: ownUiOrGroupAccess, serialize: true,
+        // Group approval holds the group lock while archive RPCs can call back into Groups.
+        access: ownUiOrGroupAccess,
         input: workspaceIdSchema.extend({ sandbox: sandboxSchema }).strict(),
         handler: async p => {
           const updated = await service.updateSandbox(p);

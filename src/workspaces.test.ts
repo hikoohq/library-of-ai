@@ -867,6 +867,7 @@ test('Library archives through the groups provider or stops standalone services 
           confirmedCalls += Number(stopActive);
           if (failStop) throw new Error('Session stop failed');
           active = false;
+          await call('workspaces.updateSandbox', { workspaceId, sandbox: { allowedLocalPorts: [5432] } }, groups);
           await writeWorkspaceFile(root, { ...(await readWorkspaceFile(root))!, archived: true });
           return { workspaceId, archived: true } as T;
         }
@@ -885,6 +886,7 @@ test('Library archives through the groups provider or stops standalone services 
       failStop = false;
       await archive(true);
       assert.equal((await readWorkspaceFile(root))?.archived, true);
+      if (installed) assert.deepEqual((await readWorkspaceFile(root))?.sandbox?.allowedLocalPorts, [5432]);
       assert.deepEqual([confirmedCalls, serviceStops], installed ? [2, 0] : [0, 2]);
       await call('workspaces.update', { workspaceId, archived: false });
       await archive();

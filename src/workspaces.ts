@@ -1,5 +1,6 @@
 import { lstat, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { DETAIL_CODES, failedPrecondition, hasAsciiWorkspaceSlug, invalidArgument, isValidHikooId, isVortexError, notFound, type CoreIdentityItem, type GlobalHistorianConfig,
   type IdentitiesListResult, type PluginHostBridge, type PluginLogger, type WorkspaceInspectTargetsInput, type WorkspacePortRange, type WorkspaceServicesRpc } from '@hikoo-core/ai-law-contracts';
 import { canonicalSandboxPath, countWorkspaceRelayThreads, createWorkspace, createWorkspaceInDefaultDir, findAvailableWorkspaceId, inspectRelayCleanupGuard, MAX_WORKSPACE_CLONED_PATHS, normalizeUserTags, otherWorkspaceLocations, readCatalog, readDefaultWorkspacesDir, readGlobalHistorianConfig, readGroup, readResource, readUserTagsFile, readWorkspaceFile,
@@ -7,6 +8,7 @@ import { canonicalSandboxPath, countWorkspaceRelayThreads, createWorkspace, crea
   validateDefaultWorkspacesDir, validateWorkspaceFile, validateWorkspaceHistorianConfig, validateWorkspacePortRange, validateWorkspaceSandboxPolicy,
   workspaceLocationPaths, workspacePaths, worktreePath, writeGroup, writeResource, writeWorkspaceFile,
   type Document, type WorkspaceDocumentInput, type WorkspaceEntry, type WorkspaceFile, type WorkspaceRepo } from '@hikoo-core/ai-scroll-spec';
+import { KeyedSerialQueue } from '@hikoo-core/ai-tide-core';
 import { cowClone, inspectSourceSymlinks, type SymlinkRewrite } from './cow.js';
 import { absent, checkCloneTargetPath, id, inside, invalidClonePath, text } from './paths.js';
 import { cleanupBlockers, createBranch, createWorktree, git, hasLinkedWorktree, listBranches, listWorktrees,
@@ -21,6 +23,15 @@ import type { ActiveSession, LaunchIdentitiesResponse, LaunchIdentityRouteMode, 
 export type { WorkspaceGroupSummary };
 
 const MAX_WORKSPACE_NAME_LENGTH = 120;
+type SandboxPatch = NonNullable<WorkspaceFile['sandbox']>;
+
+function mergeSandboxPolicy(previous: WorkspaceFile['sandbox'], patch: SandboxPatch) {
+  const sandbox = { ...previous, ...patch };
+  if (patch.enabled !== undefined && patch.fileScope === undefined) delete sandbox.fileScope;
+  if (patch.egressMode === null) delete sandbox.egressMode;
+  sandbox.enabled = resolveSandboxPolicy(sandbox).fileScope !== 'full-machine';
+  return sandbox;
+}
 
 function workspaceName(value: unknown): string {
   const name = text(value, 'name');
@@ -181,6 +192,8 @@ function effectiveHistorian(global: GlobalHistorianConfig, workspace?: Workspace
 }
 
 export class Workspaces {
+  private readonly workspaceWrites = new KeyedSerialQueue();
+
   constructor(readonly home: string, readonly host: PluginHostBridge, private readonly logger: Pick<PluginLogger, 'warn'> = console) {}
   private readUserTagsStore() {
     return readUserTagsFile(this.home).catch(() => ({ specVersion: '1' as const, items: {} }));
@@ -340,7 +353,8 @@ export class Workspaces {
         }
       }
       const sandbox = mountedPaths.length
-        ? await this.sandboxPolicy({ ...input.sandbox, extraWritePaths: [...new Set([...(input.sandbox?.extraWritePaths ?? []), ...mountedPaths])] })
+        ? mergeSandboxPolicy(undefined, await this.sandboxPatch({ ...input.sandbox,
+          extraWritePaths: [...new Set([...(input.sandbox?.extraWritePaths ?? []), ...mountedPaths])] }))
         : input.sandbox;
       return { repos, ...(clonedPaths.length && { clonedPaths }), ...(mountedPaths.length && { mountedPaths }), ...(sandbox && { sandbox }) };
     };
@@ -404,7 +418,7 @@ export class Workspaces {
 
   async create(p: WorkspaceCreateInput) {
     const name = workspaceName(p.name);
-    const sandbox = p.sandbox === undefined ? undefined : await this.sandboxPolicy(p.sandbox);
+    const sandbox = p.sandbox === undefined ? undefined : mergeSandboxPolicy(undefined, await this.sandboxPatch(p.sandbox));
     if (p.rootPath !== undefined && typeof p.rootPath !== 'string') throw invalidArgument('rootPath must be a string.');
     const requestedRoot = p.rootPath?.trim() ? text(p.rootPath, 'rootPath') : undefined;
     if (requestedRoot && !isAbsolute(requestedRoot)) throw invalidArgument('rootPath must be absolute.');
@@ -472,22 +486,25 @@ export class Workspaces {
     }
     return { root, document, rebound };
   }
-  private async sandboxPolicy(input: NonNullable<WorkspaceFile['sandbox']>, previous?: WorkspaceFile['sandbox']) {
+  private async sandboxPatch(input: SandboxPatch) {
     const patch = validateWorkspaceSandboxPolicy(input);
     if (patch.extraWritePaths !== undefined)
       patch.extraWritePaths = await resolveWorkspaceExtraWritePaths(patch.extraWritePaths, this.home);
-    const sandbox = { ...previous, ...patch };
-    if (patch.enabled !== undefined && patch.fileScope === undefined) delete sandbox.fileScope;
-    if (patch.egressMode === null) delete sandbox.egressMode;
-    sandbox.enabled = resolveSandboxPolicy(sandbox).fileScope !== 'full-machine';
-    return sandbox;
+    return patch;
   }
-  async updateSandbox({ workspaceId, sandbox }: { workspaceId: string; sandbox: NonNullable<WorkspaceFile['sandbox']> }) {
-    const { root, document } = await this.location(workspaceId);
-    const patch = await this.sandboxPolicy(sandbox, document.sandbox);
-    const latest = await matchingWorkspace(root, workspaceId);
-    await writeWorkspaceFile(root, { ...latest, sandbox: patch });
-    return { workspaceId, sandbox: patch };
+  private writeWorkspacePatch<T extends Partial<WorkspaceFile>>(root: string, workspaceId: string, patch: (previous: WorkspaceFile) => T) {
+    return this.workspaceWrites.run(workspaceId, async () => {
+      const previous = await matchingWorkspace(root, workspaceId);
+      const changes = patch(previous);
+      if (Object.keys(changes).length) await writeWorkspaceFile(root, { ...previous, ...changes });
+      return { previous, changes };
+    });
+  }
+  async updateSandbox({ workspaceId, sandbox }: { workspaceId: string; sandbox: SandboxPatch }) {
+    const { root } = await this.location(workspaceId);
+    const patch = await this.sandboxPatch(sandbox);
+    const { changes } = await this.writeWorkspacePatch(root, workspaceId, previous => ({ sandbox: mergeSandboxPolicy(previous.sandbox, patch) }));
+    return { workspaceId, sandbox: changes.sandbox };
   }
   async update(p: WorkspaceUpdate) {
     const entry = await this.workspaceEntry(p.workspaceId);
@@ -513,7 +530,7 @@ export class Workspaces {
     if (p.description !== undefined) patch.description = p.description.trim() || undefined;
     if (p.archived !== undefined) patch.archived = p.archived;
     if (p.cowPolicy !== undefined) patch.cowPolicy = p.cowPolicy;
-    if (p.sandbox !== undefined) patch.sandbox = await this.sandboxPolicy(p.sandbox, document.sandbox);
+    const sandboxPatch = p.sandbox === undefined ? undefined : await this.sandboxPatch(p.sandbox);
     if (p.defaultClonePaths !== undefined) {
       const paths = normalizeClonePaths(p.defaultClonePaths);
       patch.defaultClonePaths = paths.length ? paths : undefined;
@@ -533,12 +550,13 @@ export class Workspaces {
       patch.historian = historian && typeof historian.repoDocsRelPath === 'string'
         ? { ...historian, repoDocsRelPath: historian.repoDocsRelPath.trim() } : historian;
     }
-    const { name } = validateWorkspaceFile({ ...document, ...patch });
+    const { name } = validateWorkspaceFile({ ...document, ...patch,
+      ...(sandboxPatch && { sandbox: mergeSandboxPolicy(document.sandbox, sandboxPatch) }) });
     const registration = { name, ...(rebound && { rootPath: root }) };
     await this.prepareArchive(p, entry.id, root, rebound);
-    const previous = await matchingWorkspace(root, entry.id);
-    const changedFields = Object.keys(patch);
-    if (changedFields.length) await writeWorkspaceFile(root, { ...previous, ...patch });
+    const { previous, changes } = await this.writeWorkspacePatch(root, entry.id, latest => ({ ...patch,
+      ...(sandboxPatch && { sandbox: mergeSandboxPolicy(latest.sandbox, sandboxPatch) }) }));
+    const changedFields = Object.keys(changes);
     let savedTags: string[] | undefined;
     let savedRange: WorkspacePortRange | undefined;
     try {
@@ -557,9 +575,9 @@ export class Workspaces {
     } catch (error) {
       if (changedFields.length) {
         try {
-          const latest = await matchingWorkspace(root, entry.id);
-          const priorFields = Object.fromEntries(changedFields.map(key => [key, previous[key]]));
-          await writeWorkspaceFile(root, { ...latest, ...priorFields });
+          await this.writeWorkspacePatch(root, entry.id, latest => Object.fromEntries(
+            changedFields.filter(key => key !== 'sandbox' || isDeepStrictEqual(latest.sandbox, changes.sandbox))
+              .map(key => [key, previous[key]])));
         }
         catch (rollback) {
           this.logger.warn('Could not restore workspace.json after a failed save.', { workspaceId, error: String(rollback) });
@@ -793,10 +811,10 @@ export class Workspaces {
     }
 
     const res = await cowClone(sourceReal, targetReal, { symlinkRewrites, forceCopy: document.cowPolicy === 'copy' });
-    const latest = await matchingWorkspace(root, document.id);
-    const clonedPaths = [...(latest.clonedPaths ?? []).filter(entry => entry.path !== clonedPath),
-      { path: clonedPath, clonedFrom: sourceReal, clonedAt: new Date().toISOString() }];
-    await writeWorkspaceFile(root, { ...latest, clonedPaths });
+    await this.writeWorkspacePatch(root, document.id, latest => ({
+      clonedPaths: [...(latest.clonedPaths ?? []).filter(entry => entry.path !== clonedPath),
+        { path: clonedPath, clonedFrom: sourceReal, clonedAt: new Date().toISOString() }],
+    }));
     return { targetPath: targetRelative, ...res };
   }
 }
