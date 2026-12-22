@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useState } from "react";
+import { memo, useEffect, useId, useMemo, useState } from "react";
 import {
   Button,
   ConfigSectionCard,
@@ -6,20 +6,30 @@ import {
   Field,
   HelpTip,
   Notice,
+  PaperSegmented,
+  Select,
   StatusBadge,
   focusFormField,
   usePaperToast,
   useUiLocale,
+  type PaperSegmentedOption,
+  type SelectOptionItem,
 } from "@hikoo-core/ai-weaver-ui/react";
 import { t } from "../i18n.js";
-import type { WorkspaceDetailData, WorkspaceSandboxInspect } from "../library-types.js";
+import type {
+  SandboxEgressMode,
+  SandboxFileScope,
+  SandboxLocalPortMode,
+  WorkspaceDetailData,
+  WorkspaceSandboxDraft,
+  WorkspaceSandboxInspect,
+} from "../library-types.js";
 
 export const MAX_EXTRA_WRITE_PATHS = 32;
+export const MAX_ALLOWED_LOCAL_PORTS = 64;
+export const MAX_ALLOWED_DOMAINS = 128;
 
-export interface SandboxSlice {
-  enabled: boolean;
-  extraWritePaths: string[];
-}
+export type SandboxSlice = WorkspaceSandboxDraft;
 
 export interface WorkspaceSandboxCardProps {
   detail: WorkspaceDetailData;
@@ -47,6 +57,21 @@ function isValidAbsolutePath(value: string): boolean {
   return value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value);
 }
 
+function parseDomainInputs(raw: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const token of raw.split(/[,，\r\n]+/)) {
+    const trimmed = token.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+    if (out.length >= MAX_ALLOWED_DOMAINS) break;
+  }
+  return out;
+}
+
 export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
   detail,
   sandboxInspect,
@@ -59,42 +84,92 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
   onPatchDraft,
   onRetryInspect,
 }: WorkspaceSandboxCardProps) {
-  useUiLocale();
+  const locale = useUiLocale();
   const idPrefix = useId();
   const toast = usePaperToast();
   const extraDirInputId = `${idPrefix}-extra-dir`;
+  const portInputId = `${idPrefix}-local-port`;
+  const domainsInputId = `${idPrefix}-allowed-domains`;
 
   const [pendingPath, setPendingPath] = useState("");
-  const [addError, setAddError] = useState<string | null>(null);
+  const [addPathError, setAddPathError] = useState<string | null>(null);
+  const [pendingPort, setPendingPort] = useState("");
+  const [addPortError, setAddPortError] = useState<string | null>(null);
+  const [domainsOpen, setDomainsOpen] = useState<boolean>(() => draft.allowedDomains.length > 0);
+  const [domainsText, setDomainsText] = useState<string>(() => draft.allowedDomains.join("\n"));
 
   useEffect(() => {
     setPendingPath("");
-    setAddError(null);
+    setAddPathError(null);
+    setPendingPort("");
+    setAddPortError(null);
+    setDomainsText(draft.allowedDomains.join("\n"));
+    setDomainsOpen(draft.allowedDomains.length > 0);
   }, [detail.id, resetSignal]);
 
-  const unsupported = sandboxInspect !== undefined && !sandboxInspect.supported;
-  const controlsDisabled = Boolean(detail.rootMissing) || unsupported;
+  // Keep local textarea aligned if draft.allowedDomains changed from external refresh/reset.
+  useEffect(() => {
+    const parsedLocal = parseDomainInputs(domainsText);
+    const same =
+      parsedLocal.length === draft.allowedDomains.length &&
+      parsedLocal.every((item, idx) => item.toLowerCase() === draft.allowedDomains[idx]?.toLowerCase());
+    if (!same) {
+      setDomainsText(draft.allowedDomains.join("\n"));
+      if (draft.allowedDomains.length > 0) setDomainsOpen(true);
+    }
+  }, [draft.allowedDomains]);
 
-  const failAdd = (msg: string) => {
-    setAddError(msg);
+  const unsupported = sandboxInspect !== undefined && !sandboxInspect.supported;
+  // Windows or Linux without bwrap still edit & persist SandboxPolicy for EgressProxyServer & native engine sandbox.
+  const controlsDisabled = Boolean(detail.rootMissing);
+
+  const fileScopeOptions = useMemo<readonly PaperSegmentedOption<SandboxFileScope>[]>(() => {
+    void locale;
+    return [
+      { value: "workspace", label: t("library.sandbox.scope.workspace", "仅当前工作区") },
+      { value: "workspace-plus", label: t("library.sandbox.scope.workspacePlus", "工作区 + 指定目录") },
+      { value: "full-machine", label: t("library.sandbox.scope.fullMachine", "允许整机文件") },
+    ];
+  }, [locale]);
+
+  const localPortOptions = useMemo<readonly PaperSegmentedOption<SandboxLocalPortMode>[]>(() => {
+    void locale;
+    return [
+      { value: "restricted", label: t("library.sandbox.portMode.restricted", "受控端口（默认）") },
+      { value: "all-local", label: t("library.sandbox.portMode.allLocal", "放开全部本机端口") },
+    ];
+  }, [locale]);
+
+  const egressModeOptions = useMemo<SelectOptionItem[]>(() => {
+    void locale;
+    return [
+      { value: "global", label: t("library.sandbox.egress.global", "跟随全局默认") },
+      { value: "proxy-routed", label: t("library.sandbox.egress.proxyRouted", "正常联网并按代理路由") },
+      { value: "proxy-only", label: t("library.sandbox.egress.proxyOnly", "强制经代理、禁止直连") },
+      { value: "offline", label: t("library.sandbox.egress.offline", "完全断外网") },
+    ];
+  }, [locale]);
+
+  const failAddPath = (msg: string) => {
+    setAddPathError(msg);
     toast.push({ tone: "error", text: msg });
     focusFormField(extraDirInputId);
   };
 
   const tryAddExtraPath = (raw: string): boolean => {
-    setAddError(null);
+    setAddPathError(null);
     const normalized = normalizeExtraPath(raw);
     if (!normalized) return false;
     if (!isValidAbsolutePath(normalized)) {
-      failAdd(t("library.sandbox.errInvalidPath", "请输入有效的绝对目录路径（例如 /path/to/cache）。"));
+      failAddPath(t("library.sandbox.errInvalidPath", "请输入有效的绝对目录路径（例如 /path/to/cache）。"));
       return false;
     }
     if (draft.extraWritePaths.includes(normalized)) {
-      failAdd(t("library.sandbox.errDuplicate", "该目录已在额外允许列表中。"));
+      failAddPath(t("library.sandbox.errDuplicate", "该目录已在额外允许列表中。"));
       return false;
     }
     if (draft.extraWritePaths.length >= MAX_EXTRA_WRITE_PATHS) {
-      failAdd(t("library.sandbox.errMaxPaths", "最多支持配置 32 个额外允许写入目录。"));
+      failAddPath(t("library.sandbox.errMaxPaths", "最多支持配置 32 个额外允许写入目录。"));
       return false;
     }
     onPatchDraft({ extraWritePaths: [...draft.extraWritePaths, normalized] });
@@ -103,22 +178,55 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
   };
 
   const handleRemoveExtraPath = (target: string) => {
-    setAddError(null);
+    setAddPathError(null);
     onPatchDraft({ extraWritePaths: draft.extraWritePaths.filter((item) => item !== target) });
+  };
+
+  const failAddPort = (msg: string) => {
+    setAddPortError(msg);
+    toast.push({ tone: "error", text: msg });
+    focusFormField(portInputId);
+  };
+
+  const tryAddLocalPort = (raw: string): boolean => {
+    setAddPortError(null);
+    const trimmed = raw.trim();
+    if (!trimmed) return false;
+    const port = Number(trimmed);
+    if (!/^\d+$/.test(trimmed) || !Number.isInteger(port) || port < 1 || port > 65535) {
+      failAddPort(t("library.sandbox.errInvalidPort", "请输入 1–65535 之间的有效本机端口号（例如 5432）。"));
+      return false;
+    }
+    if (draft.allowedLocalPorts.includes(port)) {
+      failAddPort(t("library.sandbox.errDuplicatePort", "该端口已在白名单中。"));
+      return false;
+    }
+    if (draft.allowedLocalPorts.length >= MAX_ALLOWED_LOCAL_PORTS) {
+      failAddPort(t("library.sandbox.errMaxPorts", "最多支持配置 64 个已批准本机端口。"));
+      return false;
+    }
+    onPatchDraft({ allowedLocalPorts: [...draft.allowedLocalPorts, port].sort((a, b) => a - b) });
+    setPendingPort("");
+    return true;
+  };
+
+  const handleRemoveLocalPort = (port: number) => {
+    setAddPortError(null);
+    onPatchDraft({ allowedLocalPorts: draft.allowedLocalPorts.filter((item) => item !== port) });
   };
 
   const defaultPaths = sandboxInspect?.defaultWritePaths ?? [];
   const cachePaths = sandboxInspect?.cacheWritePaths ?? [];
-  const boundaryTip = `${t(
-    "library.sandbox.cardSub",
-    "通过 macOS 内核写边界限制托管 CLI 会话仅写入本工作区及白名单目录，防止在工作区外产生失控临时文件。",
-  )} ${t(
-    "library.sandbox.lifecycleHint",
-    "保存后仅对之后新启动或续接的会话生效；已运行中的会话不受影响，需重启后生效。",
-  )} ${t(
-    "library.sandbox.honestBoundary",
-    "诚实边界：仅约束 Hikoo 启动的已适配托管 CLI 成员会话；Antigravity 等外部桌面应用、系统交互终端、relay/工作台等无成员绑定的入口及未适配的旧/第三方适配器不在本轮写边界覆盖内；嵌套沙箱环境将自动降级并提示。",
-  )}`;
+
+  const statusBadge = inspectLoading && !sandboxInspect ? (
+    <StatusBadge tone="idle">{t("library.sandbox.stateProbing", "检测沙箱能力…")}</StatusBadge>
+  ) : draft.fileScope === "full-machine" ? (
+    <StatusBadge tone="waiting">{t("library.sandbox.badgeFullMachine", "整机文件")}</StatusBadge>
+  ) : draft.fileScope === "workspace-plus" ? (
+    <StatusBadge tone="ok">{t("library.sandbox.badgeWorkspacePlus", "工作区 + 额外目录")}</StatusBadge>
+  ) : (
+    <StatusBadge tone="ok">{t("library.sandbox.badgeWorkspace", "仅当前工作区")}</StatusBadge>
+  );
 
   const innerContent = detail.rootMissing ? (
     <Notice
@@ -127,207 +235,370 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
     />
   ) : (
     <div className="library-sandbox-body" data-sandbox-card="">
+      <div className="library-sandbox-toggle-bar">
+        <div className="library-sandbox-head-copy">
+          <strong className="library-sandbox-switch-text">
+            {t("library.sandbox.v2Title", "工作区安全边界")}
+          </strong>
+          <span className="library-sandbox-honest-note">
+            {t(
+              "library.sandbox.honestShortNote",
+              "默认保护自动运行的项目组；多身份接力与 CLI 工作台默认自由运行，可按需勾选隔离。",
+            )}
+          </span>
+        </div>
+        <div className="library-sandbox-status-pill">{statusBadge}</div>
+      </div>
+
       {unsupported && (
         <Notice
-          tone="warn"
+          tone="info"
           text={
             sandboxInspect.reason && !/sandbox-exec/i.test(sandboxInspect.reason)
               ? sandboxInspect.reason
               : t(
-                  "library.sandbox.unsupportedDefault",
-                  "当前系统环境不支持限制新会话的文件写入范围。如果这项隔离对你很重要，请在支持的环境中再启动会话。",
+                  "library.sandbox.platformProxyFallback",
+                  "当前环境由底层引擎原生权限与本机代理层约束；下方端口与外网策略仍实时生效。",
                 )
           }
         />
       )}
 
-      <div className="library-sandbox-toggle-bar">
-        <div className="library-toggle-row">
-          <label className="sp-switch library-sandbox-switch" htmlFor={`${idPrefix}-enabled`}>
-            <input
-              id={`${idPrefix}-enabled`}
-              type="checkbox"
-              role="switch"
-              checked={unsupported ? false : draft.enabled}
-              disabled={controlsDisabled}
-              onChange={(e) => onPatchDraft({ enabled: e.target.checked })}
-            />
-            <span className="library-sandbox-switch-text">
-              {t("library.sandbox.toggleLabelShort", "启用工作区写边界沙箱")}
-            </span>
-          </label>
+      {!unsupported && sandboxInspect?.reason && (
+        <Notice tone="info" quiet text={sandboxInspect.reason} />
+      )}
+
+      {/* Lock 1: File Scope */}
+      <Field
+        label={t("library.sandbox.fileScopeLabel", "文件访问范围")}
+        htmlFor={`${idPrefix}-file-scope-workspace`}
+        helpTip={
           <HelpTip
-            fieldLabel={t("library.sandbox.toggleLabelShort", "启用工作区写边界沙箱")}
-            content={boundaryTip}
+            fieldLabel={t("library.sandbox.fileScopeLabel", "文件访问范围")}
+            content={t(
+              "library.sandbox.fileScopeHint",
+              "仅当前工作区默认放开工作区、关联仓与内部 worktree，并保护密钥库与 .git/hooks；只读席位在任意档位均强制锁读。",
+            )}
           />
-        </div>
+        }
+      >
+        <PaperSegmented<SandboxFileScope>
+          idPrefix={`${idPrefix}-file-scope`}
+          fullWidth
+          overflow="wrap"
+          ariaLabel={t("library.sandbox.fileScopeLabel", "文件访问范围")}
+          options={fileScopeOptions}
+          value={draft.fileScope}
+          disabled={controlsDisabled}
+          onChange={(fileScope) => onPatchDraft({ fileScope })}
+        />
+      </Field>
 
-        <div className="library-sandbox-status-pill">
-          {unsupported ? (
-            <StatusBadge tone="idle">{t("library.sandbox.stateUnsupported", "当前平台不支持")}</StatusBadge>
-          ) : inspectLoading && !sandboxInspect ? (
-            <StatusBadge tone="idle">{t("library.sandbox.stateProbing", "检测沙箱能力…")}</StatusBadge>
-          ) : draft.enabled ? (
-            <StatusBadge tone="ok">{t("library.sandbox.stateEnabled", "受控隔离已启用")}</StatusBadge>
-          ) : (
-            <StatusBadge tone="waiting">{t("library.sandbox.stateDisabled", "已关闭（仅提示）")}</StatusBadge>
-          )}
-        </div>
-      </div>
-
-      {!unsupported && !draft.enabled && (
+      {draft.fileScope === "full-machine" && (
         <Notice
           tone="warn"
           text={t(
-            "library.sandbox.disabledWarn",
-            "关闭后仅提示、不再拦截工作区外写入，已运行会话不受影响。",
+            "library.sandbox.fullMachineWarn",
+            "已放开整机文件读写（保留密钥库与宿主运行态底线保护）；已运行会话需重绑后生效。",
           )}
         />
       )}
 
-      <Field
-        label={t("library.sandbox.defaultPathsLabel", "默认写白名单（只读）")}
-        helpTip={
-          <HelpTip
-            fieldLabel={t("library.sandbox.defaultPathsLabel", "默认写白名单（只读）")}
-            content={t(
-              "library.sandbox.defaultPathsHint",
-              "默认放行当前工作区、已关联代码仓与会话临时目录；个人密钥与系统敏感目录始终禁止写入。",
+      {draft.fileScope === "workspace-plus" && (
+        <Field
+          htmlFor={extraDirInputId}
+          reserveMessageSlot
+          label={
+            <span className="library-sandbox-extra-label">
+              <span>{t("library.sandbox.extraPathsLabelShort", "额外允许写入目录")}</span>
+              <span className="library-sandbox-extra-count sp-mono">
+                {draft.extraWritePaths.length} / {MAX_EXTRA_WRITE_PATHS}
+              </span>
+            </span>
+          }
+          helpTip={
+            <HelpTip
+              fieldLabel={t("library.sandbox.extraPathsLabelShort", "额外允许写入目录")}
+              content={t(
+                "library.sandbox.extraPathsHint",
+                "仅接受本机已存在的绝对目录路径；根目录、/Volumes 及 ~/.hikoo 等敏感目录会被后端拒绝。",
+              )}
+            />
+          }
+          error={addPathError ?? undefined}
+        >
+          <div className="library-sandbox-extra-wrap">
+            {draft.extraWritePaths.length === 0 ? (
+              <p className="sp-meta" style={{ margin: 0 }}>
+                {t(
+                  "library.sandbox.extraPathsEmptyV2",
+                  "尚未添加额外允许写入目录，可在此选择或由项目组发起越界申请一键批准追加。",
+                )}
+              </p>
+            ) : (
+              <div className="library-sandbox-extra-list" role="list">
+                {draft.extraWritePaths.map((path) => (
+                  <div key={path} role="listitem" className="library-sandbox-path-row">
+                    <span className="library-sandbox-path-text sp-mono" title={path}>
+                      {path}
+                    </span>
+                    <Button
+                      size="small"
+                      variant="quiet"
+                      className="sp-button--danger"
+                      disabled={controlsDisabled}
+                      onClick={() => handleRemoveExtraPath(path)}
+                    >
+                      {t("library.action.remove", "移除")}
+                    </Button>
+                  </div>
+                ))}
+              </div>
             )}
-          />
-        }
-      >
-        {inspectLoading && !sandboxInspect ? (
-          <span className="sp-meta">{t("library.sandbox.defaultPathsLoading", "正在读取运行态白名单…")}</span>
-        ) : inspectError && !sandboxInspect ? (
-          <Notice
-            tone="warn"
-            quiet
-            text={inspectError}
-            actions={
-              onRetryInspect ? (
-                <Button size="small" variant="quiet" onClick={onRetryInspect}>
-                  {t("library.action.refresh", "刷新")}
-                </Button>
-              ) : undefined
-            }
-          />
-        ) : (
-          <div className="library-sandbox-readonly-list">
-            {defaultPaths.map((p) => (
-              <div key={p} className="library-sandbox-path-row library-sandbox-path-row--readonly">
-                <span className="library-sandbox-path-text sp-mono" title={p}>
-                  {p}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-      </Field>
 
-      {cachePaths.length > 0 && (
-        <Field label={t("library.sandbox.cachePathsLabel", "系统缓存默认放行（只读）")}>
-          <div className="library-sandbox-readonly-list">
-            {cachePaths.map((p) => (
-              <div key={p} className="library-sandbox-path-row library-sandbox-path-row--readonly">
-                <span className="library-sandbox-path-text sp-mono" title={p}>
-                  {p}
-                </span>
+            <div className="library-sandbox-add-row">
+              <div
+                className="library-sandbox-add-picker"
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && pendingPath.trim()) {
+                    e.preventDefault();
+                    tryAddExtraPath(pendingPath);
+                  }
+                }}
+              >
+                <DirectoryPickerField
+                  id={extraDirInputId}
+                  invalid={Boolean(addPathError)}
+                  value={pendingPath}
+                  title={t("library.sandbox.addDirTitle", "选择额外允许写入目录")}
+                  placeholder={t("library.sandbox.addDirPh", "选择或输入额外允许写入的绝对目录路径…")}
+                  chooseLabel={t("library.action.chooseDir", "选择目录…")}
+                  disabled={controlsDisabled || draft.extraWritePaths.length >= MAX_EXTRA_WRITE_PATHS}
+                  onChange={(val) => {
+                    setPendingPath(val);
+                    if (addPathError) setAddPathError(null);
+                  }}
+                />
               </div>
-            ))}
+              <Button
+                size="small"
+                disabled={
+                  controlsDisabled ||
+                  !pendingPath.trim() ||
+                  draft.extraWritePaths.length >= MAX_EXTRA_WRITE_PATHS
+                }
+                onClick={() => tryAddExtraPath(pendingPath)}
+              >
+                {t("library.sandbox.addDirBtn", "添加目录")}
+              </Button>
+            </div>
           </div>
         </Field>
       )}
 
-      <Field
-        htmlFor={extraDirInputId}
-        reserveMessageSlot
-        label={
-          <span className="library-sandbox-extra-label">
-            <span>{t("library.sandbox.extraPathsLabelShort", "额外允许写入目录")}</span>
-            <span className="library-sandbox-extra-count sp-mono">
-              {draft.extraWritePaths.length} / {MAX_EXTRA_WRITE_PATHS}
-            </span>
-          </span>
-        }
-        helpTip={
-          <HelpTip
-            fieldLabel={t("library.sandbox.extraPathsLabelShort", "额外允许写入目录")}
-            content={t(
-              "library.sandbox.extraPathsHint",
-              "仅接受本机已存在的绝对目录路径（例如外部包管理器全局缓存）；根目录、/Volumes 及 ~/.hikoo 等敏感目录会被后端拒绝。",
-            )}
-          />
-        }
-        error={addError ?? undefined}
-      >
-        <div className="library-sandbox-extra-wrap">
-          {draft.extraWritePaths.length === 0 ? (
-            <p className="sp-meta" style={{ margin: 0 }}>
-              {t(
-                "library.sandbox.extraPathsEmpty",
-                "未配置额外允许写入目录（pnpm 默认使用工作区内 store，通常无需额外放行）。",
+      {/* Lock 2: Local Ports & Egress */}
+      <div className="library-sandbox-net-group">
+        <Field
+          label={t("library.sandbox.localPortLabel", "本机端口策略")}
+          htmlFor={`${idPrefix}-port-mode-restricted`}
+          helpTip={
+            <HelpTip
+              fieldLabel={t("library.sandbox.localPortLabel", "本机端口策略")}
+              content={t(
+                "library.sandbox.localPortHint",
+                "受控端口仅放行 Hikoo 必要端口、本工作区已登记服务端口与下方白名单端口，拦截本机其他敏感端口。",
               )}
-            </p>
-          ) : (
-            <div className="library-sandbox-extra-list" role="list">
-              {draft.extraWritePaths.map((path) => (
-                <div key={path} role="listitem" className="library-sandbox-path-row">
-                  <span className="library-sandbox-path-text sp-mono" title={path}>
-                    {path}
-                  </span>
-                  <Button
-                    size="small"
-                    variant="quiet"
-                    className="sp-button--danger"
-                    disabled={controlsDisabled}
-                    onClick={() => handleRemoveExtraPath(path)}
-                  >
-                    {t("library.action.remove", "移除")}
-                  </Button>
-                </div>
-              ))}
-            </div>
-          )}
+            />
+          }
+        >
+          <PaperSegmented<SandboxLocalPortMode>
+            idPrefix={`${idPrefix}-port-mode`}
+            fullWidth
+            overflow="wrap"
+            ariaLabel={t("library.sandbox.localPortLabel", "本机端口策略")}
+            options={localPortOptions}
+            value={draft.localPortMode}
+            disabled={controlsDisabled}
+            onChange={(localPortMode) => onPatchDraft({ localPortMode })}
+          />
+        </Field>
 
-          <div className="library-sandbox-add-row">
-            <div
-              className="library-sandbox-add-picker"
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && pendingPath.trim()) {
-                  e.preventDefault();
-                  tryAddExtraPath(pendingPath);
-                }
-              }}
+        {draft.localPortMode === "restricted" && (
+          <Field
+            htmlFor={portInputId}
+            reserveMessageSlot
+            label={
+              <span className="library-sandbox-extra-label">
+                <span>{t("library.sandbox.allowedPortsLabel", "已批准本机端口白名单")}</span>
+                <span className="library-sandbox-extra-count sp-mono">
+                  {draft.allowedLocalPorts.length} / {MAX_ALLOWED_LOCAL_PORTS}
+                </span>
+              </span>
+            }
+            error={addPortError ?? undefined}
+          >
+            <div className="library-sandbox-extra-wrap">
+              {draft.allowedLocalPorts.length > 0 && (
+                <div className="library-sandbox-port-chips" role="list">
+                  {draft.allowedLocalPorts.map((port) => (
+                    <span key={port} role="listitem" className="library-sandbox-port-chip sp-mono">
+                      <span>{port}</span>
+                      <button
+                        type="button"
+                        className="library-sandbox-chip-remove"
+                        disabled={controlsDisabled}
+                        aria-label={t("library.sandbox.removePortAria", "移除端口 {port}", { port })}
+                        onClick={() => handleRemoveLocalPort(port)}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              <div className="library-sandbox-port-add-row">
+                <input
+                  id={portInputId}
+                  type="number"
+                  min={1}
+                  max={65535}
+                  className="sp-input sp-mono library-sandbox-port-input"
+                  value={pendingPort}
+                  disabled={controlsDisabled || draft.allowedLocalPorts.length >= MAX_ALLOWED_LOCAL_PORTS}
+                  aria-invalid={addPortError ? "true" : undefined}
+                  placeholder={t("library.sandbox.addPortPh", "输入端口号（如 5432、6379）")}
+                  onChange={(e) => {
+                    setPendingPort(e.target.value);
+                    if (addPortError) setAddPortError(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && pendingPort.trim()) {
+                      e.preventDefault();
+                      tryAddLocalPort(pendingPort);
+                    }
+                  }}
+                />
+                <Button
+                  size="small"
+                  disabled={
+                    controlsDisabled ||
+                    !pendingPort.trim() ||
+                    draft.allowedLocalPorts.length >= MAX_ALLOWED_LOCAL_PORTS
+                  }
+                  onClick={() => tryAddLocalPort(pendingPort)}
+                >
+                  {t("library.sandbox.addPortBtn", "添加端口")}
+                </Button>
+              </div>
+            </div>
+          </Field>
+        )}
+
+        <Field
+          label={t("library.sandbox.egressLabel", "外网访问策略")}
+          htmlFor={`${idPrefix}-egress-mode`}
+          helpTip={
+            <HelpTip
+              fieldLabel={t("library.sandbox.egressLabel", "外网访问策略")}
+              content={t(
+                "library.sandbox.egressHint",
+                "默认跟随代理页全局外网设置；可针对本工作区单独覆盖为强制经代理或完全断外网。",
+              )}
+            />
+          }
+        >
+          <Select
+            id={`${idPrefix}-egress-mode`}
+            ariaLabel={t("library.sandbox.egressLabel", "外网访问策略")}
+            options={egressModeOptions}
+            value={draft.egressMode ?? "global"}
+            disabled={controlsDisabled}
+            onChange={(val) =>
+              onPatchDraft({
+                egressMode: val === "global" ? null : (val as SandboxEgressMode),
+              })
+            }
+          />
+        </Field>
+
+        <div className="library-sandbox-domains-disclosure">
+          <button
+            type="button"
+            className="library-sandbox-disclosure-btn"
+            aria-expanded={domainsOpen}
+            onClick={() => setDomainsOpen((v) => !v)}
+          >
+            <span>
+              {t("library.sandbox.allowedDomainsToggle", "工作区允许域名白名单（可选）")}
+              {draft.allowedDomains.length > 0 ? ` (${draft.allowedDomains.length})` : ""}
+            </span>
+            <span className="sp-meta">{domainsOpen ? t("library.action.collapse", "收起") : t("library.action.expand", "展开")}</span>
+          </button>
+
+          {domainsOpen && (
+            <Field
+              htmlFor={domainsInputId}
+              hint={t(
+                "library.sandbox.allowedDomainsHint",
+                "留空则沿用全局域名白名单；支持 *.example.com（逗号或换行分隔，全局黑名单始终优先拦截）。",
+              )}
             >
-              <DirectoryPickerField
-                id={extraDirInputId}
-                invalid={Boolean(addError)}
-                value={pendingPath}
-                title={t("library.sandbox.addDirTitle", "选择额外允许写入目录")}
-                placeholder={t("library.sandbox.addDirPh", "选择或输入额外允许写入的绝对目录路径…")}
-                chooseLabel={t("library.action.chooseDir", "选择目录…")}
-                disabled={controlsDisabled || draft.extraWritePaths.length >= MAX_EXTRA_WRITE_PATHS}
-                onChange={(val) => {
-                  setPendingPath(val);
-                  if (addError) setAddError(null);
+              <textarea
+                id={domainsInputId}
+                className="sp-textarea sp-mono library-sandbox-domains-textarea"
+                rows={2}
+                disabled={controlsDisabled}
+                value={domainsText}
+                placeholder={t("library.sandbox.allowedDomainsPh", "例如：*.github.com, api.openai.com")}
+                onChange={(e) => {
+                  const nextText = e.target.value;
+                  setDomainsText(nextText);
+                  onPatchDraft({ allowedDomains: parseDomainInputs(nextText) });
                 }}
               />
-            </div>
-            <Button
-              size="small"
-              disabled={
-                controlsDisabled ||
-                !pendingPath.trim() ||
-                draft.extraWritePaths.length >= MAX_EXTRA_WRITE_PATHS
-              }
-              onClick={() => tryAddExtraPath(pendingPath)}
-            >
-              {t("library.sandbox.addDirBtn", "添加目录")}
-            </Button>
-          </div>
+            </Field>
+          )}
         </div>
-      </Field>
+      </div>
+
+      {/* Collapsible read-only whitelist preview */}
+      {draft.fileScope !== "full-machine" && (defaultPaths.length > 0 || cachePaths.length > 0 || inspectError) && (
+        <details className="library-sandbox-readonly-details">
+          <summary className="library-sandbox-readonly-summary">
+            <span>{t("library.sandbox.defaultPathsLabel", "默认写白名单（只读）")}</span>
+            <span className="sp-meta">
+              {defaultPaths.length + cachePaths.length}
+            </span>
+          </summary>
+          <div className="library-sandbox-readonly-body">
+            {inspectError && !sandboxInspect ? (
+              <Notice
+                tone="warn"
+                quiet
+                text={inspectError}
+                actions={
+                  onRetryInspect ? (
+                    <Button size="small" variant="quiet" onClick={onRetryInspect}>
+                      {t("library.action.refresh", "刷新")}
+                    </Button>
+                  ) : undefined
+                }
+              />
+            ) : (
+              <div className="library-sandbox-readonly-list">
+                {[...defaultPaths, ...cachePaths].map((p) => (
+                  <div key={p} className="library-sandbox-path-row library-sandbox-path-row--readonly">
+                    <span className="library-sandbox-path-text sp-mono" title={p}>
+                      {p}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </details>
+      )}
     </div>
   );
 
@@ -338,7 +609,7 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
   return (
     <ConfigSectionCard
       dirty={dirty && !controlsDisabled}
-      title={t("library.sandbox.cardTitle", "工作区写边界沙箱策略")}
+      title={t("library.sandbox.cardTitle", "工作区安全沙箱策略")}
     >
       {innerContent}
     </ConfigSectionCard>

@@ -1,4 +1,12 @@
-import type { CoreIdentityRef, SessionRecordSourceKind, ShellFocusPayload } from "@hikoo-core/ai-law-contracts";
+import type {
+  CoreIdentityRef,
+  SandboxEgressMode,
+  SandboxFileScope,
+  SandboxLocalPortMode,
+  SandboxPolicy,
+  SessionRecordSourceKind,
+  ShellFocusPayload,
+} from "@hikoo-core/ai-law-contracts";
 import type { WorkspaceCowPolicy } from "@hikoo-core/ai-scroll-spec";
 import {
   formatVortexError,
@@ -151,14 +159,28 @@ export type {
   WorktreeSourceCloneSummary,
 };
 
-export type { CoreIdentityRef, SessionRecordSourceKind, ShellFocusPayload };
+export type {
+  CoreIdentityRef,
+  SandboxEgressMode,
+  SandboxFileScope,
+  SandboxLocalPortMode,
+  SandboxPolicy,
+  SessionRecordSourceKind,
+  ShellFocusPayload,
+};
 export type LibraryTabId = "workspaces" | "historian" | "identities" | "cli-workbench" | "settings";
 export type WorkspaceSubTabId = "files" | "history" | "branches" | "services" | "overview";
 
-// 与 src/contract.ts 契约 v1 同步；保持 ui/src 本地定义以符合独立 tsconfig 与边界检查
-export interface WorkspaceSandboxPolicy {
-  enabled?: boolean;
-  extraWritePaths?: string[];
+// 与 src/contract.ts 及 @hikoo-core/ai-law-contracts SandboxPolicy 同步
+export interface WorkspaceSandboxPolicy extends SandboxPolicy {}
+
+export interface WorkspaceSandboxDraft {
+  fileScope: SandboxFileScope;
+  extraWritePaths: string[];
+  localPortMode: SandboxLocalPortMode;
+  allowedLocalPorts: number[];
+  egressMode: SandboxEgressMode | null;
+  allowedDomains: string[];
 }
 
 export type ArtifactCategoryId = "worktrees" | "sandboxTmp" | "buildArtifacts";
@@ -208,7 +230,14 @@ export interface WorkspaceExternalWorktree {
 
 export interface WorkspaceSandboxInspect {
   supported: boolean;
+  platform?: string;
+  proxyEnforced?: boolean;
   enabled: boolean;
+  fileScope?: SandboxFileScope;
+  localPortMode?: SandboxLocalPortMode;
+  allowedLocalPorts?: number[];
+  egressMode?: SandboxEgressMode | null;
+  allowedDomains?: string[];
   defaultWritePaths: string[];
   extraWritePaths: string[];
   cacheWritePaths: string[];
@@ -239,11 +268,53 @@ export interface WorkspaceArtifactsCleanResult {
 export function readWorkspaceSandboxPolicy(workspace?: WorkspaceDetailData["workspace"]): WorkspaceSandboxPolicy | undefined {
   const raw = (workspace as (WorkspaceDetailData["workspace"] & { sandbox?: WorkspaceSandboxPolicy }) | undefined)?.sandbox;
   if (!raw || typeof raw !== "object") return undefined;
+  const fileScope =
+    raw.fileScope === "workspace" || raw.fileScope === "workspace-plus" || raw.fileScope === "full-machine"
+      ? raw.fileScope
+      : undefined;
+  const localPortMode =
+    raw.localPortMode === "restricted" || raw.localPortMode === "all-local"
+      ? raw.localPortMode
+      : undefined;
+  const egressMode =
+    raw.egressMode === "proxy-routed" || raw.egressMode === "proxy-only" || raw.egressMode === "offline"
+      ? raw.egressMode
+      : raw.egressMode === null
+        ? null
+        : undefined;
   return {
     ...(typeof raw.enabled === "boolean" ? { enabled: raw.enabled } : {}),
+    ...(fileScope !== undefined ? { fileScope } : {}),
     ...(Array.isArray(raw.extraWritePaths)
       ? { extraWritePaths: raw.extraWritePaths.filter((p): p is string => typeof p === "string") }
       : {}),
+    ...(localPortMode !== undefined ? { localPortMode } : {}),
+    ...(Array.isArray(raw.allowedLocalPorts)
+      ? {
+          allowedLocalPorts: raw.allowedLocalPorts.filter(
+            (p): p is number => typeof p === "number" && Number.isInteger(p) && p >= 1 && p <= 65535,
+          ),
+        }
+      : {}),
+    ...(egressMode !== undefined ? { egressMode } : {}),
+    ...(Array.isArray(raw.allowedDomains)
+      ? { allowedDomains: raw.allowedDomains.filter((d): d is string => typeof d === "string") }
+      : {}),
+  };
+}
+
+export function resolveWorkspaceSandboxDraft(policy?: WorkspaceSandboxPolicy): WorkspaceSandboxDraft {
+  const extraWritePaths = [...(policy?.extraWritePaths ?? [])];
+  const fileScope: SandboxFileScope =
+    policy?.fileScope ??
+    (policy?.enabled === false ? "full-machine" : extraWritePaths.length > 0 ? "workspace-plus" : "workspace");
+  return {
+    fileScope,
+    extraWritePaths,
+    localPortMode: policy?.localPortMode ?? "restricted",
+    allowedLocalPorts: [...new Set(policy?.allowedLocalPorts ?? [])].sort((a, b) => a - b),
+    egressMode: policy?.egressMode ?? null,
+    allowedDomains: [...(policy?.allowedDomains ?? [])],
   };
 }
 

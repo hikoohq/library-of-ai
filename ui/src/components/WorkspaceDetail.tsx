@@ -62,6 +62,7 @@ import {
   libraryErrorOverrides,
   parsePathList,
   readWorkspaceSandboxPolicy,
+  resolveWorkspaceSandboxDraft,
   type CoreIdentityRef,
   type Tree,
   type WorkspaceCleanupExecuteResponse,
@@ -184,8 +185,22 @@ function sameRepoRows(a: readonly RepoDraft[], b: readonly RepoDraft[]): boolean
   );
 }
 
+function sameNumberList(a: readonly number[], b: readonly number[]): boolean {
+  return a.length === b.length && a.every((item, idx) => item === b[idx]);
+}
+
 function sameSandbox(a: SandboxSlice, b: SandboxSlice): boolean {
-  return a.enabled === b.enabled && sameList(a.extraWritePaths, b.extraWritePaths);
+  return (
+    a.fileScope === b.fileScope &&
+    sameList(a.extraWritePaths, b.extraWritePaths) &&
+    a.localPortMode === b.localPortMode &&
+    sameNumberList(a.allowedLocalPorts, b.allowedLocalPorts) &&
+    a.egressMode === b.egressMode &&
+    sameList(
+      a.allowedDomains.map((d) => d.toLowerCase()),
+      b.allowedDomains.map((d) => d.toLowerCase()),
+    )
+  );
 }
 
 function samePortRangeDraft(a: WorkspacePortRangeDraft, b: WorkspacePortRangeDraft): boolean {
@@ -531,10 +546,7 @@ export function WorkspaceDetail({
           clonedFrom: typeof r.clonedFrom === "string" ? r.clonedFrom : undefined,
         };
       }),
-      sandbox: {
-        enabled: policy?.enabled ?? true,
-        extraWritePaths: [...(policy?.extraWritePaths ?? [])],
-      },
+      sandbox: resolveWorkspaceSandboxDraft(policy),
       userTags: [...(detail.userTags ?? [])],
       portRange: formatPortRangeDraft(effectiveServerPortRange),
     };
@@ -818,10 +830,7 @@ export function WorkspaceDetail({
         clonePathsText: (updated.workspace.defaultClonePaths ?? []).join(", "),
         excludesText: (updated.workspace.exportExcludes ?? []).join(", "),
         repos: committedRepos,
-        sandbox: {
-          enabled: nextPolicy?.enabled ?? snap.sandbox.enabled,
-          extraWritePaths: [...(nextPolicy?.extraWritePaths ?? snap.sandbox.extraWritePaths)],
-        },
+        sandbox: nextPolicy ? resolveWorkspaceSandboxDraft(nextPolicy) : snap.sandbox,
         userTags: [...(updated.userTags ?? snap.userTags)],
         portRange: formatPortRangeDraft(
           flags.portRange ? updated.workspace.portRange : (updated.workspace.portRange ?? effectiveServerPortRange),
@@ -961,8 +970,13 @@ export function WorkspaceDetail({
     }
     if (sandboxDirty) {
       payload.sandbox = {
-        enabled: snap.sandbox.enabled,
+        enabled: snap.sandbox.fileScope !== "full-machine",
+        fileScope: snap.sandbox.fileScope,
         extraWritePaths: [...snap.sandbox.extraWritePaths],
+        localPortMode: snap.sandbox.localPortMode,
+        allowedLocalPorts: [...snap.sandbox.allowedLocalPorts],
+        egressMode: snap.sandbox.egressMode,
+        allowedDomains: [...snap.sandbox.allowedDomains],
       };
     }
     if (cowDirty) {
@@ -993,28 +1007,37 @@ export function WorkspaceDetail({
     };
 
     if (sandboxDirty) {
-      const disablingSandbox = base.sandbox.enabled && !snap.sandbox.enabled;
-      const addedExtraCount = snap.sandbox.extraWritePaths.filter(
-        (p) => !base.sandbox.extraWritePaths.includes(p),
-      ).length;
-      if (disablingSandbox || addedExtraCount > 0) {
-        const relaxDialogText =
-          disablingSandbox && addedExtraCount > 0
-            ? t(
-                "library.sandbox.relaxBothText",
-                "即将关闭写边界沙箱并新增 {count} 个额外允许写入目录，之后新启动或续接的托管 CLI 会话将放宽工作区外写入限制（已运行会话不受影响）。确认保存吗？",
-                { count: addedExtraCount },
-              )
-            : disablingSandbox
-              ? t(
-                  "library.sandbox.relaxDisableText",
-                  "即将关闭写边界沙箱：之后新启动或续接的托管 CLI 会话将不再受工作区外写拦截约束（已运行会话不受影响）。确认保存吗？",
-                )
-              : t(
-                  "library.sandbox.relaxExtraText",
-                  "即将新增 {count} 个额外允许写入目录，新启动或续接的托管 CLI 会话将可写入这些工作区外路径（~/.hikoo、~/.ssh、~/.aws 等敏感目录仍永久受保护）。确认保存吗？",
-                  { count: addedExtraCount },
-                );
+      const wideningToFullMachine =
+        base.sandbox.fileScope !== "full-machine" && snap.sandbox.fileScope === "full-machine";
+      const wideningToAllLocal =
+        base.sandbox.localPortMode !== "all-local" && snap.sandbox.localPortMode === "all-local";
+      const addedExtraCount =
+        snap.sandbox.fileScope === "workspace-plus"
+          ? snap.sandbox.extraWritePaths.filter((p) => !base.sandbox.extraWritePaths.includes(p)).length
+          : 0;
+      const addedPortCount =
+        snap.sandbox.localPortMode === "restricted"
+          ? snap.sandbox.allowedLocalPorts.filter((p) => !base.sandbox.allowedLocalPorts.includes(p)).length
+          : 0;
+      if (wideningToFullMachine || wideningToAllLocal || addedExtraCount > 0 || addedPortCount > 0) {
+        const parts: string[] = [];
+        if (wideningToFullMachine) {
+          parts.push(t("library.sandbox.relaxPartFullMachine", "放开整机文件访问"));
+        }
+        if (wideningToAllLocal) {
+          parts.push(t("library.sandbox.relaxPartAllLocal", "放开全部本机端口"));
+        }
+        if (addedExtraCount > 0) {
+          parts.push(t("library.sandbox.relaxPartExtraPaths", "新增 {count} 个额外写目录", { count: addedExtraCount }));
+        }
+        if (addedPortCount > 0) {
+          parts.push(t("library.sandbox.relaxPartPorts", "新增 {count} 个本机端口白名单", { count: addedPortCount }));
+        }
+        const relaxDialogText = t(
+          "library.sandbox.relaxUnifiedText",
+          "即将{actions}，之后新启动或重绑的会话将按新边界生效（密钥库仍受底线保护）。确认保存吗？",
+          { actions: parts.join("、") },
+        );
         setPendingRelaxConfirm({ text: relaxDialogText, payload, snap, flags });
         return;
       }
@@ -1273,12 +1296,22 @@ export function WorkspaceDetail({
               ...(detail.rootMissing
                 ? [{ key: "missing", label: t("library.adv.sum.rootMissing", "需重绑"), tone: "warn" as const }]
                 : []),
-              ...(!detail.rootMissing && !pageDraft.draft.sandbox.enabled
-                ? [{ key: "sandboxOff", label: t("library.adv.sum.sandboxOff", "沙箱关"), tone: "warn" as const }]
+              ...(!detail.rootMissing && pageDraft.draft.sandbox.fileScope === "full-machine"
+                ? [{ key: "sandboxFull", label: t("library.adv.sum.sandboxFull", "整机文件"), tone: "warn" as const }]
                 : []),
-              ...(!detail.rootMissing && pageDraft.draft.sandbox.extraWritePaths.length > 0
-                ? [{ key: "extraPaths", label: t("library.adv.sum.extraPaths", "白名单 +{count}", { count: pageDraft.draft.sandbox.extraWritePaths.length }) }]
+              ...(!detail.rootMissing &&
+              pageDraft.draft.sandbox.fileScope === "workspace-plus" &&
+              pageDraft.draft.sandbox.extraWritePaths.length > 0
+                ? [{ key: "extraPaths", label: t("library.adv.sum.extraPaths", "目录 +{count}", { count: pageDraft.draft.sandbox.extraWritePaths.length }) }]
                 : []),
+              ...(!detail.rootMissing && pageDraft.draft.sandbox.localPortMode === "all-local"
+                ? [{ key: "allLocalPorts", label: t("library.adv.sum.allLocalPorts", "全本机端口"), tone: "warn" as const }]
+                : []),
+              ...(!detail.rootMissing && pageDraft.draft.sandbox.egressMode === "offline"
+                ? [{ key: "egressOffline", label: t("library.adv.sum.egressOffline", "断外网") }]
+                : !detail.rootMissing && pageDraft.draft.sandbox.egressMode === "proxy-only"
+                  ? [{ key: "egressProxyOnly", label: t("library.adv.sum.egressProxyOnly", "仅代理") }]
+                  : []),
               ...(!detail.rootMissing && pageDraft.draft.cowPolicy === "copy"
                 ? [{ key: "cowCopy", label: t("library.adv.sum.cowCopy", "标准复制") }]
                 : []),

@@ -470,6 +470,130 @@
   min-width: 0;
 }
 
+.library-sandbox-head-copy {
+  display: grid;
+  gap: 2px;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.library-sandbox-honest-note {
+  font-size: var(--sp-text-data-tiny);
+  color: var(--sp-ink-2);
+  line-height: 1.4;
+}
+
+.library-sandbox-net-group {
+  display: grid;
+  gap: var(--sp-space-3);
+  padding-top: var(--sp-space-2);
+  border-top: 1px solid var(--sp-line);
+  min-width: 0;
+}
+
+.library-sandbox-port-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.library-sandbox-port-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--sp-line-strong);
+  border-radius: var(--sp-radius-pill, 999px);
+  background: var(--sp-paper-raised);
+  color: var(--sp-ink);
+  font-size: var(--sp-text-data-tiny);
+}
+
+.library-sandbox-chip-remove {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--sp-ink-3);
+  padding: 0 2px;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.library-sandbox-chip-remove:hover:not(:disabled) {
+  color: var(--sp-seal);
+}
+
+.library-sandbox-port-add-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-space-2);
+  min-width: 0;
+}
+
+.library-sandbox-port-input {
+  flex: 1 1 180px;
+  max-width: 240px;
+  min-width: 0;
+}
+
+.library-sandbox-domains-disclosure {
+  display: grid;
+  gap: var(--sp-space-2);
+  min-width: 0;
+}
+
+.library-sandbox-disclosure-btn {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--sp-line);
+  border-radius: var(--sp-radius-s);
+  background: var(--sp-pane-tint);
+  color: var(--sp-ink);
+  font-family: var(--sp-font-body);
+  font-size: var(--sp-text-data-small);
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.library-sandbox-disclosure-btn:hover {
+  border-color: var(--sp-line-strong);
+  background: var(--sp-paper-raised);
+}
+
+.library-sandbox-domains-textarea {
+  min-height: 60px;
+  resize: vertical;
+  font-size: var(--sp-text-data-tiny);
+}
+
+.library-sandbox-readonly-details {
+  border: 1px dashed var(--sp-line);
+  border-radius: var(--sp-radius-s);
+  padding: 6px 10px;
+  background: var(--sp-pane-tint);
+}
+
+.library-sandbox-readonly-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  font-size: var(--sp-text-data-small);
+  color: var(--sp-ink-2);
+}
+
+.library-sandbox-readonly-body {
+  margin-top: 8px;
+}
+
 /* ---- External Orphan Worktrees (Branches Pane) ---- */
 .library-extern-worktrees {
   border: 1px dashed var(--sp-line-strong);
