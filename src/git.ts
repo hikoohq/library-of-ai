@@ -90,19 +90,26 @@ export async function scanWorktreePaths(root: string) {
   return paths;
 }
 
-async function linkedCommonDir(path: string): Promise<string | undefined> {
+async function linkedWorktreeInfo(path: string, includeBranch = false) {
   const actual = await realpath(path);
   if (actual !== path) return;
-  if (await realpath((await git(path, ['rev-parse', '--show-toplevel'])).trim()) !== actual)
+  const flags = ['--show-toplevel', '--git-common-dir', '--git-dir'];
+  if (includeBranch) flags.push('--abbrev-ref', 'HEAD');
+  const rows = (await git(path, ['rev-parse', '--path-format=absolute', ...flags])).trimEnd().split(/\r?\n/);
+  // Individual reads preserve paths containing newlines and older Git output formats.
+  const [top, common, own, branch] = rows.length === (includeBranch ? 4 : 3) ? rows.map(row => row.trim()) : await Promise.all([
+    ...flags.slice(0, 3).map(flag => git(path, ['rev-parse', flag]).then(output => output.trim())),
+    ...(includeBranch ? [git(path, ['rev-parse', '--abbrev-ref', 'HEAD']).then(output => output.trim())] : []),
+  ]);
+  if (await realpath(top) !== actual)
     throw failedPrecondition('Expected a worktree root.', { path });
-  const commonDir = resolve(path, (await git(path, ['rev-parse', '--git-common-dir'])).trim());
-  const ownGitDir = resolve(path, (await git(path, ['rev-parse', '--git-dir'])).trim());
-  if (await realpath(commonDir) !== await realpath(ownGitDir)) return commonDir;
+  const commonDir = resolve(path, common), ownGitDir = resolve(path, own);
+  if (await realpath(commonDir) !== await realpath(ownGitDir)) return { commonDir, branch };
 }
 
 export async function hasLinkedWorktree(root: string, memberId: string, repoId: string): Promise<boolean> {
   const path = worktreePath(root, memberId, repoId);
-  return await hasGitMarker(path) && (await linkedCommonDir(path)) !== undefined;
+  return await hasGitMarker(path) && (await linkedWorktreeInfo(path)) !== undefined;
 }
 
 type WorktreeScanOptions = { includeUntracked?: boolean };
@@ -110,11 +117,10 @@ type WorktreeScanOptions = { includeUntracked?: boolean };
 export async function inspectLinkedWorktree(path: string, memberId: string, repoId: string,
   { includeUntracked = true }: WorktreeScanOptions = {}): Promise<Worktree | undefined> {
   if (!await hasGitMarker(path)) return;
-  const commonDir = await linkedCommonDir(path);
-  if (!commonDir) return;
-  return { memberId, repoId, path, commonDir,
+  const info = await linkedWorktreeInfo(path, true);
+  if (!info) return;
+  return { memberId, repoId, path, ...info,
     ...(memberId.startsWith(SUBAGENT_WORKTREE_PREFIX) && { origin: 'subagent' }),
-    branch: (await git(path, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim(),
     changes: changedFiles(await git(path, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', includeUntracked ? '--untracked-files=all' : '-uno'])) };
 }
 

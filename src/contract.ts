@@ -152,6 +152,7 @@ export interface WorkspaceFilesListInput {
   relativePath?: string;
   showHidden?: boolean;
   onlyChanged?: boolean;
+  shallow?: boolean;
 }
 
 export interface WorkspaceFileReadInput {
@@ -212,6 +213,7 @@ export interface WorkspaceFilesListResponse {
   hiddenCount: number;
   totalBytes?: number;
   totalBytesPartial?: boolean;
+  statsPending?: boolean;
   entries: WorkspaceFileEntry[];
   repos: WorkspaceRepoGitSummary[];
   truncated?: boolean;

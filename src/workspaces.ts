@@ -2,7 +2,8 @@ import { lstat, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { DETAIL_CODES, failedPrecondition, hasAsciiWorkspaceSlug, invalidArgument, isValidHikooId, isVortexError, notFound, type CoreIdentityItem, type GlobalHistorianConfig,
-  type IdentitiesListResult, type PluginHostBridge, type PluginLogger, type WorkspaceInspectTargetsInput, type WorkspacePortRange, type WorkspaceServicesRpc } from '@hikoo-core/ai-law-contracts';
+  type IdentitiesListResult, type PluginHostBridge, type PluginLogger, type SessionsActiveInWorkspacesResult,
+  type WorkspaceInspectTargetsInput, type WorkspacePortRange, type WorkspaceServicesRpc } from '@hikoo-core/ai-law-contracts';
 import { canonicalSandboxPath, countWorkspaceRelayThreads, createWorkspace, createWorkspaceInDefaultDir, findAvailableWorkspaceId, inspectRelayCleanupGuard, MAX_WORKSPACE_CLONED_PATHS, normalizeUserTags, otherWorkspaceLocations, readCatalog, readDefaultWorkspacesDir, readGlobalHistorianConfig, readGroup, readResource, readUserTagsFile, readWorkspaceFile,
   removeResource, resolveEffectiveHistorianConfig, resolveResourceUserTags, resolveSandboxPolicy, resolveSessionRoute, resolveWorkspaceArchived, resolveWorkspaceExtraWritePaths,
   validateDefaultWorkspacesDir, validateWorkspaceFile, validateWorkspaceHistorianConfig, validateWorkspacePortRange, validateWorkspaceSandboxPolicy,
@@ -203,10 +204,11 @@ export class Workspaces {
       readCatalog(this.home, ['workspace']), readGlobalHistorianConfig(this.home), this.readUserTagsStore(),
     ]);
     const entries = catalog.resources.filter(entry => entry.kind === 'workspace');
+    const activeByWorkspace = this.activeForListing(entries.map(entry => entry.id));
     const workspaces = await Promise.all(entries.map(async entry => {
       const [location, activeSessions] = await Promise.all([
         this.registeredLocation(entry).catch(() => undefined),
-        this.active(entry.id).catch(() => []),
+        activeByWorkspace.then(active => active.get(entry.id) ?? []),
       ]);
       const { mode, config: historian } = effectiveHistorian(global, location?.document);
       const userTags = resolveResourceUserTags(tagStore, 'workspace', entry.id);
@@ -622,6 +624,28 @@ export class Workspaces {
   async active(workspaceId: string, includePending = false) {
     return this.host.callCapability<ActiveSession[]>('harness.runtime', 'sessions.activeInWorkspace',
       { workspaceId, ...(includePending && { includePending }) });
+  }
+  private async activeForListing(ids: readonly string[]) {
+    const active = new Map<string, ActiveSession[]>();
+    for (let start = 0; start < ids.length; start += 500) {
+      const workspaceIds = ids.slice(start, start + 500);
+      let result: SessionsActiveInWorkspacesResult | undefined;
+      try {
+        result = await this.host.callCapability<SessionsActiveInWorkspacesResult>('harness.runtime', 'sessions.activeInWorkspaces', { workspaceIds });
+      } catch (error) {
+        if (!(isVortexError(error) && error.code === 'NOT_SUPPORTED') &&
+          !(error instanceof Error && (error.message === 'Method is not declared by this capability.' ||
+            error.message === 'Unexpected capability: sessions.activeInWorkspaces')))
+          continue;
+      }
+      if (result?.workspaces) {
+        for (const id of workspaceIds) if (Object.hasOwn(result.workspaces, id)) active.set(id, result.workspaces[id]);
+      } else {
+        const singles = await Promise.all(workspaceIds.map(async id => [id, await this.active(id).catch(() => [])] as const));
+        for (const [id, rows] of singles) active.set(id, rows);
+      }
+    }
+    return active;
   }
   private async archiveWithGroups(workspaceId: string, stopActive: boolean) {
     try {

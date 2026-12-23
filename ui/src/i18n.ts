@@ -832,6 +832,8 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.files.clearSelect": { "zh-CN": "取消选择", en: "Clear" },
   "library.files.selectedCount": { "zh-CN": "已选 {count} 项", en: "{count} selected" },
   "library.files.totalSize": { "zh-CN": "总占用 {size}", en: "Total {size}" },
+  "library.files.statsPending": { "zh-CN": "大小与 Git 状态计算中…", en: "Calculating size & Git status…" },
+  "library.files.sizeCalculating": { "zh-CN": "计算中…", en: "Calculating…" },
   "library.files.loading": { "zh-CN": "正在读取工作区文件…", en: "Loading workspace files…" },
   "library.files.loadFailed": { "zh-CN": "读取文件目录失败", en: "Failed to load directory" },
   "library.files.emptyDir": { "zh-CN": "当前目录为空", en: "This folder is empty" },

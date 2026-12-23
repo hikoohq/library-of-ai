@@ -196,7 +196,8 @@ export const createLibraryOfAiPlugin = (
       }),
       'workspaces.files.list': rpcMethod({
         access: ownUiOrGroupAccess,
-        input: workspaceIdSchema.extend({ relativePath: z.string().optional(), showHidden: z.boolean().optional(), onlyChanged: z.boolean().optional() }).strict(),
+        input: workspaceIdSchema.extend({ relativePath: z.string().optional(), showHidden: z.boolean().optional(), onlyChanged: z.boolean().optional(),
+          shallow: z.boolean().optional() }).strict(),
         handler: input => files.list(input),
       }),
       'workspaces.files.read': rpcMethod({

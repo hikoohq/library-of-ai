@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, lstat, open, rename, unlink } from 'node:fs/promises';
+import { access, lstat, open, realpath, rename, unlink } from 'node:fs/promises';
 import { basename, dirname, extname, join, posix } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { TextDecoder } from 'node:util';
@@ -12,7 +12,7 @@ import type { WorkspaceDirtyGitConfirmation, WorkspaceFileEntry, WorkspaceFileRe
 import { blockedTrash, cleanupActivity, collapsePaths, incompleteScanBlocker, moveWorkspaceItem, pruneWorkspaceMetadata,
   snapshotRepoPaths, trashActivityBlocker, trashBlocker, trashFailure } from './workspace-trash.js';
 import { dirtyRepoDetail, gitRisks, scanWorkspaceGit, workspaceRevision, type WorkspaceGitRepo } from './workspace-git.js';
-import { includesPath, internalPath, ioMissing, sameEntry, scanWorkspaceTree, workspaceFileScope, workspaceLocation,
+import { includesPath, internalPath, ioMissing, sameEntry, scanWorkspaceShallow, scanWorkspaceTree, workspaceFileScope, workspaceLocation,
   type TreeNode, type WorkspaceFileScope } from './workspace-tree.js';
 import { inside } from './paths.js';
 import type { Workspaces } from './workspaces.js';
@@ -93,6 +93,24 @@ function listEntry(node: TreeNode, gitRoots: ReadonlySet<string>, changes: Retur
     gitStatus: changes.paths.get(rel) ?? (dirty ? 'dirty' : undefined), dirtyCount: dirty };
 }
 
+async function directGitMarkers(scope: WorkspaceFileScope, entries: readonly TreeNode[], deadline: number) {
+  const roots = new Set<string>();
+  for (const node of entries) {
+    if (performance.now() >= deadline) break;
+    if (!node.info.isDirectory()) continue;
+    const marker = join(node.path, '.git');
+    if (scope.protectedPaths.some(path => inside(path, marker))) continue;
+    try {
+      if (await realpath(node.path) !== node.path) continue;
+      const info = await lstat(marker);
+      if (info.dev === node.info.dev && (info.isFile() || info.isDirectory())) roots.add(node.relativePath);
+    } catch (error) {
+      if (!ioMissing(error) && !['EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+    }
+  }
+  return roots;
+}
+
 export class WorkspaceFiles {
   constructor(private readonly service: Workspaces) {}
 
@@ -102,23 +120,25 @@ export class WorkspaceFiles {
     const target = await inspectWorkspacePath(scope.root, relativePath, true);
     checkVisible(scope, target.path);
     if (!target.info.isDirectory()) throw invalidArgument('Expected a workspace directory.');
+    const shallow = input.shallow === true && input.onlyChanged !== true;
     const scanPath = input.onlyChanged ? '' : relativePath;
-    const { nodes, rootNode, deadline } = await scanWorkspaceTree(scope, scanPath);
+    const { nodes, rootNode, deadline } = shallow ? await scanWorkspaceShallow(scope, target) : await scanWorkspaceTree(scope, scanPath);
     // The current directory can sit inside a repository whose marker is outside the lazy subtree.
-    for (let base = scanPath; base; ) {
+    for (let base = shallow ? '' : scanPath; base; ) {
       const parent = posix.dirname(base);
       base = parent === '.' ? '' : parent;
       const rel = base ? base + '/.git' : '.git', path = join(scope.root, rel);
       const info = await lstat(path).catch(error => { if (!ioMissing(error)) throw error; });
       if (info && !nodes.has(rel)) nodes.set(rel, { path, relativePath: rel, info, bytes: 0, bytesPartial: true, incomplete: false, protected: false });
     }
-    const repos = await scanWorkspaceGit(scope, nodes, deadline, scanPath);
-    const clones = new Set(scope.document.clonedPaths?.map(entry => entry.path));
-    const changes = changedPaths(repos), gitRoots = new Set(repos.map(repo => repo.summary.relativePath));
-    const entry = (node: TreeNode) => listEntry(node, gitRoots, changes, clones);
     const direct = [...nodes.values()].filter(node => node.relativePath && node.relativePath !== relativePath &&
       posix.dirname(node.relativePath) === (relativePath || '.') && !node.protected &&
       (node.info.isFile() || node.info.isDirectory() || node.info.isSymbolicLink()));
+    const repos = shallow ? [] : await scanWorkspaceGit(scope, nodes, deadline, scanPath);
+    const clones = new Set(scope.document.clonedPaths?.map(entry => entry.path));
+    const changes = changedPaths(repos), gitRoots = shallow ? await directGitMarkers(scope, direct, deadline)
+      : new Set(repos.map(repo => repo.summary.relativePath));
+    const entry = (node: TreeNode) => listEntry(node, gitRoots, changes, clones);
     let entries: WorkspaceFileEntry[];
     if (input.onlyChanged) {
       const byPath = new Map<string, WorkspaceFileEntry>();
@@ -143,7 +163,8 @@ export class WorkspaceFiles {
       error => { if (!ioMissing(error)) throw error; return false; });
     return { workspaceId: input.workspaceId, rootPath: scope.root, relativePath, hasDocsDir,
       hiddenCount: direct.filter(node => hiddenNames.has(basename(node.path).toLowerCase())).length,
-      ...(rootNode.relativePath === '' && { totalBytes: rootNode.bytes, totalBytesPartial: rootNode.bytesPartial }),
+      ...(shallow ? { statsPending: true, totalBytesPartial: true }
+        : rootNode.relativePath === '' && { totalBytes: rootNode.bytes, totalBytesPartial: rootNode.bytesPartial }),
       entries, repos: repos.map(repo => repo.summary), truncated: rootNode.incomplete || performance.now() >= deadline || undefined };
   }
 

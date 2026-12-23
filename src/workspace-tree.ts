@@ -76,7 +76,17 @@ export async function hasManagedArtifactRoot(root: string, document: WorkspaceFi
 
 export async function scanWorkspaceTree(scope: WorkspaceFileScope, start = '', budgetMs = 800, maxEntries = 20_000) {
   const deadline = performance.now() + budgetMs;
-  const first = await inspectWorkspacePath(scope.root, start, true);
+  return scanTree(scope, await inspectWorkspacePath(scope.root, start, true), deadline, maxEntries, false);
+}
+
+type DirectoryTarget = Awaited<ReturnType<typeof inspectWorkspacePath>>;
+
+export function scanWorkspaceShallow(scope: WorkspaceFileScope, target: DirectoryTarget) {
+  return scanTree(scope, target, performance.now() + 800, 20_000, true);
+}
+
+async function scanTree(scope: WorkspaceFileScope, first: DirectoryTarget, deadline: number, maxEntries: number, shallow: boolean) {
+  const start = first.relativePath;
   const nodes = new Map<string, TreeNode>();
   const pending: TreeNode[] = [];
   const gitDirs: TreeNode[] = [];
@@ -90,9 +100,9 @@ export async function scanWorkspaceTree(scope: WorkspaceFileScope, start = '', b
   function record(path: string, relativePath: string, info: Stats) {
     const protectedPath = info.dev !== first.info.dev || scope.protectedPaths.some(parent => inside(parent, path));
     const node: TreeNode = { path, relativePath, info, protected: protectedPath, bytes: info.isFile() ? info.size : 0,
-      bytesPartial: protectedPath, incomplete: false };
+      bytesPartial: protectedPath || shallow && info.isDirectory(), incomplete: false };
     nodes.set(relativePath, node);
-    if (!protectedPath && info.isDirectory()) {
+    if (!protectedPath && info.isDirectory() && (!shallow || relativePath === start)) {
       (gitInternal(relativePath) && !start ? gitDirs : pending).push(node);
     }
     return node;

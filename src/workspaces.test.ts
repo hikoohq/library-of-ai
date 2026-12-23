@@ -3,9 +3,10 @@ import { EventEmitter, once } from 'node:events';
 import { realpathSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { DETAIL_CODES, failedPrecondition, HISTORIAN_COMING_SOON_CODE, isVortexError, notFound, unavailable, type CoreIdentityItem, type HistorianJobSnapshot, type IdentitiesListResult, type PluginHostBridge, type RpcCallContext, type WorkspacePortRange } from '@hikoo-core/ai-law-contracts';
+import { DETAIL_CODES, failedPrecondition, HISTORIAN_COMING_SOON_CODE, isVortexError, notFound, notSupported, unavailable, type CoreIdentityItem, type HistorianJobSnapshot, type IdentitiesListResult, type PluginHostBridge, type RpcCallContext, type WorkspacePortRange } from '@hikoo-core/ai-law-contracts';
 import { appendEvent, createWorkspace, globalKnowledgeDir, readCatalog, readGroup, readResource, readUserTagsFile, readWorkspaceFile, relayThreadPaths, userTagsPath, workspacePaths, writeGlobalHistorianConfig, writeGroup, writeResource, writeWorkspaceFile } from '@hikoo-core/ai-scroll-spec';
 import { PLUGIN_ID, type WorkspaceAdapterCapabilities, type WorkspaceCleanupExecuteResponse, type WorkspaceCleanupInspectResponse, type WorkspaceDetailData, type WorkspaceInspectTargetsResult,
   type WorkspaceFileReadResponse, type WorkspaceFilesListResponse, type WorkspaceFilesTrashResponse, type WorkspaceSessionsListResponse } from './contract.js';
@@ -35,6 +36,86 @@ async function activate(t: TestContext, home: string, bridge = host, module = en
   t.after(() => plugin.dispose?.());
   return async <T>(method: string, params = {}, caller = ui) => await plugin.methods![method](params, caller) as T;
 }
+
+test('workspace lists use one batch activity lookup and fall back for legacy hosts', async t => {
+  const base = await temporary(t, tmpdir()), home = join(base, 'home');
+  const ids = ['alpha', 'bravo', 'charlie'];
+  for (const id of ids) {
+    const rootPath = join(base, id);
+    await mkdir(rootPath);
+    await createWorkspace(home, { id, name: id, rootPath, repos: [] });
+  }
+  const calls: string[] = [];
+  let legacy = true;
+  const byWorkspace = { alpha: [{ cwd: join(base, 'alpha'), recordId: 'active' }], bravo: [], charlie: [] };
+  const summary = await activate(t, home, { ...host, async callCapability<T>(capability: string, method: string, params?: Record<string, unknown>) {
+    assert.equal(capability, 'harness.runtime');
+    calls.push(method);
+    if (method === 'sessions.activeInWorkspaces') {
+      assert.deepEqual(params, { workspaceIds: ids });
+      if (legacy) throw notSupported('No batch method');
+      return { workspaces: byWorkspace } as T;
+    }
+    assert.equal(method, 'sessions.activeInWorkspace');
+    return byWorkspace[params!.workspaceId as keyof typeof byWorkspace] as T;
+  } });
+  const before = await summary<{ workspaces: { activeSessionCount: number }[] }>('workspaces.list');
+  assert.equal(calls.filter(method => method === 'sessions.activeInWorkspace').length, 3);
+  calls.length = 0;
+  legacy = false;
+  const after = await summary<{ workspaces: { activeSessionCount: number }[] }>('workspaces.list');
+  assert.deepEqual(calls, ['sessions.activeInWorkspaces']);
+  assert.deepEqual(after, before);
+  assert.deepEqual(after.workspaces.map(row => row.activeSessionCount), [1, 0, 0]);
+  t.diagnostic('activity RPCs for three workspaces: 3 singles, 1 batch');
+});
+
+test('shallow workspace browsing enumerates one layer without Git and keeps protected paths out', async t => {
+  const base = await temporary(t, tmpdir()), home = join(base, 'home'), workspace = join(base, 'workspace');
+  const repo = join(workspace, 'repo'), protectedRoot = join(workspace, 'other'), mounted = join(workspace, 'mounted');
+  for (const path of [join(repo, 'deep', 'deeper'), protectedRoot, mounted]) await mkdir(path, { recursive: true });
+  await createWorkspace(home, { id: 'workspace', name: 'Workspace', rootPath: workspace, repos: [], mountedPaths: [mounted] });
+  await createWorkspace(home, { id: 'other', name: 'Other', rootPath: protectedRoot, repos: [] });
+  await git(repo, ['init', '-q']);
+  await writeFile(join(repo, 'deep', 'deeper', 'file'), 'nested');
+  await writeFile(join(workspace, 'readme'), '1234');
+  await symlink(base, join(workspace, 'escape'), 'dir');
+  const call = await activate(t, home);
+  const trace = join(base, 'git.trace'), previousTrace = process.env.GIT_TRACE;
+  process.env.GIT_TRACE = trace;
+  t.after(() => { if (previousTrace === undefined) delete process.env.GIT_TRACE; else process.env.GIT_TRACE = previousTrace; });
+  await writeFile(trace, '');
+  const fs = createRequire(import.meta.url)('node:fs/promises') as typeof import('node:fs/promises');
+  const opendir = fs.opendir;
+  const visited: string[] = [];
+  const scan = t.mock.method(fs, 'opendir', (...args: Parameters<typeof opendir>) => {
+    visited.push(String(args[0]));
+    return opendir(...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { scan.mock.restore(); syncBuiltinESMExports(); });
+
+  const list = (patch = {}) => call<WorkspaceFilesListResponse>('workspaces.files.list', { workspaceId: 'workspace', ...patch });
+  const deep = await list();
+  const deepDirectories = visited.length, deepGit = (await readFile(trace, 'utf8')).trim().split('\n').filter(Boolean).length;
+  assert.ok(deepDirectories > 1 && deepGit > 0);
+  await writeFile(trace, '');
+  visited.length = 0;
+  const shallow = await list({ shallow: true });
+  assert.deepEqual(visited, [await realpath(workspace)]);
+  assert.equal(await readFile(trace, 'utf8'), '');
+  assert.deepEqual([shallow.statsPending, shallow.totalBytes, shallow.totalBytesPartial, shallow.repos], [true, undefined, true, []]);
+  assert.deepEqual(shallow.entries.map(row => [row.name, row.kind, row.size, row.sizePartial, row.isGitRepo]), [
+    ['repo', 'dir', 0, true, true], ['escape', 'symlink', 0, undefined, undefined], ['readme', 'file', 4, undefined, undefined],
+  ]);
+  assert.deepEqual(shallow.entries.map(row => row.name), deep.entries.map(row => row.name));
+  for (const relativePath of ['other', 'mounted', 'escape']) await assert.rejects(list({ shallow: true, relativePath }), { code: 'FORBIDDEN' });
+  const [changed, requestedShallow] = [await list({ onlyChanged: true }), await list({ onlyChanged: true, shallow: true })];
+  assert.equal(requestedShallow.statsPending, undefined);
+  assert.deepEqual(requestedShallow.entries, changed.entries);
+  assert.deepEqual(requestedShallow.repos, changed.repos);
+  t.diagnostic(`opened directories ${deepDirectories}/1 and Git calls ${deepGit}/0 for deep/shallow views`);
+});
 
 test('workspace save validates the whole draft and preserves the Core error during local recovery', async t => {
   const base = await temporary(t), home = join(base, 'home'), root = join(base, 'workspace'), workspaceId = 'lab';

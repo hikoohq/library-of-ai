@@ -150,6 +150,25 @@ export function LibraryApp() {
   const selfWorkspaceWritesRef = useRef<Map<string, number[]>>(new Map());
   const selfHistorianWritesRef = useRef<Map<string, number[]>>(new Map());
   const refreshTimerRef = useRef<number | null>(null);
+  const pendingCoalescedDetailRef = useRef(false);
+  const shellVisibleRef = useRef(
+    typeof document === "undefined" || document.documentElement.dataset.spViewHidden !== "true",
+  );
+  const documentHiddenRef = useRef(typeof document !== "undefined" && document.hidden === true);
+  const visibleRef = useRef(shellVisibleRef.current && !documentHiddenRef.current);
+  const hiddenDirtyRef = useRef<{
+    list: boolean;
+    detail: boolean;
+    files: boolean;
+    historian: boolean;
+    knowledge: boolean;
+  }>({
+    list: false,
+    detail: false,
+    files: false,
+    historian: false,
+    knowledge: false,
+  });
   const lastPanelFocusRef = useRef<HTMLElement | null>(null);
   const wasModalOpenRef = useRef(false);
 
@@ -271,7 +290,12 @@ export function LibraryApp() {
   );
 
   const refresh = useCallback(
-    async (options: { nextSelected?: string; keepNotice?: boolean; canSelectNext?: () => boolean } = {}) => {
+    async (options: {
+      nextSelected?: string;
+      keepNotice?: boolean;
+      canSelectNext?: () => boolean;
+      listOnly?: boolean;
+    } = {}) => {
       if (!bridge) return;
       const canApplyNext = () =>
         options.nextSelected !== undefined && (!options.canSelectNext || options.canSelectNext());
@@ -307,6 +331,24 @@ export function LibraryApp() {
             ? preferred
             : (fallbackVisible?.id ?? "");
         if (targetId) {
+          // For tag-only refreshes where the selected workspace is unchanged and detail is already loaded,
+          // patch metadata in place without triggering a full workspaces.get + worktree Git rescan.
+          if (options.listOnly && detailRef.current?.id === targetId) {
+            const matched = result.workspaces.find((w) => w.id === targetId);
+            if (matched) {
+              setDetail((prev) =>
+                prev && prev.id === targetId
+                  ? {
+                      ...prev,
+                      name: matched.name,
+                      archived: matched.archived,
+                      userTags: matched.userTags,
+                    }
+                  : prev,
+              );
+            }
+            return;
+          }
           await show(targetId);
         } else {
           showSeqRef.current += 1;
@@ -335,13 +377,78 @@ export function LibraryApp() {
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
 
-  const scheduleRefresh = useCallback(() => {
+  const scheduleRefresh = useCallback((opts?: { includeDetail?: boolean }) => {
+    const includeDetail = opts?.includeDetail !== false;
+    if (!visibleRef.current) {
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
+      hiddenDirtyRef.current.list = true;
+      if (includeDetail) hiddenDirtyRef.current.detail = true;
+      return;
+    }
+    if (includeDetail) pendingCoalescedDetailRef.current = true;
     if (refreshTimerRef.current !== null) return;
     refreshTimerRef.current = window.setTimeout(() => {
       refreshTimerRef.current = null;
-      void refreshRef.current({ keepNotice: true });
+      const needDetail = pendingCoalescedDetailRef.current;
+      pendingCoalescedDetailRef.current = false;
+      if (!visibleRef.current) {
+        hiddenDirtyRef.current.list = true;
+        if (needDetail) hiddenDirtyRef.current.detail = true;
+        return;
+      }
+      void refreshRef.current({ keepNotice: true, listOnly: !needDetail });
     }, REFRESH_COALESCE_MS);
   }, []);
+
+  const flushHiddenDirty = useCallback(
+    (forceOnShellShow = false) => {
+      if (!forceOnShellShow && !visibleRef.current) return;
+      if (!loadedOnceRef.current) return;
+      const dirty = hiddenDirtyRef.current;
+      if (!dirty.list && !dirty.detail && !dirty.files && !dirty.historian && !dirty.knowledge) return;
+      const needList = dirty.list;
+      const needDetail = dirty.detail;
+      const needFiles = dirty.files;
+      const needHistorian = dirty.historian;
+      const needKnowledge = dirty.knowledge;
+      dirty.files = false;
+      dirty.historian = false;
+      dirty.knowledge = false;
+      if ((needList || needDetail) && !workspacesDirtyRef.current.dirty) {
+        dirty.list = false;
+        dirty.detail = false;
+        void refreshRef.current({ keepNotice: true, listOnly: !needDetail });
+      }
+      if (needFiles) setFilesRefreshSeq((n) => n + 1);
+      if (needHistorian && historianEnabled) setHistorianRefreshSeq((n) => n + 1);
+      if (needKnowledge && historianEnabled) setKnowledgeRefreshSeq((n) => n + 1);
+    },
+    [historianEnabled],
+  );
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const onVisibilityChange = () => {
+      documentHiddenRef.current = document.hidden === true;
+      visibleRef.current = shellVisibleRef.current && !documentHiddenRef.current;
+      if (!documentHiddenRef.current && shellVisibleRef.current) {
+        flushHiddenDirty(false);
+      } else if (!visibleRef.current && refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+        hiddenDirtyRef.current.list = true;
+        if (pendingCoalescedDetailRef.current) {
+          hiddenDirtyRef.current.detail = true;
+          pendingCoalescedDetailRef.current = false;
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, [flushHiddenDirty]);
 
   useEffect(
     () => () => {
@@ -356,32 +463,71 @@ export function LibraryApp() {
   useUiEvent<OpenDataChangedPayload>("opendata.changed", (payload) => {
     if (payload?.kind === "user-tags") {
       if (payload.resourceKind === "identity") {
-        if (historianEnabled) setHistorianRefreshSeq((n) => n + 1);
+        if (historianEnabled) {
+          if (!visibleRef.current) hiddenDirtyRef.current.historian = true;
+          else setHistorianRefreshSeq((n) => n + 1);
+        }
       } else if (payload.resourceKind === "workspace") {
         if (payload.id && consumeSelfToken(selfWorkspaceWritesRef.current, `tags:${payload.id}`)) {
           return;
         }
-        scheduleRefresh();
+        scheduleRefresh({ includeDetail: false });
       }
       return;
     }
     if (payload?.kind === "identity") {
-      if (historianEnabled) setHistorianRefreshSeq((n) => n + 1);
+      if (historianEnabled) {
+        if (!visibleRef.current) hiddenDirtyRef.current.historian = true;
+        else setHistorianRefreshSeq((n) => n + 1);
+      }
       return;
     }
     if (payload?.kind && payload.kind !== "workspace") return;
-    if (historianEnabled) setHistorianRefreshSeq((n) => n + 1);
+    if (historianEnabled) {
+      if (!visibleRef.current) hiddenDirtyRef.current.historian = true;
+      else setHistorianRefreshSeq((n) => n + 1);
+    }
     if (payload?.kind === "workspace" && payload.id && consumeSelfToken(selfWorkspaceWritesRef.current, payload.id)) {
       return;
     }
-    scheduleRefresh();
+    scheduleRefresh({ includeDetail: true });
   });
 
   useUiEvent<{ visible?: boolean }>("shell.visibility", (payload) => {
-    if (!payload?.visible || !loadedOnceRef.current) return;
-    if (workspacesDirtyRef.current.dirty) return;
+    if (typeof payload?.visible !== "boolean") return;
+    shellVisibleRef.current = payload.visible;
+    visibleRef.current = payload.visible && !documentHiddenRef.current;
+    if (payload.visible) {
+      // No-op return when hidden with zero dirty events (avoids redundant workspaces.list + worktree Git rescan).
+      flushHiddenDirty(true);
+    } else if (refreshTimerRef.current !== null) {
+      window.clearTimeout(refreshTimerRef.current);
+      refreshTimerRef.current = null;
+      hiddenDirtyRef.current.list = true;
+      if (pendingCoalescedDetailRef.current) {
+        hiddenDirtyRef.current.detail = true;
+        pendingCoalescedDetailRef.current = false;
+      }
+    }
+  });
+
+  useUiEvent("throne.reconnected", () => {
+    if (!visibleRef.current) {
+      hiddenDirtyRef.current.list = true;
+      hiddenDirtyRef.current.detail = true;
+      hiddenDirtyRef.current.files = true;
+      if (historianEnabled) {
+        hiddenDirtyRef.current.historian = true;
+        hiddenDirtyRef.current.knowledge = true;
+      }
+      return;
+    }
     void refreshRef.current({ keepNotice: true });
-    if (historianEnabled) setHistorianRefreshSeq((n) => n + 1);
+    setFilesRefreshSeq((n) => n + 1);
+    if (historianEnabled) {
+      setHistorianRefreshSeq((n) => n + 1);
+      setKnowledgeRefreshSeq((n) => n + 1);
+    }
   });
 
   useUiEvent<{
@@ -403,7 +549,8 @@ export function LibraryApp() {
     }
     if (payload?.filesChanged) {
       if (!payload.workspaceId || payload.workspaceId === selectedRef.current) {
-        setFilesRefreshSeq((n) => n + 1);
+        if (!visibleRef.current) hiddenDirtyRef.current.files = true;
+        else setFilesRefreshSeq((n) => n + 1);
       }
       if (!payload.workspaceChanged && !payload.tagsChanged && !payload.historianChanged) {
         return;
@@ -411,6 +558,11 @@ export function LibraryApp() {
     }
     if (payload?.removed) {
       if (payload.workspaceId && pendingArchiveCleanupWsRef.current === payload.workspaceId) {
+        return;
+      }
+      if (!visibleRef.current) {
+        hiddenDirtyRef.current.list = true;
+        hiddenDirtyRef.current.detail = true;
         return;
       }
       void refreshRef.current({
@@ -423,7 +575,7 @@ export function LibraryApp() {
       if (payload.workspaceId && consumeSelfToken(selfWorkspaceWritesRef.current, payload.workspaceId)) {
         return;
       }
-      scheduleRefresh();
+      scheduleRefresh({ includeDetail: Boolean(payload?.workspaceChanged) });
       return;
     }
     if (!payload?.historianChanged) return;
@@ -435,8 +587,14 @@ export function LibraryApp() {
           count: payload.entriesCount ?? 0,
         }),
       });
-      setKnowledgeRefreshSeq((n) => n + 1);
-      void refreshRef.current({ keepNotice: true });
+      if (!visibleRef.current) {
+        hiddenDirtyRef.current.knowledge = true;
+        hiddenDirtyRef.current.list = true;
+        hiddenDirtyRef.current.detail = true;
+      } else {
+        setKnowledgeRefreshSeq((n) => n + 1);
+        void refreshRef.current({ keepNotice: true });
+      }
       return;
     }
     if (payload.status === "failed") {
@@ -455,17 +613,28 @@ export function LibraryApp() {
       ) {
         return;
       }
-      setHistorianRefreshSeq((n) => n + 1);
-      setKnowledgeRefreshSeq((n) => n + 1);
+      if (!visibleRef.current) {
+        hiddenDirtyRef.current.historian = true;
+        hiddenDirtyRef.current.knowledge = true;
+      } else {
+        setHistorianRefreshSeq((n) => n + 1);
+        setKnowledgeRefreshSeq((n) => n + 1);
+      }
     } else if (payload.workspaceId === selectedRef.current) {
-      setHistorianRefreshSeq((n) => n + 1);
+      if (!visibleRef.current) hiddenDirtyRef.current.historian = true;
+      else setHistorianRefreshSeq((n) => n + 1);
+    }
+    if (!visibleRef.current) {
+      hiddenDirtyRef.current.list = true;
+      hiddenDirtyRef.current.detail = true;
+      return;
     }
     void refreshRef.current({ keepNotice: true });
   });
 
   useUiEvent<{ groupChanged?: boolean; listPrefsChanged?: boolean }>("hikoo.as-ai-has-written.changed", (payload) => {
     if (payload?.groupChanged || payload?.listPrefsChanged) {
-      scheduleRefresh();
+      scheduleRefresh({ includeDetail: true });
     }
   });
 

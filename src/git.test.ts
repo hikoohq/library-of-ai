@@ -6,9 +6,41 @@ import { test, type TestContext } from 'node:test';
 import { isVortexError } from '@hikoo-core/ai-law-contracts';
 import { worktreePath } from '@hikoo-core/ai-scroll-spec';
 import { runProcess, type ProcessResult, type RunProcessOptions } from '@hikoo-core/ai-tide-core';
-import { git, listWorktrees, normalizeClonePaths, removeWorktree, scanWorktreePaths } from './git.js';
+import { git, hasLinkedWorktree, inspectLinkedWorktree, listWorktrees, normalizeClonePaths, removeWorktree, scanWorktreePaths } from './git.js';
+import { readFile } from 'node:fs/promises';
 
 const missingDevDir = 'xcrun: error: missing DEVELOPER_DIR path';
+
+test('one rev-parse validates a linked worktree and reads its branch', async t => {
+  const base = await mkdtemp(join(tmpdir(), 'library-git-trace-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const root = await realpath(base), repo = join(root, 'source repo');
+  await mkdir(repo);
+  await git(repo, ['init', '-q']);
+  await git(repo, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-qm', 'fixture']);
+  const path = worktreePath(root, 'member', 'repository');
+  await mkdir(dirname(path), { recursive: true });
+  await git(repo, ['worktree', 'add', '-q', '-b', 'trial', path]);
+  await writeFile(join(path, 'pending'), 'untracked');
+  const trace = join(root, 'git.trace'), previous = process.env.GIT_TRACE;
+  process.env.GIT_TRACE = trace;
+  t.after(() => { if (previous === undefined) delete process.env.GIT_TRACE; else process.env.GIT_TRACE = previous; });
+  const commands = async () => (await readFile(trace, 'utf8')).match(/\b(rev-parse|status)\b/g) ?? [];
+  for (const args of [['--show-toplevel'], ['--git-common-dir'], ['--git-dir'], ['--abbrev-ref', 'HEAD']])
+    await git(path, ['rev-parse', ...args]);
+  await git(path, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '--untracked-files=all']);
+  assert.deepEqual(await commands(), ['rev-parse', 'rev-parse', 'rev-parse', 'rev-parse', 'status']);
+  await writeFile(trace, '');
+  const linked = await inspectLinkedWorktree(path, 'member', 'repository');
+  assert.deepEqual(await commands(), ['rev-parse', 'status']);
+  assert.equal(linked?.branch, 'trial');
+  assert.deepEqual(linked?.changes, ['pending']);
+  assert.equal(await realpath(linked!.commonDir), await realpath(join(repo, '.git')));
+  await writeFile(trace, '');
+  assert.equal(await hasLinkedWorktree(root, 'member', 'repository'), true);
+  assert.deepEqual(await commands(), ['rev-parse']);
+  t.diagnostic('linked worktree Git calls: rev-parse 4 to 1, total 5 to 2');
+});
 
 test('git classifies missing Git and macOS tools without changing other results', async t => {
   const cwd = await mkdtemp(join(tmpdir(), 'library-git-'));

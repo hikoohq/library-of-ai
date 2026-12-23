@@ -1,0 +1,520 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { build as esbuild } from "esbuild";
+
+function createDeferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function makeReactStubContents() {
+  return [
+    "let slots = [];",
+    "let idx = 0;",
+    "let pendingEffects = [];",
+    "let cleanups = new Map();",
+    "export function __reset() {",
+    "  for (const fn of cleanups.values()) fn?.();",
+    "  slots = []; idx = 0; pendingEffects = []; cleanups.clear();",
+    "}",
+    "export function __beginRender() { idx = 0; pendingEffects = []; }",
+    "export function __flushEffects() {",
+    "  for (const eff of pendingEffects) {",
+    "    const prev = cleanups.get(eff.slot);",
+    "    if (prev) prev();",
+    "    const next = eff.fn();",
+    "    cleanups.set(eff.slot, typeof next === 'function' ? next : null);",
+    "  }",
+    "  pendingEffects = [];",
+    "}",
+    "const depsChanged = (a, b) => !a || !b || a.length !== b.length || a.some((v, i) => !Object.is(v, b[i]));",
+    "export const createElement = (type, props, ...children) => ({ type, props: props ?? {}, children });",
+    "export const createPortal = (c) => c;",
+    "export const Fragment = Symbol.for('react.fragment');",
+    "export const memo = (fn) => fn;",
+    "export function useState(init) {",
+    "  const i = idx++;",
+    "  if (!(i in slots)) {",
+    "    const entry = { value: typeof init === 'function' ? init() : init, set: null };",
+    "    entry.set = (v) => { entry.value = typeof v === 'function' ? v(entry.value) : v; };",
+    "    slots[i] = entry;",
+    "  }",
+    "  return [slots[i].value, slots[i].set];",
+    "}",
+    "export function useRef(init) {",
+    "  const i = idx++;",
+    "  if (!(i in slots)) slots[i] = { current: init };",
+    "  return slots[i];",
+    "}",
+    "export function useEffect(fn, deps) {",
+    "  const i = idx++;",
+    "  const prev = slots[i];",
+    "  if (!prev || depsChanged(prev.deps, deps)) {",
+    "    slots[i] = { deps };",
+    "    pendingEffects.push({ slot: i, fn });",
+    "  }",
+    "}",
+    "export const useLayoutEffect = useEffect;",
+    "export function useMemo(fn, deps) {",
+    "  const i = idx++;",
+    "  const prev = slots[i];",
+    "  if (!prev || depsChanged(prev.deps, deps)) slots[i] = { deps, value: fn() };",
+    "  return slots[i].value;",
+    "}",
+    "export function useCallback(fn, deps) {",
+    "  const i = idx++;",
+    "  const prev = slots[i];",
+    "  if (!prev || depsChanged(prev.deps, deps)) slots[i] = { deps, value: fn };",
+    "  return slots[i].value;",
+    "}",
+    "export const jsx = createElement;",
+    "export const jsxs = createElement;",
+    "export default { createElement, Fragment, memo, useState, useEffect, useMemo, useCallback, useRef };",
+  ].join("\n");
+}
+
+function collectText(node, out = []) {
+  if (node == null || typeof node === "boolean") return out;
+  if (typeof node === "string" || typeof node === "number") {
+    out.push(String(node));
+    return out;
+  }
+  if (Array.isArray(node)) {
+    for (const item of node) collectText(item, out);
+    return out;
+  }
+  if (typeof node === "object") {
+    if (node.props?.children !== undefined) collectText(node.props.children, out);
+    if (Array.isArray(node.children)) collectText(node.children, out);
+  }
+  return out;
+}
+
+async function loadLibraryAppHarness() {
+  const resolveDir = fileURLToPath(new URL("../src", import.meta.url));
+  const stubPlugin = {
+    name: "library-app-stubs",
+    setup(b) {
+      b.onResolve({ filter: /^react(?:-dom)?(?:\/.*)?$/ }, (args) => ({
+        path: args.path,
+        namespace: "react-stub",
+      }));
+      b.onLoad({ filter: /.*/, namespace: "react-stub" }, () => ({
+        contents: makeReactStubContents(),
+        loader: "js",
+      }));
+      b.onResolve({ filter: /^@hikoo-core\/ai-weaver-ui\/react$/ }, () => ({
+        path: "weaver-react-stub",
+        namespace: "weaver-stub",
+      }));
+      b.onLoad({ filter: /.*/, namespace: "weaver-stub" }, () => ({
+        contents: [
+          "import { useState } from 'react';",
+          "let activeBridge = null;",
+          "let lastWorkspacesTabProps = null;",
+          "const listeners = new Map();",
+          "export function __setBridge(b) { activeBridge = b; }",
+          "export function __getWorkspacesTabProps() { return lastWorkspacesTabProps; }",
+          "export function __clearState() { listeners.clear(); lastWorkspacesTabProps = null; }",
+          "export function __emitEvent(topic, payload) {",
+          "  const set = listeners.get(topic);",
+          "  if (!set) return;",
+          "  for (const fn of [...set]) fn(payload);",
+          "}",
+          "const noop = () => null;",
+          "export const Button = noop;",
+          "export const ConfirmDialog = noop;",
+          "export const GuideTriggerButton = noop;",
+          "export const IdentityQuickLaunchDialog = noop;",
+          "export const IdentityWorkbench = noop;",
+          "export const LightDialog = noop;",
+          "export const PaperTabs = (props) => props;",
+          "export const ProgressiveGuidePanel = noop;",
+          "export const StandaloneSettingsPanel = noop;",
+          "export const isEmbeddedHash = () => true;",
+          "export const formatVortexError = (e) => String(e ?? '');",
+          "const stableToast = { push() {} };",
+          "const stableGuide = { open: false, setOpen() {}, toggle() {}, needsAttention: false };",
+          "const stablePrefs = { preferences: { locale: 'zh-CN', theme: 'day' } };",
+          "export const usePaperToast = () => stableToast;",
+          "export const usePersistedSubView = (_k, _l, d) => useState(d);",
+          "export const useProgressiveGuideState = () => stableGuide;",
+          "export const useUiBridge = () => activeBridge;",
+          "export const useUiLocale = () => 'zh-CN';",
+          "export const useUiPreferences = () => stablePrefs;",
+          "export const supportsTuiLaunch = () => false;",
+          "export const supportsTuiResume = () => false;",
+          "export const tuiLaunchUnsupportedHint = () => '';",
+          "export function useUiEvent(topic, handler) {",
+          "  let set = listeners.get(topic);",
+          "  if (!set) listeners.set(topic, (set = new Set()));",
+          "  set.clear();",
+          "  set.add(handler);",
+          "}",
+          "export function __setWorkspacesTabProps(p) { lastWorkspacesTabProps = p; }",
+        ].join("\n"),
+        loader: "js",
+      }));
+      b.onResolve({ filter: /^@hikoo-core\/ai-weaver-ui\/terminal$/ }, () => ({
+        path: "terminal-stub",
+        namespace: "terminal-stub",
+      }));
+      b.onLoad({ filter: /.*/, namespace: "terminal-stub" }, () => ({
+        contents: "export const CliWorkbench = () => null;",
+        loader: "js",
+      }));
+      b.onResolve({ filter: /^\.\/components\/(?:CloneMaterialDrawer|GitActionDrawer|HistorianTab|WorkspacesTab)\.js$/ }, (args) => ({
+        path: args.path,
+        namespace: "comp-stub",
+      }));
+      b.onLoad({ filter: /.*/, namespace: "comp-stub" }, () => ({
+        contents: [
+          "import { __setWorkspacesTabProps } from '@hikoo-core/ai-weaver-ui/react';",
+          "export const CloneMaterialDrawer = () => null;",
+          "export const GitActionDrawer = () => null;",
+          "export const HistorianTab = () => null;",
+          "export const WorkspacesTab = (props) => { __setWorkspacesTabProps(props); return null; };",
+        ].join("\n"),
+        loader: "js",
+      }));
+    },
+  };
+  const built = await esbuild({
+    stdin: {
+      contents:
+        'export { __reset, __beginRender, __flushEffects } from "react";\n' +
+        'export { __setBridge, __getWorkspacesTabProps, __clearState, __emitEvent } from "@hikoo-core/ai-weaver-ui/react";\n' +
+        'export { LibraryApp } from "./LibraryApp.tsx";\n',
+      resolveDir,
+      loader: "tsx",
+    },
+    bundle: true,
+    write: false,
+    format: "esm",
+    platform: "node",
+    jsx: "automatic",
+    plugins: [stubPlugin],
+  });
+  const code = built.outputFiles[0].text;
+  return import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
+}
+
+async function loadWorkspaceFilesPaneHarness() {
+  const resolveDir = fileURLToPath(new URL("../src/components", import.meta.url));
+  const stubPlugin = {
+    name: "files-pane-stubs",
+    setup(b) {
+      b.onResolve({ filter: /^react(?:-dom)?(?:\/.*)?$/ }, (args) => ({
+        path: args.path,
+        namespace: "react-stub",
+      }));
+      b.onLoad({ filter: /.*/, namespace: "react-stub" }, () => ({
+        contents: makeReactStubContents(),
+        loader: "js",
+      }));
+      b.onResolve({ filter: /^@hikoo-core\/ai-weaver-ui\/react$/ }, () => ({
+        path: "weaver-react-stub",
+        namespace: "weaver-stub",
+      }));
+      b.onLoad({ filter: /.*/, namespace: "weaver-stub" }, () => ({
+        contents: [
+          "let activeBridge = null;",
+          "export function __setBridge(b) { activeBridge = b; }",
+          "const passthrough = ({ children }) => children ?? null;",
+          "export const ActionableErrorNotice = () => null;",
+          "export const Button = passthrough;",
+          "export const EmptyState = ({ title, text }) => ({ type: 'EmptyState', props: { children: [title, text] } });",
+          "export const MarkdownContent = () => null;",
+          "export const Notice = ({ text }) => ({ type: 'Notice', props: { children: text } });",
+          "export const StatusBadge = passthrough;",
+          "export const dialogStack = { push() { return () => {}; } };",
+          "export const formatVortexError = (e) => String(e ?? '');",
+          "const stableToast = { push() {} };",
+          "export const usePaperToast = () => stableToast;",
+          "export const useUiBridge = () => activeBridge;",
+          "export const useUiLocale = () => 'zh-CN';",
+          "export const supportsTuiLaunch = () => false;",
+          "export const supportsTuiResume = () => false;",
+          "export const tuiLaunchUnsupportedHint = () => '';",
+        ].join("\n"),
+        loader: "js",
+      }));
+      b.onResolve({ filter: /^\.\/WorkspaceFilesConfirmDialogs\.js$/ }, () => ({
+        path: "dialogs-stub",
+        namespace: "dialogs-stub",
+      }));
+      b.onLoad({ filter: /.*/, namespace: "dialogs-stub" }, () => ({
+        contents: "export const WorkspaceFilesConfirmDialogs = () => null;",
+        loader: "js",
+      }));
+    },
+  };
+  const built = await esbuild({
+    stdin: {
+      contents:
+        'export { __reset, __beginRender, __flushEffects } from "react";\n' +
+        'export { __setBridge } from "@hikoo-core/ai-weaver-ui/react";\n' +
+        'export { WorkspaceFilesPane } from "./WorkspaceFilesPane.tsx";\n',
+      resolveDir,
+      loader: "tsx",
+    },
+    bundle: true,
+    write: false,
+    format: "esm",
+    platform: "node",
+    jsx: "automatic",
+    plugins: [stubPlugin],
+  });
+  const code = built.outputFiles[0].text;
+  return import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
+}
+
+describe("Items 6 & 8: library-of-ai WorkspaceFilesPane two-phase shallow loading and LibraryApp hidden hibernation", () => {
+  it("Item 6: WorkspaceFilesPane loads root shallow first with calculating placeholder (never 0 B / >= 0 B), then upgrades async and discards stale Phase 2 on workspace switch", async () => {
+    const mod = await loadWorkspaceFilesPaneHarness();
+    mod.__reset();
+
+    const prevWindow = globalThis.window;
+    globalThis.window = {
+      setTimeout,
+      clearTimeout,
+      addEventListener() {},
+      removeEventListener() {},
+    };
+
+    try {
+      const ws1FullDeferred = createDeferred();
+      const calls = [];
+      mod.__setBridge({
+        invoke: async (method, params) => {
+          calls.push({ method, params: { ...params } });
+          if (method !== "workspaces.files.list") return {};
+          if (params.workspaceId === "ws-1" && params.shallow === true) {
+            return {
+              workspaceId: "ws-1",
+              rootPath: "/ws/one",
+              relativePath: "",
+              entries: [
+                { name: "src", relativePath: "src", kind: "dir", size: 0, sizePartial: true, mtime: "2026-12-23T00:00:00Z" },
+                { name: "README.md", relativePath: "README.md", kind: "file", size: 256, mtime: "2026-12-23T00:00:00Z" },
+              ],
+              totalBytes: undefined,
+              totalBytesPartial: true,
+              statsPending: true,
+              truncated: false,
+            };
+          }
+          if (params.workspaceId === "ws-1" && params.shallow === false) {
+            return ws1FullDeferred.promise;
+          }
+          if (params.workspaceId === "ws-2" && params.shallow === true) {
+            return {
+              workspaceId: "ws-2",
+              rootPath: "/ws/two",
+              relativePath: "",
+              entries: [
+                { name: "package.json", relativePath: "package.json", kind: "file", size: 512, mtime: "2026-12-23T00:00:00Z" },
+              ],
+              totalBytes: 512,
+              totalBytesPartial: false,
+              statsPending: false,
+              truncated: false,
+            };
+          }
+          return { workspaceId: params.workspaceId, rootPath: "/ws", relativePath: "", entries: [], totalBytes: 0, truncated: false };
+        },
+      });
+
+      const makeDetail = (id) => ({
+        id,
+        name: id,
+        rootPath: `/ws/${id}`,
+        rootMissing: false,
+        repos: [],
+      });
+
+      const render = (workspaceId) => {
+        mod.__beginRender();
+        const tree = mod.WorkspaceFilesPane({
+          active: true,
+          detail: makeDetail(workspaceId),
+          focusDocsSeq: 0,
+          refreshSignal: 0,
+          onGoRebindRoot() {},
+          onUnregister() {},
+          onWorkspaceChanged() {},
+        });
+        mod.__flushEffects();
+        return tree;
+      };
+
+      render("ws-1");
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(calls.length, 2);
+      assert.equal(calls[0].params.workspaceId, "ws-1");
+      assert.equal(calls[0].params.shallow, true);
+      assert.equal(calls[1].params.workspaceId, "ws-1");
+      assert.equal(calls[1].params.shallow, false);
+
+      const pendingTree = render("ws-1");
+      const pendingText = collectText(pendingTree).join(" ");
+      assert.match(pendingText, /计算中/);
+      assert.doesNotMatch(pendingText, /≥\s*0\s*B/);
+      assert.match(pendingText, /README\.md/);
+
+      render("ws-2");
+      await new Promise((r) => setTimeout(r, 0));
+
+      ws1FullDeferred.resolve({
+        workspaceId: "ws-1",
+        rootPath: "/ws/one",
+        relativePath: "",
+        entries: [
+          { name: "STALE_WS1_LEAK.txt", relativePath: "STALE_WS1_LEAK.txt", kind: "file", size: 999, mtime: "2026-12-23T00:00:00Z" },
+        ],
+        totalBytes: 999,
+        totalBytesPartial: false,
+        statsPending: false,
+        truncated: false,
+      });
+      await new Promise((r) => setTimeout(r, 0));
+
+      const ws2Tree = render("ws-2");
+      const ws2Text = collectText(ws2Tree).join(" ");
+      assert.match(ws2Text, /package\.json/);
+      assert.doesNotMatch(ws2Text, /STALE_WS1_LEAK/);
+    } finally {
+      mod.__reset();
+      globalThis.window = prevWindow;
+    }
+  });
+
+  it("Item 8: LibraryApp performs 0 RPCs on hidden opendata bursts and zero-dirty return, coalesces dirty return into 1 refresh, and uses listOnly for tag updates", async () => {
+    const mod = await loadLibraryAppHarness();
+    mod.__reset();
+    mod.__clearState();
+
+    const docListeners = new Map();
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    globalThis.window = {
+      location: { hash: "", pathname: "/", search: "" },
+      history: { replaceState() {} },
+      addEventListener() {},
+      removeEventListener() {},
+      setTimeout,
+      clearTimeout,
+    };
+    const fakeDocument = {
+      hidden: false,
+      documentElement: { lang: "zh-CN", dataset: {} },
+      addEventListener(type, fn) {
+        if (!docListeners.has(type)) docListeners.set(type, new Set());
+        docListeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) {
+        docListeners.get(type)?.delete(fn);
+      },
+    };
+    globalThis.document = fakeDocument;
+
+    try {
+      const calls = [];
+      let tagVersion = 1;
+      mod.__setBridge({
+        invoke: async (method) => {
+          calls.push(method);
+          if (method === "workspaces.list") {
+            return {
+              workspaces: [
+                {
+                  id: "ws-1",
+                  name: "Workspace 1",
+                  rootPath: "/ws/1",
+                  userTags: tagVersion === 1 ? ["alpha"] : ["alpha", "perf"],
+                  repos: [],
+                },
+              ],
+              issues: [],
+            };
+          }
+          if (method === "workspaces.get") {
+            return {
+              id: "ws-1",
+              name: "Workspace 1",
+              rootPath: "/ws/1",
+              userTags: ["alpha"],
+              repos: [],
+              rootMissing: false,
+            };
+          }
+          return {};
+        },
+      });
+
+      const render = () => {
+        mod.__beginRender();
+        const tree = mod.LibraryApp();
+        mod.__flushEffects();
+        return tree;
+      };
+
+      render();
+      await new Promise((r) => setTimeout(r, 15));
+      render();
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(calls.filter((m) => m === "workspaces.list").length, 1);
+      assert.equal(calls.filter((m) => m === "workspaces.get").length, 1);
+      calls.length = 0;
+
+      mod.__emitEvent("shell.visibility", { visible: false });
+      mod.__emitEvent("opendata.changed", { kind: "gateway" });
+      mod.__emitEvent("shell.visibility", { visible: true });
+      await new Promise((r) => setTimeout(r, 110));
+      assert.deepEqual(calls, []);
+
+      mod.__emitEvent("shell.visibility", { visible: false });
+      mod.__emitEvent("opendata.changed", { kind: "workspace" });
+      mod.__emitEvent("opendata.changed", { kind: "workspace" });
+      mod.__emitEvent("opendata.changed", { kind: "user-tags", resourceKind: "workspace" });
+      mod.__emitEvent("hikoo.library-of-ai.changed", { workspaceId: "ws-1" });
+      mod.__emitEvent("hikoo.as-ai-has-written.changed", { workspaceId: "ws-1" });
+      await new Promise((r) => setTimeout(r, 110));
+      assert.deepEqual(calls, []);
+
+      mod.__emitEvent("shell.visibility", { visible: true });
+      await new Promise((r) => setTimeout(r, 110));
+      assert.equal(calls.filter((m) => m === "workspaces.list").length, 1);
+      assert.equal(calls.filter((m) => m === "workspaces.get").length, 1);
+      calls.length = 0;
+
+      tagVersion = 2;
+      mod.__emitEvent("opendata.changed", { kind: "user-tags", resourceKind: "workspace" });
+      await new Promise((r) => setTimeout(r, 110));
+      assert.equal(calls.filter((m) => m === "workspaces.list").length, 1);
+      assert.equal(calls.filter((m) => m === "workspaces.get").length, 0);
+      calls.length = 0;
+
+      mod.__emitEvent("shell.visibility", { visible: false });
+      mod.__emitEvent("throne.reconnected", {});
+      await new Promise((r) => setTimeout(r, 110));
+      assert.deepEqual(calls, []);
+
+      mod.__emitEvent("shell.visibility", { visible: true });
+      await new Promise((r) => setTimeout(r, 110));
+      assert.equal(calls.filter((m) => m === "workspaces.list").length, 1);
+      assert.equal(calls.filter((m) => m === "workspaces.get").length, 1);
+    } finally {
+      mod.__reset();
+      mod.__clearState();
+      globalThis.window = prevWindow;
+      globalThis.document = prevDocument;
+    }
+  });
+});
