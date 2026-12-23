@@ -521,7 +521,7 @@ export function sessionSourceLabel(kind: WorkspaceSessionSourceKind): string {
     case "relay":
       return t("library.history.sourceRelay", "多身份接力");
     case "standalone":
-      return t("library.history.sourceStandalone", "CLI 工作台");
+      return t("library.history.sourceStandalone", "CLI 组");
     case "native":
       return t("library.history.sourceNative", "本机原生");
   }
