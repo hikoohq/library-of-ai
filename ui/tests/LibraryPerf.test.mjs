@@ -517,4 +517,262 @@ describe("Items 6 & 8: library-of-ai WorkspaceFilesPane two-phase shallow loadin
       globalThis.document = prevDocument;
     }
   });
+
+  it("BULL/B-08 & BULL/B-09/BEAR/B-1: exits calculating state on Phase 2 failure while preserving Phase 1 entries, and enriches expanded subdirectories with Git markers & sizes via bounded Phase 2", async () => {
+    const mod = await loadWorkspaceFilesPaneHarness();
+    mod.__reset();
+
+    const prevWindow = globalThis.window;
+    globalThis.window = {
+      setTimeout,
+      clearTimeout,
+      addEventListener() {},
+      removeEventListener() {},
+    };
+
+    try {
+      const findTreeItem = (node, targetPath) => {
+        if (!node || typeof node !== "object") return null;
+        if (node.props?.["data-file-path"] === targetPath) return node;
+        const children = Array.isArray(node.props?.children)
+          ? node.props.children
+          : node.props?.children
+            ? [node.props.children]
+            : [];
+        for (const c of children) {
+          const hit = findTreeItem(c, targetPath);
+          if (hit) return hit;
+        }
+        return null;
+      };
+      const findClickable = (node) => {
+        if (!node || typeof node !== "object") return null;
+        if (typeof node.props?.onClick === "function") return node;
+        const children = Array.isArray(node.props?.children)
+          ? node.props.children
+          : node.props?.children
+            ? [node.props.children]
+            : [];
+        for (const c of children) {
+          const hit = findClickable(c);
+          if (hit) return hit;
+        }
+        return null;
+      };
+
+      let failRootFull = true;
+      const subFullDeferred = createDeferred();
+      const calls = [];
+      mod.__setBridge({
+        invoke: async (method, params) => {
+          calls.push({ method, params: { ...params } });
+          if (method !== "workspaces.files.list") return {};
+          if (!params.relativePath && params.shallow === true) {
+            return {
+              workspaceId: "ws-fail",
+              rootPath: "/ws/fail",
+              relativePath: "",
+              entries: [
+                { name: "src", relativePath: "src", kind: "dir", size: 0, sizePartial: true, mtime: "2026-12-23T00:00:00Z" },
+                { name: "README.md", relativePath: "README.md", kind: "file", size: 128, mtime: "2026-12-23T00:00:00Z" },
+              ],
+              totalBytes: undefined,
+              totalBytesPartial: true,
+              statsPending: true,
+              truncated: false,
+            };
+          }
+          if (!params.relativePath && params.shallow === false) {
+            if (failRootFull) throw new Error("git status failed");
+            return {
+              workspaceId: "ws-fail",
+              rootPath: "/ws/fail",
+              relativePath: "",
+              entries: [
+                { name: "src", relativePath: "src", kind: "dir", size: 4096, mtime: "2026-12-23T00:00:00Z", gitStatus: "dirty", dirtyCount: 1 },
+                { name: "README.md", relativePath: "README.md", kind: "file", size: 128, mtime: "2026-12-23T00:00:00Z" },
+              ],
+              totalBytes: 4224,
+              totalBytesPartial: false,
+              statsPending: false,
+              truncated: false,
+            };
+          }
+          if (params.relativePath === "src" && params.shallow === true) {
+            return {
+              workspaceId: "ws-fail",
+              rootPath: "/ws/fail",
+              relativePath: "src",
+              entries: [
+                { name: "nested", relativePath: "src/nested", kind: "dir", size: 0, sizePartial: true, mtime: "2026-12-23T00:00:00Z" },
+                { name: "a.ts", relativePath: "src/a.ts", kind: "file", size: 64, mtime: "2026-12-23T00:00:00Z" },
+              ],
+              statsPending: true,
+              totalBytesPartial: true,
+              truncated: false,
+            };
+          }
+          if (params.relativePath === "src" && params.shallow === false) {
+            return subFullDeferred.promise;
+          }
+          return { workspaceId: params.workspaceId, rootPath: "/ws/fail", relativePath: params.relativePath ?? "", entries: [], truncated: false };
+        },
+      });
+
+      const detail = { id: "ws-fail", name: "ws-fail", rootPath: "/ws/fail", rootMissing: false, repos: [] };
+      const render = () => {
+        mod.__beginRender();
+        const tree = mod.WorkspaceFilesPane({
+          active: true,
+          detail,
+          focusDocsSeq: 0,
+          refreshSignal: 0,
+          onGoRebindRoot() {},
+          onUnregister() {},
+          onWorkspaceChanged() {},
+        });
+        mod.__flushEffects();
+        return tree;
+      };
+
+      // Part A (BULL/B-09 & BEAR/B-1): Root Phase 2 rejects -> calculating text MUST disappear & Phase 1 entries remain!
+      render();
+      await new Promise((r) => setTimeout(r, 15));
+      const failedTree = render();
+      const failedText = collectText(failedTree).join(" ");
+      assert.match(failedText, /README\.md/, "Phase 1 entries must stay visible when Phase 2 fails");
+      assert.doesNotMatch(failedText, /计算中/, "calculating state must NOT stay stuck after Phase 2 fails");
+      assert.match(failedText, /暂不可用/, "should surface unavailable status cue when Phase 2 fails");
+
+      // Part B (BULL/B-08): Expand 'src' -> shallow first, then bounded Phase 2 enriches 'src/a.ts' with gitStatus M & 'src/nested' with real size!
+      const srcRow = findTreeItem(failedTree, "src");
+      assert.ok(srcRow, "expected 'src' directory treeitem");
+      const srcBtn = findClickable(srcRow);
+      assert.ok(srcBtn, "expected clickable expand control for 'src'");
+      srcBtn.props.onClick({ stopPropagation() {} });
+      await new Promise((r) => setTimeout(r, 15));
+      const shallowSubTree = render();
+      const shallowSubText = collectText(shallowSubTree).join(" ");
+      assert.match(shallowSubText, /a\.ts/, "shallow subdir expand must show a.ts immediately");
+      assert.ok(
+        calls.some((c) => c.params.relativePath === "src" && c.params.shallow === false),
+        "expanding subdir must schedule background Phase 2 shallow=false for that subtree",
+      );
+
+      subFullDeferred.resolve({
+        workspaceId: "ws-fail",
+        rootPath: "/ws/fail",
+        relativePath: "src",
+        entries: [
+          { name: "nested", relativePath: "src/nested", kind: "dir", size: 2048, mtime: "2026-12-23T00:00:00Z" },
+          { name: "a.ts", relativePath: "src/a.ts", kind: "file", size: 64, mtime: "2026-12-23T00:00:00Z", gitStatus: "M" },
+        ],
+        statsPending: false,
+        truncated: false,
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      const fullSubTree = render();
+      const fullSubText = collectText(fullSubTree).join(" ");
+      assert.match(fullSubText, /2\.0 KB|2 KB/, "expanded subdir nested folder must receive computed size");
+      assert.match(fullSubText, /\bM\b/, "expanded subdir modified file must receive Git M marker");
+    } finally {
+      mod.__reset();
+      globalThis.window = prevWindow;
+    }
+  });
+
+  it("BULL/B-10: consumes hidden-period dirty events and reconnects that arrived while initial workspaces.list was still in flight", async () => {
+    const mod = await loadLibraryAppHarness();
+    mod.__reset();
+    mod.__clearState();
+
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    globalThis.window = {
+      location: { hash: "", pathname: "/", search: "" },
+      history: { replaceState() {} },
+      addEventListener() {},
+      removeEventListener() {},
+      setTimeout,
+      clearTimeout,
+    };
+    globalThis.document = {
+      hidden: false,
+      documentElement: { lang: "zh-CN", dataset: {} },
+      addEventListener() {},
+      removeEventListener() {},
+    };
+
+    try {
+      const firstListDeferred = createDeferred();
+      let listCalls = 0;
+      mod.__setBridge({
+        invoke: async (method) => {
+          if (method === "workspaces.list") {
+            listCalls += 1;
+            if (listCalls === 1) return firstListDeferred.promise;
+            return {
+              workspaces: [{ id: "ws-fresh", name: "Fresh WS", rootPath: "/ws/fresh", userTags: [], repos: [] }],
+              issues: [],
+            };
+          }
+          if (method === "workspaces.get") {
+            return { id: "ws-fresh", name: "Fresh WS", rootPath: "/ws/fresh", userTags: [], repos: [], rootMissing: false };
+          }
+          return {};
+        },
+      });
+
+      const render = () => {
+        mod.__beginRender();
+        const tree = mod.LibraryApp();
+        mod.__flushEffects();
+        return tree;
+      };
+
+      // 1. Initial workspaces.list hangs -> hide -> workspace change -> return visible BEFORE initial list settles!
+      render();
+      assert.equal(listCalls, 1);
+      mod.__emitEvent("shell.visibility", { visible: false });
+      mod.__emitEvent("opendata.changed", { kind: "workspace" });
+      mod.__emitEvent("shell.visibility", { visible: true });
+
+      // 2. Now initial workspaces.list settles -> MUST automatically consume pending hidden dirty flag with 1 merged refetch!
+      firstListDeferred.resolve({
+        workspaces: [{ id: "ws-old", name: "Old WS", rootPath: "/ws/old", userTags: [], repos: [] }],
+        issues: [],
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(listCalls, 2, "initial load settling while visible with hidden dirty flag must trigger 1 catch-up refresh");
+
+      // 3. Sub-case: initial workspaces.list FAILS while hidden reconnect happened -> must STILL recover once visible!
+      mod.__reset();
+      mod.__clearState();
+      const failingFirst = createDeferred();
+      let failCaseCalls = 0;
+      mod.__setBridge({
+        invoke: async (method) => {
+          if (method === "workspaces.list") {
+            failCaseCalls += 1;
+            if (failCaseCalls === 1) return failingFirst.promise;
+            return { workspaces: [], issues: [] };
+          }
+          return {};
+        },
+      });
+      render();
+      assert.equal(failCaseCalls, 1);
+      mod.__emitEvent("shell.visibility", { visible: false });
+      mod.__emitEvent("throne.reconnected", {});
+      mod.__emitEvent("shell.visibility", { visible: true });
+      failingFirst.reject(new Error("initial daemon disconnected"));
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(failCaseCalls, 2, "failed initial load followed by hidden reconnect must auto-recover on settle");
+    } finally {
+      mod.__reset();
+      mod.__clearState();
+      globalThis.window = prevWindow;
+      globalThis.document = prevDocument;
+    }
+  });
 });

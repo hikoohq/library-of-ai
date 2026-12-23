@@ -634,8 +634,7 @@ export class Workspaces {
         result = await this.host.callCapability<SessionsActiveInWorkspacesResult>('harness.runtime', 'sessions.activeInWorkspaces', { workspaceIds });
       } catch (error) {
         if (!(isVortexError(error) && error.code === 'NOT_SUPPORTED') &&
-          !(error instanceof Error && (error.message === 'Method is not declared by this capability.' ||
-            error.message === 'Unexpected capability: sessions.activeInWorkspaces')))
+          !(error instanceof Error && error.message === 'Method is not declared by this capability.'))
           continue;
       }
       if (result?.workspaces) {

@@ -360,11 +360,16 @@ export function LibraryApp() {
         }
       } catch (err) {
         if (seq !== refreshSeqRef.current) return;
+        loadedOnceRef.current = true;
         setListLoading(false);
         setLoadedOnce(true);
         const message = errorText(err);
         setStatus(message, true);
         toast.push({ tone: "error", text: message });
+      } finally {
+        if (seq === refreshSeqRef.current && visibleRef.current) {
+          flushHiddenDirtyRef.current(false);
+        }
       }
     },
     [bridge, setStatus, show, toast],
@@ -428,6 +433,8 @@ export function LibraryApp() {
     },
     [historianEnabled],
   );
+  const flushHiddenDirtyRef = useRef(flushHiddenDirty);
+  flushHiddenDirtyRef.current = flushHiddenDirty;
 
   useEffect(() => {
     if (typeof document === "undefined") return;

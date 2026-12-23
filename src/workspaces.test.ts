@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { DETAIL_CODES, failedPrecondition, HISTORIAN_COMING_SOON_CODE, isVortexError, notFound, notSupported, unavailable, type CoreIdentityItem, type HistorianJobSnapshot, type IdentitiesListResult, type PluginHostBridge, type RpcCallContext, type WorkspacePortRange } from '@hikoo-core/ai-law-contracts';
+import { DETAIL_CODES, failedPrecondition, forbidden, HISTORIAN_COMING_SOON_CODE, isVortexError, notFound, notSupported, unavailable, type CoreIdentityItem, type HistorianJobSnapshot, type IdentitiesListResult, type PluginHostBridge, type RpcCallContext, type WorkspacePortRange } from '@hikoo-core/ai-law-contracts';
 import { appendEvent, createWorkspace, globalKnowledgeDir, readCatalog, readGroup, readResource, readUserTagsFile, readWorkspaceFile, relayThreadPaths, userTagsPath, workspacePaths, writeGlobalHistorianConfig, writeGroup, writeResource, writeWorkspaceFile } from '@hikoo-core/ai-scroll-spec';
 import { PLUGIN_ID, type WorkspaceAdapterCapabilities, type WorkspaceCleanupExecuteResponse, type WorkspaceCleanupInspectResponse, type WorkspaceDetailData, type WorkspaceInspectTargetsResult,
   type WorkspaceFileReadResponse, type WorkspaceFilesListResponse, type WorkspaceFilesTrashResponse, type WorkspaceSessionsListResponse } from './contract.js';
@@ -46,14 +46,14 @@ test('workspace lists use one batch activity lookup and fall back for legacy hos
     await createWorkspace(home, { id, name: id, rootPath, repos: [] });
   }
   const calls: string[] = [];
-  let legacy = true;
+  let batchError: Error | undefined = notSupported('No batch method');
   const byWorkspace = { alpha: [{ cwd: join(base, 'alpha'), recordId: 'active' }], bravo: [], charlie: [] };
   const summary = await activate(t, home, { ...host, async callCapability<T>(capability: string, method: string, params?: Record<string, unknown>) {
     assert.equal(capability, 'harness.runtime');
     calls.push(method);
     if (method === 'sessions.activeInWorkspaces') {
       assert.deepEqual(params, { workspaceIds: ids });
-      if (legacy) throw notSupported('No batch method');
+      if (batchError) throw batchError;
       return { workspaces: byWorkspace } as T;
     }
     assert.equal(method, 'sessions.activeInWorkspace');
@@ -62,12 +62,21 @@ test('workspace lists use one batch activity lookup and fall back for legacy hos
   const before = await summary<{ workspaces: { activeSessionCount: number }[] }>('workspaces.list');
   assert.equal(calls.filter(method => method === 'sessions.activeInWorkspace').length, 3);
   calls.length = 0;
-  legacy = false;
+  batchError = undefined;
   const after = await summary<{ workspaces: { activeSessionCount: number }[] }>('workspaces.list');
   assert.deepEqual(calls, ['sessions.activeInWorkspaces']);
   assert.deepEqual(after, before);
   assert.deepEqual(after.workspaces.map(row => row.activeSessionCount), [1, 0, 0]);
   t.diagnostic('activity RPCs for three workspaces: 3 singles, 1 batch');
+
+  calls.length = 0;
+  batchError = forbidden('Method is not declared by this capability.');
+  assert.deepEqual(await summary('workspaces.list'), before);
+  assert.equal(calls.filter(method => method === 'sessions.activeInWorkspace').length, 3);
+  calls.length = 0;
+  batchError = new Error('Unexpected capability: sessions.activeInWorkspaces');
+  await summary('workspaces.list');
+  assert.deepEqual(calls, ['sessions.activeInWorkspaces']);
 });
 
 test('shallow workspace browsing enumerates one layer without Git and keeps protected paths out', async t => {

@@ -833,6 +833,7 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.files.selectedCount": { "zh-CN": "已选 {count} 项", en: "{count} selected" },
   "library.files.totalSize": { "zh-CN": "总占用 {size}", en: "Total {size}" },
   "library.files.statsPending": { "zh-CN": "大小与 Git 状态计算中…", en: "Calculating size & Git status…" },
+  "library.files.statsUnavailable": { "zh-CN": "大小与 Git 状态暂不可用", en: "Size & Git status unavailable" },
   "library.files.sizeCalculating": { "zh-CN": "计算中…", en: "Calculating…" },
   "library.files.loading": { "zh-CN": "正在读取工作区文件…", en: "Loading workspace files…" },
   "library.files.loadFailed": { "zh-CN": "读取文件目录失败", en: "Failed to load directory" },

@@ -148,7 +148,8 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
 
   const [rootData, setRootData] = useState<(WorkspaceFilesListResponse & { statsPending?: boolean }) | null>(null);
   const [rootLoading, setRootLoading] = useState(false);
-  const [statsLoading, setStatsLoading] = useState(false);
+  const [dirStatsLoading, setDirStatsLoading] = useState<Record<string, boolean>>({});
+  const [rootStatsFailed, setRootStatsFailed] = useState(false);
   const [rootError, setRootError] = useState<unknown>(null);
   const [dirEntries, setDirEntries] = useState<Record<string, WorkspaceFileEntry[]>>({});
   const [dirMeta, setDirMeta] = useState<Record<string, DirectoryListingMeta>>({});
@@ -183,6 +184,10 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   rootDataRef.current = rootData;
   const dirEntriesRef = useRef(dirEntries);
   dirEntriesRef.current = dirEntries;
+  const expandedDirsRef = useRef(expandedDirs);
+  expandedDirsRef.current = expandedDirs;
+  const subdirStatsActiveRef = useRef(0);
+  const subdirStatsQueueRef = useRef<Array<() => void>>([]);
   const activePathRef = useRef(activePath);
   activePathRef.current = activePath;
   const activeDeletedRef = useRef(activeDeleted);
@@ -227,6 +232,26 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
 
   useEffect(() => () => onDirtyChange?.(false, null), [onDirtyChange]);
 
+  const setPathStatsLoading = useCallback((pathKey: string, loading: boolean) => {
+    setDirStatsLoading((prev) => {
+      if (loading) {
+        return prev[pathKey] ? prev : { ...prev, [pathKey]: true };
+      }
+      if (!prev[pathKey]) return prev;
+      const next = { ...prev };
+      delete next[pathKey];
+      return next;
+    });
+  }, []);
+
+  const drainSubdirStatsQueue = useCallback(() => {
+    const MAX_CONCURRENT_SUBDIR_STATS = 3;
+    while (subdirStatsActiveRef.current < MAX_CONCURRENT_SUBDIR_STATS && subdirStatsQueueRef.current.length > 0) {
+      const next = subdirStatsQueueRef.current.shift();
+      if (next) next();
+    }
+  }, []);
+
   const loadDirectory = useCallback(
     async (
       workspaceId: string,
@@ -238,8 +263,10 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       const seq = isRoot ? ++listSeqRef.current : listSeqRef.current;
       const useShallow = opts.shallow ?? !opts.onlyChanged;
       if (isRoot) {
+        subdirStatsQueueRef.current = [];
         setRootLoading(true);
-        setStatsLoading(false);
+        setDirStatsLoading({});
+        setRootStatsFailed(false);
         setRootError(null);
       } else {
         setLoadingDirs((prev) => ({ ...prev, [relativePath]: true }));
@@ -265,7 +292,8 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
           setDirEntries((prev) => ({ ...prev, "": res.entries }));
           setDirMeta((prev) => ({ ...prev, "": meta }));
           if (useShallow && !opts.onlyChanged && res.statsPending) {
-            setStatsLoading(true);
+            setPathStatsLoading("", true);
+            setRootStatsFailed(false);
             void bridge
               .invoke<WorkspaceFilesListResponse & { statsPending?: boolean }>("workspaces.files.list", {
                 workspaceId,
@@ -279,22 +307,77 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                   hiddenCount: fullRes.hiddenCount ?? 0,
                   truncated: Boolean(fullRes.truncated),
                 };
-                setRootData(fullRes);
+                setRootStatsFailed(false);
+                setRootData({ ...fullRes, statsPending: false });
                 setDirEntries((prev) => ({ ...prev, "": fullRes.entries }));
                 setDirMeta((prev) => ({ ...prev, "": fullMeta }));
               })
               .catch(() => {
-                // Preserve Phase 1 shallow directory entries if background stats supplement fails.
+                // Preserve Phase 1 shallow directory entries and exit calculating state cleanly on Phase 2 failure.
+                if (seq === listSeqRef.current && detailIdRef.current === workspaceId) {
+                  setRootStatsFailed(true);
+                  setRootData((prev) => (prev ? { ...prev, statsPending: false } : prev));
+                }
               })
               .finally(() => {
                 if (seq === listSeqRef.current && detailIdRef.current === workspaceId) {
-                  setStatsLoading(false);
+                  setPathStatsLoading("", false);
                 }
               });
           }
         } else {
           setDirEntries((prev) => ({ ...prev, [relativePath]: res.entries }));
           setDirMeta((prev) => ({ ...prev, [relativePath]: meta }));
+          if (useShallow && !opts.onlyChanged && res.statsPending) {
+            const runSubdirPhase2 = () => {
+              if (
+                seq !== listSeqRef.current ||
+                detailIdRef.current !== workspaceId ||
+                !expandedDirsRef.current[relativePath]
+              ) {
+                setPathStatsLoading(relativePath, false);
+                drainSubdirStatsQueue();
+                return;
+              }
+              subdirStatsActiveRef.current += 1;
+              void bridge
+                .invoke<WorkspaceFilesListResponse & { statsPending?: boolean }>("workspaces.files.list", {
+                  workspaceId,
+                  relativePath,
+                  showHidden: opts.showHidden,
+                  onlyChanged: false,
+                  shallow: false,
+                })
+                .then((fullSub) => {
+                  if (
+                    seq !== listSeqRef.current ||
+                    detailIdRef.current !== workspaceId ||
+                    !expandedDirsRef.current[relativePath]
+                  ) {
+                    return;
+                  }
+                  const fullSubMeta: DirectoryListingMeta = {
+                    hiddenCount: fullSub.hiddenCount ?? 0,
+                    truncated: Boolean(fullSub.truncated),
+                  };
+                  setDirEntries((prev) => ({ ...prev, [relativePath]: fullSub.entries }));
+                  setDirMeta((prev) => ({ ...prev, [relativePath]: fullSubMeta }));
+                })
+                .catch(() => {
+                  // Keep Phase 1 direct entries intact if subtree Git/size enrichment fails.
+                })
+                .finally(() => {
+                  subdirStatsActiveRef.current = Math.max(0, subdirStatsActiveRef.current - 1);
+                  if (seq === listSeqRef.current && detailIdRef.current === workspaceId) {
+                    setPathStatsLoading(relativePath, false);
+                  }
+                  drainSubdirStatsQueue();
+                });
+            };
+            setPathStatsLoading(relativePath, true);
+            subdirStatsQueueRef.current.push(runSubdirPhase2);
+            drainSubdirStatsQueue();
+          }
         }
         onStatus?.("", false);
         return res;
@@ -326,7 +409,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         }
       }
     },
-    [bridge, onStatus, toast],
+    [bridge, drainSubdirStatsQueue, onStatus, setPathStatsLoading, toast],
   );
 
   const openFile = useCallback(
@@ -554,10 +637,13 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     listSeqRef.current += 1;
     readSeqRef.current += 1;
     pendingRefreshRef.current = false;
+    subdirStatsQueueRef.current = [];
+    expandedDirsRef.current = {};
     setOnlyChanged(false);
     setShowHidden(false);
     setRootData(null);
-    setStatsLoading(false);
+    setDirStatsLoading({});
+    setRootStatsFailed(false);
     setRootError(null);
     setDirEntries({});
     setDirMeta({});
@@ -608,6 +694,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       setOnlyChanged(false);
       const res = await loadDirectory(detail.id, "", { showHidden, onlyChanged: false });
       if (res?.hasDocsDir) {
+        expandedDirsRef.current = { ...expandedDirsRef.current, docs: true };
         setExpandedDirs((prev) => ({ ...prev, docs: true }));
         await loadDirectory(detail.id, "docs", { showHidden, onlyChanged: false });
         window.requestAnimationFrame(() => {
@@ -638,6 +725,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       setOnlyChanged(false);
       await loadDirectory(detail.id, "", { showHidden, onlyChanged: false });
     }
+    expandedDirsRef.current = { ...expandedDirsRef.current, docs: true };
     setExpandedDirs((prev) => ({ ...prev, docs: true }));
     await loadDirectory(detail.id, "docs", { showHidden, onlyChanged: false });
     window.requestAnimationFrame(() => {
@@ -650,9 +738,12 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   const handleToggleDir = (entry: WorkspaceFileEntry) => {
     const path = entry.relativePath;
     const nextOpen = !expandedDirs[path];
+    expandedDirsRef.current = { ...expandedDirsRef.current, [path]: nextOpen };
     setExpandedDirs((prev) => ({ ...prev, [path]: nextOpen }));
     if (nextOpen && !dirEntries[path]) {
       void loadDirectory(detail.id, path, { showHidden, onlyChanged: false });
+    } else if (!nextOpen) {
+      setPathStatsLoading(path, false);
     }
   };
 
@@ -946,11 +1037,11 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
               : undefined;
       const repoInfo = repoSummaryByPath.get(entry.relativePath);
       const isPendingDirSize = isDir && entry.size === 0 && Boolean(entry.sizePartial);
-      const isRootStatsPending = Boolean(statsLoading || rootData?.statsPending);
+      const isParentStatsLoading = Boolean(dirStatsLoading[parentPath]);
       const displaySize = isDeleted
         ? ""
         : isPendingDirSize
-          ? (parentPath === "" && isRootStatsPending ? t("library.files.sizeCalculating", "计算中…") : "")
+          ? (isParentStatsLoading ? t("library.files.sizeCalculating", "计算中…") : "")
           : formatByteSize(entry.size, entry.sizePartial);
       const { fileName, dirPath } = onlyChanged
         ? splitEntryPath(entry.relativePath)
@@ -1151,7 +1242,8 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   }
 
   const rootEntries = dirEntries[""] ?? [];
-  const rootStatsPending = Boolean(!onlyChanged && (statsLoading || rootData?.statsPending));
+  const rootStatsPending = Boolean(!onlyChanged && dirStatsLoading[""]);
+  const showRootStatsUnavailable = Boolean(!onlyChanged && !rootStatsPending && rootStatsFailed);
   const totalBytesText =
     rootData?.totalBytes !== undefined ? formatByteSize(rootData.totalBytes, rootData.totalBytesPartial) : "";
   const roSpec = readonlyLabelSpec(fileData?.readonlyReason, fileData?.kind);
@@ -1180,6 +1272,10 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
           ) : rootStatsPending ? (
             <span className="library-files-total-pill sp-meta" data-stats-pending="true">
               {t("library.files.statsPending", "大小与 Git 状态计算中…")}
+            </span>
+          ) : showRootStatsUnavailable ? (
+            <span className="library-files-total-pill sp-meta" data-stats-failed="true">
+              {t("library.files.statsUnavailable", "大小与 Git 状态暂不可用")}
             </span>
           ) : null}
         </div>
