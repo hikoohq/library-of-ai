@@ -8,6 +8,7 @@ import {
   Notice,
   PaperSegmented,
   Select,
+  StatusBadge,
   focusFormField,
   useUiLocale,
   type PaperSegmentedOption,
@@ -18,9 +19,11 @@ import type {
   SandboxEgressMode,
   SandboxFileScope,
   SandboxLocalPortMode,
+  SandboxSeatCoverageReasonCode,
   WorkspaceDetailData,
   WorkspaceSandboxDraft,
   WorkspaceSandboxInspect,
+  WorkspaceSandboxSeatCoverageItem,
 } from "../library-types.js";
 
 export const MAX_EXTRA_WRITE_PATHS = 32;
@@ -68,6 +71,42 @@ function parseDomainInputs(raw: string): string[] {
     if (out.length >= MAX_ALLOWED_DOMAINS) break;
   }
   return out;
+}
+
+function seatCoverageReasonText(reasonCode: SandboxSeatCoverageReasonCode): string {
+  switch (reasonCode) {
+    case "enforced":
+      return t("library.sandbox.coverageReason.enforced", "已接入工作区写边界约束");
+    case "desktop_app":
+      return t("library.sandbox.coverageReason.desktop_app", "桌面应用引擎（不受写边界约束）");
+    case "adapter_unadapted":
+      return t("library.sandbox.coverageReason.adapter_unadapted", "适配器未接入写边界（嵌套沙箱豁免或未适配）");
+    case "platform_unsupported":
+      return t("library.sandbox.coverageReason.platform_unsupported", "当前系统平台不支持内核写边界");
+    case "full_machine":
+      return t("library.sandbox.coverageReason.full_machine", "当前策略已放开整机文件写入");
+    case "unresolved":
+    default:
+      return t("library.sandbox.coverageReason.unresolved", "引擎状态待解析（按未受保护计）");
+  }
+}
+
+function summarizeSeatCoverage(items: readonly WorkspaceSandboxSeatCoverageItem[]) {
+  const total = items.length;
+  let protectedCount = 0;
+  for (const item of items) {
+    if (item.writeBoundaryProtected) protectedCount += 1;
+  }
+  const unprotectedCount = total - protectedCount;
+  const state: "empty" | "all-protected" | "partial" | "none-protected" =
+    total === 0
+      ? "empty"
+      : unprotectedCount === 0
+        ? "all-protected"
+        : protectedCount === 0
+          ? "none-protected"
+          : "partial";
+  return { total, protectedCount, unprotectedCount, state };
 }
 
 export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
@@ -212,6 +251,8 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
 
   const defaultPaths = sandboxInspect?.defaultWritePaths ?? [];
   const cachePaths = sandboxInspect?.cacheWritePaths ?? [];
+  const seatCoverage = sandboxInspect?.seatCoverage ?? [];
+  const coverageSummary = useMemo(() => summarizeSeatCoverage(seatCoverage), [seatCoverage]);
 
   const innerContent = detail.rootMissing ? (
     <Notice
@@ -223,7 +264,7 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
       <p className="library-sandbox-honest-note">
         {t(
           "library.sandbox.honestShortNote",
-          "默认保护自动运行的项目组；多身份接力与 CLI 组默认自由运行，可按需勾选隔离。",
+          "文件写边界仅对已适配的托管 CLI 生效（桌面应用与未适配引擎不在此列）；端口与外网策略仍按设置生效。",
         )}
       </p>
 
@@ -239,6 +280,95 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
                 )
           }
         />
+      )}
+
+      {coverageSummary.total > 0 && (
+        <div
+          className="library-sandbox-coverage"
+          data-sandbox-coverage=""
+          data-sandbox-coverage-state={coverageSummary.state}
+        >
+          <div className="library-sandbox-coverage-head">
+            <span className="library-sandbox-coverage-title">
+              {t("library.sandbox.coverageTitle", "成员写边界覆盖实况")}
+            </span>
+            <StatusBadge tone={coverageSummary.state === "all-protected" ? "ok" : "waiting"}>
+              {coverageSummary.state === "all-protected"
+                ? t("library.sandbox.coverageSummaryAll", "全部 {total} 位成员受写边界保护", {
+                    total: coverageSummary.total,
+                  })
+                : coverageSummary.state === "none-protected"
+                  ? t("library.sandbox.coverageSummaryNone", "0 / {total} 位受文件写边界保护", {
+                      total: coverageSummary.total,
+                    })
+                  : t(
+                      "library.sandbox.coverageSummaryPartial",
+                      "{protected} / {total} 位受写边界保护（{unprotected} 位未受保护）",
+                      {
+                        protected: coverageSummary.protectedCount,
+                        total: coverageSummary.total,
+                        unprotected: coverageSummary.unprotectedCount,
+                      },
+                    )}
+            </StatusBadge>
+          </div>
+
+          {coverageSummary.unprotectedCount > 0 && (
+            <Notice
+              tone="warn"
+              quiet
+              text={
+                coverageSummary.state === "none-protected"
+                  ? t(
+                      "library.sandbox.coverageAllUnprotectedWarn",
+                      "本工作区当前全部 {total} 位成员均未受文件写边界约束，请勿将其视为已启用文件隔离。",
+                      { total: coverageSummary.total },
+                    )
+                  : t(
+                      "library.sandbox.coveragePartialWarn",
+                      "本工作区有 {unprotected} 位成员未受文件写边界约束（如桌面应用或未适配引擎），不会对其宣称或施加内核写隔离。",
+                      { unprotected: coverageSummary.unprotectedCount },
+                    )
+              }
+            />
+          )}
+
+          <div className="library-sandbox-coverage-list" role="list">
+            {seatCoverage.map((seat) => (
+              <div
+                key={seat.memberId}
+                role="listitem"
+                className="library-sandbox-coverage-row"
+                data-sandbox-seat={seat.memberId}
+                data-protected={seat.writeBoundaryProtected ? "true" : "false"}
+                data-reason={seat.reasonCode}
+              >
+                <div className="library-sandbox-coverage-seat">
+                  <div className="library-sandbox-coverage-seat-main">
+                    <span className="library-sandbox-coverage-name">{seat.memberName}</span>
+                    {seat.readOnly && (
+                      <span className="library-sandbox-coverage-ro">
+                        {t("library.sandbox.coverageReadOnlyTag", "只读")}
+                      </span>
+                    )}
+                    <span className="library-sandbox-coverage-engine sp-mono">{seat.engineLabel}</span>
+                  </div>
+                  <span className="library-sandbox-coverage-reason">
+                    {seatCoverageReasonText(seat.reasonCode)}
+                  </span>
+                </div>
+                <StatusBadge
+                  className="library-sandbox-coverage-badge"
+                  tone={seat.writeBoundaryProtected ? "ok" : "waiting"}
+                >
+                  {seat.writeBoundaryProtected
+                    ? t("library.sandbox.coverageProtectedBadge", "写边界已保护")
+                    : t("library.sandbox.coverageUnprotectedBadge", "未受写边界保护")}
+                </StatusBadge>
+              </div>
+            ))}
+          </div>
+        </div>
       )}
 
       {/* Lock 1: File Scope */}

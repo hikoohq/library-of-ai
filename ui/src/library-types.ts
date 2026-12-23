@@ -228,6 +228,25 @@ export interface WorkspaceExternalWorktree {
   path: string;
 }
 
+export type SandboxSeatCoverageReasonCode =
+  | "enforced"
+  | "desktop_app"
+  | "adapter_unadapted"
+  | "platform_unsupported"
+  | "full_machine"
+  | "unresolved";
+
+export interface WorkspaceSandboxSeatCoverageItem {
+  memberId: string;
+  memberName: string;
+  engineLabel: string;
+  targetId?: string;
+  kind: "cli" | "desktop" | "unknown";
+  readOnly?: boolean;
+  writeBoundaryProtected: boolean;
+  reasonCode: SandboxSeatCoverageReasonCode;
+}
+
 export interface WorkspaceSandboxInspect {
   supported: boolean;
   platform?: string;
@@ -242,6 +261,7 @@ export interface WorkspaceSandboxInspect {
   extraWritePaths: string[];
   cacheWritePaths: string[];
   reason?: string;
+  seatCoverage?: WorkspaceSandboxSeatCoverageItem[];
 }
 
 export interface WorkspaceArtifactsInspect {

@@ -115,6 +115,27 @@ export interface ArtifactCategory {
   items: ArtifactItem[];
 }
 
+export type WorkspaceSandboxInspect = NonNullable<WorkspaceFile['sandbox']> & {
+  supported: boolean;
+  platform: NodeJS.Platform;
+  proxyEnforced: boolean;
+  enabled: boolean;
+  defaultWritePaths: string[];
+  extraWritePaths: string[];
+  cacheWritePaths: string[];
+  reason?: string;
+  seatCoverage?: Array<{
+    memberId: string;
+    memberName: string;
+    engineLabel: string;
+    targetId?: string;
+    kind: 'cli' | 'desktop' | 'unknown';
+    readOnly?: boolean;
+    writeBoundaryProtected: boolean;
+    reasonCode: 'enforced' | 'desktop_app' | 'adapter_unadapted' | 'platform_unsupported' | 'full_machine' | 'unresolved';
+  }>;
+};
+
 export interface WorkspaceArtifactsInspect {
   workspaceId: string;
   categories: ArtifactCategory[];
@@ -123,16 +144,7 @@ export interface WorkspaceArtifactsInspect {
   groupCompleted: boolean;
   tmpLink: { path: string; exists: boolean; valid: boolean; target?: string };
   externWorktrees: { repoId: string; branch?: string; path: string }[];
-  sandbox: NonNullable<WorkspaceFile['sandbox']> & {
-    supported: boolean;
-    platform: NodeJS.Platform;
-    proxyEnforced: boolean;
-    enabled: boolean;
-    defaultWritePaths: string[];
-    extraWritePaths: string[];
-    cacheWritePaths: string[];
-    reason?: string;
-  };
+  sandbox: WorkspaceSandboxInspect;
 }
 
 export type ArtifactSkipKind = 'protected' | 'in_use' | 'permission' | 'failed';

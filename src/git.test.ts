@@ -6,10 +6,66 @@ import { test, type TestContext } from 'node:test';
 import { isVortexError } from '@hikoo-core/ai-law-contracts';
 import { worktreePath } from '@hikoo-core/ai-scroll-spec';
 import { runProcess, type ProcessResult, type RunProcessOptions } from '@hikoo-core/ai-tide-core';
-import { git, hasLinkedWorktree, inspectLinkedWorktree, listWorktrees, normalizeClonePaths, removeWorktree, scanWorktreePaths } from './git.js';
+import { createWorktree, git, hasLinkedWorktree, inspectLinkedWorktree, listWorktrees, normalizeClonePaths, removeWorktree, scanWorktreePaths } from './git.js';
 import { readFile } from 'node:fs/promises';
 
 const missingDevDir = 'xcrun: error: missing DEVELOPER_DIR path';
+
+test('worktree add gives a slow checkout ten minutes and rolls back a partially registered checkout', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'library-worktree-rollback-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const repo = { id: 'repo', path: join(root, 'source') };
+  await mkdir(repo.path);
+  await git(repo.path, ['init', '-q']);
+  await git(repo.path, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    'commit', '--allow-empty', '-qm', 'fixture']);
+  await git(repo.path, ['branch', 'feature']);
+  const target = worktreePath(root, 'member', repo.id);
+  let timeout: number | undefined;
+  const run: typeof runProcess = async (command, args = [], options) => {
+    const result = await runProcess(command, args, options);
+    if (args.includes('worktree') && args.includes('add')) {
+      assert.equal(result.code, 0, result.stderr);
+      timeout = options?.timeoutMs;
+      await writeFile(join(target, 'partial'), 'checkout material');
+      return { ...result, timedOut: true };
+    }
+    return result;
+  };
+  await assert.rejects(createWorktree(root, repo, 'member', 'feature', undefined, { forceCopy: true, run }),
+    { code: 'FAILED_PRECONDITION' });
+  assert.equal(timeout, 600_000);
+  await assert.rejects(readFile(join(target, 'partial')), { code: 'ENOENT' });
+  assert.ok(!(await git(repo.path, ['worktree', 'list', '--porcelain'])).includes('refs/heads/feature'));
+  const retry = await createWorktree(root, repo, 'member', 'feature', undefined, { forceCopy: true });
+  assert.equal(retry.path, target);
+});
+
+test('worktree rollback preserves a pre-existing destination and removes its own half-created directory', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'library-worktree-partial-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const repo = { id: 'repo', path: join(root, 'source') };
+  await mkdir(repo.path);
+  await git(repo.path, ['init', '-q']);
+  await git(repo.path, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    'commit', '--allow-empty', '-qm', 'fixture']);
+  await git(repo.path, ['branch', 'feature']);
+  const existing = worktreePath(root, 'existing', repo.id), partial = worktreePath(root, 'member', repo.id);
+  await mkdir(existing, { recursive: true });
+  await writeFile(join(existing, 'user.txt'), 'keep');
+  const run: typeof runProcess = async (command, args = [], options) => {
+    if (!(args.includes('worktree') && args.includes('add'))) return runProcess(command, args, options);
+    assert.equal(options?.timeoutMs, 30);
+    await writeFile(join(partial, 'partial'), 'checkout material');
+    return { code: null, signal: null, stdout: '', stderr: '', timedOut: true };
+  };
+  const options = { forceCopy: true, run, worktreeTimeoutMs: 30 };
+  await assert.rejects(createWorktree(root, repo, 'existing', 'feature', undefined, options),
+    { details: { code: 'WORKTREE_DIR_EXISTS' } });
+  await assert.rejects(createWorktree(root, repo, 'member', 'feature', undefined, options), { code: 'FAILED_PRECONDITION' });
+  assert.equal(await readFile(join(existing, 'user.txt'), 'utf8'), 'keep');
+  await assert.rejects(readdir(partial), { code: 'ENOENT' });
+});
 
 test('one rev-parse validates a linked worktree and reads its branch', async t => {
   const base = await mkdtemp(join(tmpdir(), 'library-git-trace-'));

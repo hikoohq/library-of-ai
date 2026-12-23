@@ -1,10 +1,11 @@
-import { lstat, mkdir, readdir, realpath, rmdir, stat } from 'node:fs/promises';
+import { lstat, mkdir, readdir, realpath, rm, rmdir, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { failedPrecondition, invalidArgument, isVortexError, notFound } from '@hikoo-core/ai-law-contracts';
-import { isExecutableFile, runProcess, type RunProcessOptions } from '@hikoo-core/ai-tide-core';
+import { isExecutableFile, isPathWithin, runProcess, type RunProcessOptions } from '@hikoo-core/ai-tide-core';
 import { SUBAGENT_WORKTREE_PREFIX, worktreePath, workspacePaths, type WorkspaceRepo } from '@hikoo-core/ai-scroll-spec';
 import { cowClone, FORCE_COPY_REASON, inspectSourceSymlinks, preflightCow, type CowMechanism, type CowRuntime, type CowStrategy } from './cow.js';
 import { absent, checkCloneTargetPath, id, inside, invalidClonePath, isId, text } from './paths.js';
+import { localEntry, sameFile } from './artifact-move.js';
 import { cloneWorktreeFiles, completeGitPaths, GIT_PATH_LIMIT, planWorktreeFiles, type WorktreeSourceCloneSummary } from './worktree-cow.js';
 import type { Worktree, WorktreeCloneSummary } from './contract.js';
 export type { Worktree, WorktreeCloneSummary };
@@ -279,9 +280,10 @@ export async function createWorktree(
   memberId: unknown,
   branchValue: unknown,
   clonePathsValue?: unknown,
-  cowRuntime: CowRuntime & { forbiddenSymlinkRoots?: readonly string[] } = {},
+  cowRuntime: CowRuntime & { forbiddenSymlinkRoots?: readonly string[]; worktreeTimeoutMs?: number } = {},
 ): Promise<{ path: string; sourceCloned?: WorktreeSourceCloneSummary; cloned?: WorktreeCloneSummary }> {
-  const path = worktreePath(root, id(memberId), repo.id), branch = text(branchValue, 'branch');
+  const rootReal = await realpath(root);
+  const path = worktreePath(rootReal, id(memberId), repo.id), branch = text(branchValue, 'branch');
   const clonePaths = normalizeClonePaths(clonePathsValue);
   await git(repo.path, ['check-ref-format', '--branch', branch]);
   await git(repo.path, ['show-ref', '--verify', '--', 'refs/heads/' + branch]);
@@ -294,19 +296,36 @@ export async function createWorktree(
       );
     }
   }
-  await mkdir(dirname(path), { recursive: true });
-  try { await lstat(path); throw invalidArgument('没能创建工作区副本，目标目录已存在。请换一个空目录或清理后再试。', { code: 'WORKTREE_DIR_EXISTS' }); } catch (e) { if (!absent(e)) throw e; }
+  const parent = dirname(path);
+  for (const directory of [dirname(parent), parent]) {
+    await mkdir(directory).catch(error => { if (error.code !== 'EEXIST') throw error; });
+    if (!(await localEntry(directory))?.isDirectory()) throw failedPrecondition('工作树父目录已变更。');
+  }
+  const parentIdentity = await localEntry(parent);
+  if (!parentIdentity?.isDirectory() || !isPathWithin(rootReal, parent)) {
+    throw failedPrecondition('工作树父目录已变更或位于工作区之外。');
+  }
+  const existing = () => invalidArgument('没能创建工作区副本，目标目录已存在。请换一个空目录或清理后再试。',
+    { code: 'WORKTREE_DIR_EXISTS' });
+  if (await lstat(path).catch(error => { if (!absent(error)) throw error; })) throw existing();
   const sourcePlan = await planSourceCheckout(repo.path, dirname(path), branch, cowRuntime);
   const checkoutArgs = 'cowFiles' in sourcePlan ? ['--no-checkout'] : [];
-  await git(repo.path, ['worktree', 'add', ...checkoutArgs, '--', path, branch]);
+  if (!sameFile(await localEntry(parent), parentIdentity)) throw failedPrecondition('工作树父目录已变更。');
+  await mkdir(path).catch(error => { throw error.code === 'EEXIST' ? existing() : error; });
+  const claimed = await localEntry(path);
+  if (!claimed?.isDirectory()) throw failedPrecondition('工作树目录已变更。');
+  const stillOwned = async () => sameFile(await localEntry(parent), parentIdentity) && sameFile(await localEntry(path), claimed);
 
   try {
+    await git(repo.path, ['worktree', 'add', ...checkoutArgs, '--', path, branch], {
+      run: cowRuntime.run, timeoutMs: cowRuntime.worktreeTimeoutMs ?? 600_000,
+    });
+    if (!await stillOwned()) throw failedPrecondition('工作树目录已变更。');
     const sourceCloned = await materializeSources(path, sourcePlan, cowRuntime.run ?? runProcess);
     if (!clonePaths.length) return { path, sourceCloned };
 
     const repoReal = await realpath(repo.path);
     const treeReal = await realpath(path);
-    const rootReal = await realpath(root);
     const memberReal = dirname(treeReal);
     const allowedSymlinkRoot = inside(rootReal, memberReal) ? dirname(repoReal) : undefined;
     const forbiddenRoots = [workspacePaths(rootReal).hikoo, ...(cowRuntime.forbiddenSymlinkRoots ?? [])];
@@ -347,10 +366,12 @@ export async function createWorktree(
     };
   } catch (error) {
     try {
-      await git(repo.path, ['worktree', 'remove', '--force', '--', path]);
-    } catch {
-      // Best-effort cleanup of the newly created worktree; rethrow the original error.
-    }
+      if (await stillOwned()) {
+        await git(repo.path, ['worktree', 'remove', '--force', '--', path]).catch(() => undefined);
+        if (await stillOwned()) await rm(path, { recursive: true, force: true });
+      }
+    } catch { /* Preserve the checkout failure. */ }
+    await git(repo.path, ['worktree', 'prune']).catch(() => undefined);
     throw error;
   }
 }

@@ -8,7 +8,8 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
 import type { PluginHostBridge, RpcCallContext } from '@hikoo-core/ai-law-contracts';
 import { acquireWorkspaceArtifactLock, createWorkspace, ensureWorkspaceTmpLink, inspectWorkspaceTmpLink, readWorkspaceFile,
-  relayThreadPaths, workspacePaths, workspaceQuarantineName, workspaceTmpLinkBase, writeWorkspaceFile, type WorkspaceOwnership, type WorkspaceRepo } from '@hikoo-core/ai-scroll-spec';
+  relayThreadPaths, workspacePaths, workspaceQuarantineName, workspaceTmpLinkBase, writeGroup, writeResource, writeWorkspaceFile,
+  type WorkspaceOwnership, type WorkspaceRepo } from '@hikoo-core/ai-scroll-spec';
 import { PLUGIN_ID, type ActiveSession, type WorkspaceArtifactsCleanResult, type WorkspaceArtifactsInspect } from './contract.js';
 import { git } from './git.js';
 import { libraryOfAiPlugin } from './plugin.js';
@@ -19,7 +20,7 @@ const selection = { workspaceId };
 const inspect = 'workspaces.artifacts.inspect', clean = 'workspaces.artifacts.clean';
 const missing = (path: string) => assert.rejects(lstat(path), { code: 'ENOENT' });
 
-async function fixture(t: TestContext, activity: (_capability?: string, _method?: string) => Promise<ActiveSession[]> = async () => []) {
+async function fixture(t: TestContext, activity: (_capability?: string, _method?: string) => Promise<unknown> = async () => []) {
   const base = await realpath(await mkdtemp(join(tmpdir(), 'library-artifacts-')));
   const root = join(base, 'workspace'), home = join(base, 'home');
   await Promise.all([root, home].map(path => mkdir(path)));
@@ -50,6 +51,51 @@ async function initRepo(path: string) {
   await git(path, ['add', 'source.txt']);
   await git(path, ['-c', 'user.name=Sol1', '-c', 'user.email=sol1@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-m', 'Fixture']);
 }
+
+test('artifact inspection reports each bound seat using its registered adapter and effective permission', async t => {
+  const harnesses = [
+    { id: 'sandboxed', name: 'Sandboxed CLI', targetId: 'codex-cli', available: true, granted: true },
+    { id: 'agy', name: 'Antigravity CLI', targetId: 'antigravity-cli', available: true, granted: true },
+    { id: 'desktop', name: 'Desktop', targetId: 'fixture-desktop', available: true, granted: true },
+  ];
+  const adapters = [
+    { targetId: 'codex-cli', kind: 'cli', capabilities: { workspaceSandboxLaunch: true } },
+    { targetId: 'antigravity-cli', kind: 'cli', capabilities: {} },
+    { targetId: 'fixture-desktop', kind: 'desktop', capabilities: {} },
+  ];
+  const f = await fixture(t, async (_capability, method) => method === 'harnesses.list' ? { harnesses, adapters } : []);
+  await f.register();
+  const specVersion = '1';
+  await writeResource(f.home, 'identity', 'readonly', { specVersion, name: 'Legacy reader', harness: 'sandboxed',
+    permissionMode: 'read-only', tools: [] });
+  await writeGroup(f.root, { specVersion, name: 'Mixed group', leadMemberId: 'lead', rules: '', members: [
+    { id: 'lead', name: 'Lead', role: 'lead', harness: 'sandboxed' },
+    { id: 'reader', name: 'Reader', role: 'reader', identity: 'readonly' },
+    { id: 'agy', name: 'Agy', role: 'worker', harness: 'agy' },
+    { id: 'desktop', name: 'Desktop', role: 'worker', harness: 'desktop' },
+    { id: 'missing', name: 'Missing', role: 'worker', harness: 'removed' },
+  ] });
+  const { sandbox } = await f.call<WorkspaceArtifactsInspect>(inspect);
+  const enforced = sandbox.supported ? 'enforced' : 'platform_unsupported';
+  assert.deepEqual(sandbox.seatCoverage, [
+    { memberId: 'lead', memberName: 'Lead', engineLabel: 'Sandboxed CLI', targetId: 'codex-cli', kind: 'cli',
+      writeBoundaryProtected: sandbox.supported, reasonCode: enforced },
+    { memberId: 'reader', memberName: 'Reader', engineLabel: 'Sandboxed CLI', targetId: 'codex-cli', kind: 'cli',
+      readOnly: true, writeBoundaryProtected: sandbox.supported, reasonCode: enforced },
+    { memberId: 'agy', memberName: 'Agy', engineLabel: 'Antigravity CLI', targetId: 'antigravity-cli', kind: 'cli',
+      writeBoundaryProtected: false, reasonCode: 'adapter_unadapted' },
+    { memberId: 'desktop', memberName: 'Desktop', engineLabel: 'Desktop', targetId: 'fixture-desktop', kind: 'desktop',
+      writeBoundaryProtected: false, reasonCode: 'desktop_app' },
+    { memberId: 'missing', memberName: 'Missing', engineLabel: 'removed', kind: 'unknown',
+      writeBoundaryProtected: false, reasonCode: 'unresolved' },
+  ]);
+  const document = await readWorkspaceFile(f.root);
+  await writeWorkspaceFile(f.root, { ...document!, sandbox: { fileScope: 'full-machine' } });
+  const unrestricted = (await f.call<WorkspaceArtifactsInspect>(inspect)).sandbox;
+  assert.equal(unrestricted.enabled, false);
+  assert.equal(unrestricted.seatCoverage?.[0].reasonCode, sandbox.supported ? 'full_machine' : 'platform_unsupported');
+  assert.equal(unrestricted.seatCoverage?.[1].reasonCode, enforced);
+});
 
 test('artifact RPCs return logical totals and reclaim only explicitly selected local entries', async t => {
   const f = await fixture(t);
@@ -309,7 +355,7 @@ test('staged deletion survives an ancestor swap without modifying the external d
   await (await open(lock, 'wx')).close();
 });
 
-test('the first move stays bound when both directory paths are replaced', async t => {
+test('the first move stops when both directory paths are replaced during validation', async t => {
   const f = await fixture(t);
   await f.register();
   const foreign = join(f.base, 'foreign'), foreignTarget = join(f.base, 'foreign-target');
@@ -332,19 +378,13 @@ test('the first move stays bound when both directory paths are replaced', async 
     symlinkSync(foreignTarget, join(quarantine, staging));
   }
 
-  const require = createRequire(import.meta.url);
-  const fs = require('node:fs/promises') as typeof import('node:fs/promises');
-  const childProcess = require('node:child_process') as typeof import('node:child_process');
-  const actualRename = fs.rename, actualSpawn = childProcess.spawn;
-  const override = process.platform === 'darwin'
-    ? t.mock.method(childProcess, 'spawn', (...args: Parameters<typeof actualSpawn>) => {
-      if (args[0] === '/usr/bin/osascript') replacePaths();
-      return actualSpawn(...args);
-    })
-    : t.mock.method(fs, 'rename', async (...args: Parameters<typeof actualRename>) => {
-      if (typeof args[0] === 'string' && args[0].startsWith('/proc/self/fd/')) replacePaths();
-      await actualRename(...args);
-    });
+  const fs = createRequire(import.meta.url)('node:fs/promises') as typeof import('node:fs/promises');
+  const actualRealpath = fs.realpath;
+  let stagingChecks = 0;
+  const override = t.mock.method(fs, 'realpath', async (path: PathLike) => {
+    if (typeof path === 'string' && dirname(path) === quarantine && ++stagingChecks === 2) replacePaths();
+    return actualRealpath(path);
+  });
   syncBuiltinESMExports();
   try {
     const result = await f.call<WorkspaceArtifactsCleanResult>(clean, { ...selection, itemIds: ['runs'] });
@@ -358,10 +398,45 @@ test('the first move stays bound when both directory paths are replaced', async 
   assert.equal(await readFile(targetMarker, 'utf8'), 'outside target');
   assert.deepEqual(readdirSync(foreign), ['same.txt']);
   assert.deepEqual(readdirSync(foreignTarget), ['marker.txt']);
-  assert.deepEqual(readdirSync(heldSource), []);
-  const [staged] = readdirSync(heldStage);
-  assert.ok(staged);
-  assert.equal(await readFile(join(heldStage, staged), 'utf8'), 'workspace file');
+  assert.deepEqual(readdirSync(heldSource), ['same.txt']);
+  assert.deepEqual(readdirSync(heldStage), []);
+  assert.equal(await readFile(join(heldSource, 'same.txt'), 'utf8'), 'workspace file');
+});
+
+test('Windows artifact cleanup tolerates synthesized directory permissions and retries transient rename failures', async t => {
+  const f = await fixture(t);
+  await f.register();
+  const source = join(f.paths.runs, 'cache.txt');
+  await write(source, 'cache');
+  const quarantine = join(f.paths.hikoo, workspaceQuarantineName);
+  const fs = createRequire(import.meta.url)('node:fs/promises') as typeof import('node:fs/promises');
+  const actualRename = fs.rename, actualLstat = fs.lstat;
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  let attempts = 0;
+  const mode = t.mock.method(fs, 'lstat', async (...args: unknown[]) => {
+    const entry = await Reflect.apply(actualLstat, fs, args);
+    if (args[0] === quarantine && typeof entry.mode === 'bigint') entry.mode = (entry.mode & ~0o777n) | 0o777n;
+    return entry;
+  });
+  const busy = t.mock.method(fs, 'rename', async (...args: Parameters<typeof fs.rename>) => {
+    if (args[0] === source && ++attempts <= 2) {
+      throw Object.assign(new Error('Temporary sharing violation'), { code: attempts === 1 ? 'EPERM' : 'EBUSY' });
+    }
+    await actualRename(...args);
+  });
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+  syncBuiltinESMExports();
+  try {
+    const result = await f.call<WorkspaceArtifactsCleanResult>(clean, { ...selection, itemIds: ['runs'] });
+    assert.deepEqual([result.removed, result.freedBytes], [['runs'], 5], JSON.stringify(result));
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+    mode.mock.restore();
+    busy.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(attempts, 3);
+  await missing(source);
 });
 
 test('cleanup waits for workspace startup to register activity before acting on materials', async t => {

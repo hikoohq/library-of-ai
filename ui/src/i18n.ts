@@ -649,7 +649,7 @@ const LIBRARY_MESSAGES: MessageBundle = {
     en: "Uses macOS kernel write boundaries to keep managed CLI sessions inside this workspace and approved paths.",
   },
   "library.sandbox.toggleLabel": { "zh-CN": "启用工作区写边界沙箱（受控模式）", en: "Enable write-boundary sandbox (controlled mode)" },
-  "library.sandbox.stateEnabled": { "zh-CN": "受控隔离已启用", en: "Isolation Active" },
+  "library.sandbox.stateEnabled": { "zh-CN": "已对适配 CLI 启用写边界", en: "Write Boundary Active (Adapted CLIs)" },
   "library.sandbox.stateDisabled": { "zh-CN": "已关闭（仅提示）", en: "Disabled (Advisory)" },
   "library.sandbox.stateUnsupported": { "zh-CN": "当前平台不支持", en: "Unsupported Platform" },
   "library.sandbox.stateProbing": { "zh-CN": "检测沙箱能力…", en: "Checking support…" },
@@ -707,8 +707,56 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.sandbox.relaxConfirm": { "zh-CN": "确认保存", en: "Confirm Save" },
   "library.sandbox.v2Title": { "zh-CN": "工作区安全边界", en: "Workspace Sandbox Policy" },
   "library.sandbox.honestShortNote": {
-    "zh-CN": "默认保护自动运行的项目组；多身份接力与 CLI 组默认自由运行，可按需勾选隔离。",
-    en: "Protects automated project groups by default; Multi-Identity Relay and CLI Groups run unrestricted unless isolation is checked.",
+    "zh-CN": "文件写边界仅对已适配的托管 CLI 生效（桌面应用与未适配引擎不在此列）；端口与外网策略仍按设置生效。",
+    en: "File write boundaries apply only to adapted managed CLI engines (desktop apps and unadapted engines are excluded); port and outbound rules still apply.",
+  },
+  "library.sandbox.coverageTitle": { "zh-CN": "成员写边界覆盖实况", en: "Member Write-Boundary Coverage" },
+  "library.sandbox.coverageSummaryAll": {
+    "zh-CN": "全部 {total} 位成员受写边界保护",
+    en: "All {total} member(s) protected",
+  },
+  "library.sandbox.coverageSummaryPartial": {
+    "zh-CN": "{protected} / {total} 位受写边界保护（{unprotected} 位未受保护）",
+    en: "{protected} / {total} protected ({unprotected} unprotected)",
+  },
+  "library.sandbox.coverageSummaryNone": {
+    "zh-CN": "0 / {total} 位受文件写边界保护",
+    en: "0 / {total} protected by file boundary",
+  },
+  "library.sandbox.coveragePartialWarn": {
+    "zh-CN": "本工作区有 {unprotected} 位成员未受文件写边界约束（如桌面应用或未适配引擎），不会对其宣称或施加内核写隔离。",
+    en: "{unprotected} member(s) in this workspace are outside kernel file write-boundary enforcement (e.g. desktop app or unadapted engine).",
+  },
+  "library.sandbox.coverageAllUnprotectedWarn": {
+    "zh-CN": "本工作区当前全部 {total} 位成员均未受文件写边界约束，请勿将其视为已启用文件隔离。",
+    en: "None of the {total} member(s) in this workspace are currently constrained by file write boundaries.",
+  },
+  "library.sandbox.coverageProtectedBadge": { "zh-CN": "写边界已保护", en: "Protected" },
+  "library.sandbox.coverageUnprotectedBadge": { "zh-CN": "未受写边界保护", en: "Unprotected" },
+  "library.sandbox.coverageReadOnlyTag": { "zh-CN": "只读", en: "Read-only" },
+  "library.sandbox.coverageReason.enforced": {
+    "zh-CN": "已接入工作区写边界约束",
+    en: "Enforced by workspace write boundary",
+  },
+  "library.sandbox.coverageReason.desktop_app": {
+    "zh-CN": "桌面应用引擎（不受写边界约束）",
+    en: "Desktop app engine (outside write boundary)",
+  },
+  "library.sandbox.coverageReason.adapter_unadapted": {
+    "zh-CN": "适配器未接入写边界（嵌套沙箱豁免或未适配）",
+    en: "Adapter not enrolled in write boundary (nested sandbox exemption or unadapted)",
+  },
+  "library.sandbox.coverageReason.platform_unsupported": {
+    "zh-CN": "当前系统平台不支持内核写边界",
+    en: "Kernel write boundary unsupported on this platform",
+  },
+  "library.sandbox.coverageReason.full_machine": {
+    "zh-CN": "当前策略已放开整机文件写入",
+    en: "Full-machine file access is enabled",
+  },
+  "library.sandbox.coverageReason.unresolved": {
+    "zh-CN": "引擎状态待解析（按未受保护计）",
+    en: "Engine unresolved (treated as unprotected)",
   },
   "library.sandbox.platformProxyFallback": {
     "zh-CN": "当前环境由底层引擎原生权限与本机代理层约束；下方端口与外网策略仍实时生效。",

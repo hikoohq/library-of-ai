@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, mkdir, mkdtemp, open, readdir, realpath, rmdir, unlink } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import { invalidArgument, isVortexError } from '@hikoo-core/ai-law-contracts';
-import { acquireWorkspaceArtifactLock, canonicalSandboxPath, inspectRelayCleanupGuard, inspectWorkspaceTmpLink, isWorkspaceVolumeRoot, otherWorkspaceLocations, probeWorkspaceSandbox, resolveSandboxPolicy,
+import { invalidArgument, isVortexError, type HarnessAdapter } from '@hikoo-core/ai-law-contracts';
+import { acquireWorkspaceArtifactLock, canonicalSandboxPath, inspectRelayCleanupGuard, inspectWorkspaceTmpLink, isWorkspaceVolumeRoot, legacyPermissionIdentity, otherWorkspaceLocations,
+  probeWorkspaceSandbox, readCatalog, readGroup, resolveEffectivePermissionMode, resolveSandboxPolicy,
   removeStaleWorkspaceTmpLink, workspacePaths, workspaceQuarantineName, workspaceSandboxWriteRoots,
   type WorkspaceFile } from '@hikoo-core/ai-scroll-spec';
-import type { ArtifactCategory, ArtifactCategoryId, ArtifactItem, WorkspaceArtifactsCleanResult, WorkspaceArtifactsInspect } from './contract.js';
-import { moveArtifact, openArtifactDirectory, sameFile } from './artifact-move.js';
+import type { ArtifactCategory, ArtifactCategoryId, ArtifactItem, WorkspaceArtifactsCleanResult, WorkspaceArtifactsInspect, WorkspaceSandboxInspect } from './contract.js';
+import { localEntry, moveArtifact, sameFile } from './artifact-move.js';
 import { cleanupBlockers, git, inspectLinkedWorktree, removeWorktree } from './git.js';
 import { inside, isId } from './paths.js';
 import { isWorkspaceWorktree, readWorktreeRegistrations } from './workspace-git.js';
@@ -53,11 +54,6 @@ function addTotals(target: Totals, value: Totals) {
   target.mtime = Math.max(target.mtime, value.mtime);
 }
 
-async function localEntry(path: string) {
-  const entry = await lstat(path, { bigint: true }).catch(missing);
-  if (entry && !entry.isSymbolicLink() && await realpath(path).catch(missing) === path) return entry;
-}
-
 async function localDirectories(path: string): Promise<string[]> {
   if (!(await localEntry(path))?.isDirectory()) return [];
   return (await readdir(path, { withFileTypes: true }).catch(missing) ?? [])
@@ -76,11 +72,13 @@ function summarize(category: CategoryId, candidates: Candidate[]): ArtifactCateg
 }
 
 async function groupCompleted(groupFile: string): Promise<boolean> {
-  if (!(await localEntry(groupFile))?.isFile()) return false;
+  const entry = await localEntry(groupFile);
+  if (!entry?.isFile()) return false;
   const file = await open(groupFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(missing);
   if (!file) return false;
   try {
-    return (await file.stat()).isFile() && JSON.parse(await file.readFile('utf8'))?.lifecycle === 'completed';
+    const identity = await file.stat({ bigint: true });
+    return identity.isFile() && sameFile(identity, entry) && JSON.parse(await file.readFile('utf8'))?.lifecycle === 'completed';
   } catch (error) {
     if (error instanceof SyntaxError) return false;
     throw error;
@@ -121,7 +119,8 @@ async function quarantineDirectory(root: string) {
   const base = join(hikoo, workspaceQuarantineName);
   await mkdir(base, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'EEXIST') throw error; });
   const entry = await localEntry(base);
-  if (!entry?.isDirectory() || (entry.mode & 0o077n) !== 0n || (process.getuid && entry.uid !== BigInt(process.getuid())))
+  if (!entry?.isDirectory() || (process.platform !== 'win32' && (entry.mode & 0o077n) !== 0n) ||
+      (process.getuid && entry.uid !== BigInt(process.getuid())))
     throw invalidArgument(unsafeReason);
   return mkdtemp(join(base, 'clean-'));
 }
@@ -141,8 +140,9 @@ async function reclaimContents(root: string, directory: string, keep: (path: str
     return result;
   }
   const staging = await quarantineDirectory(root);
-  const stagingIdentity = await lstat(staging, { bigint: true });
-  const target = await openArtifactDirectory(staging, stagingIdentity);
+  const identity = await localEntry(staging);
+  if (!identity?.isDirectory()) throw invalidArgument(unsafeReason);
+  const stagingIdentity = identity;
 
   async function erase(staged: string) {
     const entry = await localEntry(staged);
@@ -176,26 +176,22 @@ async function reclaimContents(root: string, directory: string, keep: (path: str
         return;
       }
 
-      const name = basename(path), stagedName = randomUUID(), staged = join(staging, stagedName);
-      const source = await openArtifactDirectory(parent, parentEntry);
+      const staged = join(staging, randomUUID());
+      await moveArtifact(root, { path, parent: parentEntry, entry }, { path: staged, parent: stagingIdentity });
       try {
-        await moveArtifact(source, name, target, stagedName);
-        try {
-          if (!sameFile(await localEntry(staging), stagingIdentity) || !sameFile(await localEntry(staged), entry))
-            throw invalidArgument(unsafeReason);
-          await erase(staged);
-        } catch (error) {
-          if (!sameFile(await localEntry(staging), stagingIdentity)) {
-            result.warnings.push('隔离目录位置已变更，未继续删除。');
-          } else if (await lstat(staged).catch(missing)) {
-            if (sameFile(await localEntry(parent), parentEntry) && !await lstat(path).catch(missing)) {
-              await moveArtifact(target, stagedName, source, name)
-                .catch(() => result.warnings.push('未完成回收的内容保留在 ' + staging));
-            } else result.warnings.push('未完成回收的内容保留在 ' + staging);
-          }
-          throw error;
+        if (!sameFile(await localEntry(staging), stagingIdentity) || !sameFile(await localEntry(staged), entry)) {
+          throw invalidArgument(unsafeReason);
         }
-      } finally { await source.close(); }
+        await erase(staged);
+      } catch (error) {
+        if (!sameFile(await localEntry(staging), stagingIdentity)) {
+          result.warnings.push('隔离目录位置已变更，未继续删除。');
+        } else if (await lstat(staged).catch(missing)) {
+          await moveArtifact(root, { path: staged, parent: stagingIdentity, entry }, { path, parent: parentEntry })
+            .catch(() => result.warnings.push('未完成回收的内容保留在 ' + staging));
+        }
+        throw error;
+      }
     } catch (error) {
       if (!isVortexError(error) && !(error as NodeJS.ErrnoException).code) throw error;
       const errCode = (error as NodeJS.ErrnoException).code;
@@ -211,7 +207,6 @@ async function reclaimContents(root: string, directory: string, keep: (path: str
   try {
     for (const name of await readdir(directory).catch(missing) ?? []) await reclaim(join(directory, name));
   } finally {
-    await target.close();
     if (sameFile(await localEntry(staging), stagingIdentity)) {
       await rmdir(staging).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== 'ENOTEMPTY') result.warnings.push('未能移除临时隔离目录 ' + staging);
@@ -367,10 +362,50 @@ export class WorkspaceArtifacts {
       inspectWorkspaceTmpLink(root), externalWorktrees(root, document, registered.workspaces, registered.repositories),
       probeWorkspaceSandbox(), workspaceSandboxWriteRoots(root, document.repos),
     ]);
+    const enabled = resolveSandboxPolicy(document.sandbox).fileScope !== 'full-machine';
+    const seatCoverage = await this.seatCoverage(root, enabled, platform.supported);
     return { tmpLink, externWorktrees,
-      sandbox: { ...document.sandbox, ...platform, enabled: resolveSandboxPolicy(document.sandbox).fileScope !== 'full-machine', cacheWritePaths: [],
+      sandbox: { ...document.sandbox, ...platform, enabled, cacheWritePaths: [],
         defaultWritePaths: [...new Set([...writeRoots, workspacePaths(root).tmp])],
-        extraWritePaths: document.sandbox?.extraWritePaths ?? [] } };
+        extraWritePaths: document.sandbox?.extraWritePaths ?? [], ...(seatCoverage && { seatCoverage }) } };
+  }
+
+  private async seatCoverage(root: string, enabled: boolean, supported: boolean): Promise<WorkspaceSandboxInspect['seatCoverage']> {
+    const group = await readGroup(root).catch(() => undefined);
+    if (!group?.members.length) return;
+    type Adapter = Pick<HarnessAdapter, 'targetId' | 'kind' | 'displayName' | 'capabilities'>;
+    type HarnessRow = { id: string; name: string; targetId: string; available: boolean; granted: boolean };
+    const [{ resources }, list] = await Promise.all([
+      readCatalog(this.service.home, ['identity', 'harness']),
+      this.service.host.callCapability<{ harnesses: HarnessRow[]; adapters: Adapter[] }>(
+        'hikoo.core', 'harnesses.list', {}, { pluginId: 'vortex.core' }).catch(() => undefined),
+    ]);
+    const harnesses = new Map(list?.harnesses?.map(row => [row.id, row]));
+    const adapters = new Map(list?.adapters?.map(adapter => [adapter.targetId, adapter]));
+    const identities = new Map(resources.filter(row => row.kind === 'identity').map(row => [row.id, row]));
+    const installed = new Map(resources.filter(row => row.kind === 'harness').map(row => [row.id, row]));
+    return group.members.map(member => {
+      const identity = member.identity ? identities.get(member.identity) : undefined;
+      const harnessId = identity?.harness ?? member.harness;
+      const registered = harnessId ? harnesses.get(harnessId) : undefined;
+      const saved = harnessId ? installed.get(harnessId) : undefined;
+      const targetId = registered?.targetId ?? saved?.targetId;
+      const adapter = targetId ? adapters.get(targetId) : undefined;
+      const kind = adapter?.kind ?? 'unknown';
+      const readOnly = resolveEffectivePermissionMode(member.permissionMode,
+        legacyPermissionIdentity(member, resources)?.permissionMode) === 'read-only';
+      const reasonCode = kind === 'desktop' ? 'desktop_app'
+        : !registered?.available || !registered.granted || !adapter ? 'unresolved'
+        : !adapter.capabilities.workspaceSandboxLaunch ? 'adapter_unadapted'
+        : !supported ? 'platform_unsupported'
+        : !enabled && !readOnly ? 'full_machine' : 'enforced';
+      return {
+        memberId: member.id, memberName: member.overrideName ?? member.name,
+        engineLabel: registered?.name ?? saved?.name ?? adapter?.displayName ?? harnessId ?? member.identity ?? '未知引擎',
+        ...(targetId && { targetId }), kind, ...(readOnly && { readOnly }),
+        writeBoundaryProtected: reasonCode === 'enforced', reasonCode,
+      };
+    });
   }
 
   private protectedPaths(root: string, registered: Awaited<ReturnType<WorkspaceArtifacts['registeredPaths']>>) {

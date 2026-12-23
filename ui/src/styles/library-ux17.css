@@ -183,3 +183,113 @@
 :root[data-sp-reduced-motion="true"] .library-ws-archive-toggle {
   transition: none;
 }
+
+/* #152: Honest per-seat write-boundary coverage list (token-only) */
+.library-sandbox-coverage {
+  display: grid;
+  gap: var(--sp-space-2);
+  padding: var(--sp-space-2) var(--sp-space-3);
+  border: 1px solid var(--sp-line);
+  border-radius: var(--sp-radius-m);
+  background: var(--sp-pane-tint);
+  min-width: 0;
+}
+
+.library-sandbox-coverage-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-space-2);
+  min-width: 0;
+}
+
+.library-sandbox-coverage-title {
+  font-size: var(--sp-text-data-small);
+  font-weight: 600;
+  color: var(--sp-ink);
+}
+
+.library-sandbox-coverage-list {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.library-sandbox-coverage-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sp-space-2);
+  padding: 7px 10px;
+  border: 1px solid var(--sp-line);
+  border-radius: var(--sp-radius-s);
+  background: var(--sp-paper-raised);
+  min-width: 0;
+}
+
+.library-sandbox-coverage-seat {
+  display: grid;
+  gap: 2px;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.library-sandbox-coverage-seat-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.library-sandbox-coverage-name {
+  font-size: var(--sp-text-data-small);
+  font-weight: 600;
+  color: var(--sp-ink);
+  overflow-wrap: anywhere;
+}
+
+.library-sandbox-coverage-ro {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid var(--sp-line-strong);
+  border-radius: var(--sp-radius-pill, 999px);
+  background: var(--sp-pane-tint);
+  color: var(--sp-ink-2);
+  font-size: var(--sp-text-data-tiny);
+}
+
+.library-sandbox-coverage-engine {
+  font-size: var(--sp-text-data-tiny);
+  color: var(--sp-ink-2);
+  overflow-wrap: anywhere;
+}
+
+.library-sandbox-coverage-reason {
+  font-size: var(--sp-text-data-tiny);
+  color: var(--sp-ink-3);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.library-sandbox-coverage-badge {
+  flex-shrink: 0;
+}
+
+@media (max-width: 480px) {
+  .library-sandbox-coverage {
+    padding: 8px 10px;
+  }
+
+  .library-sandbox-coverage-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .library-sandbox-coverage-badge {
+    align-self: flex-start;
+  }
+}
