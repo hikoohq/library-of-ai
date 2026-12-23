@@ -44,18 +44,14 @@ import {
   type TextEol,
 } from "../library-validation.js";
 import {
-  buildFileEntryRowClassName,
   classifyWorkspaceFileSaveError,
   filterDirtyWorkspaceRepos,
-  getFileEntryIconHref,
-  gitStatusTone,
-  gitStatusTooltipSpec,
-  hasFileEntryBadges,
   isProtectedWorkspaceFilePath,
   pathMatchesDeleted,
   readonlyLabelSpec,
   splitEntryPath,
 } from "../workspace-files-model.js";
+import { WorkspaceFileRow, type WorkspaceFileRowActions } from "./WorkspaceFileRow.js";
 import {
   WorkspaceFilesConfirmDialogs,
   type PendingDiscardAction,
@@ -73,58 +69,6 @@ export interface WorkspaceFilesPaneProps {
   onWorkspaceChanged: () => void;
   onRefreshEntries?: () => void;
   onStatus?: (text: string, isError?: boolean) => void;
-}
-
-interface TriStateCheckboxProps {
-  checked: boolean;
-  indeterminate: boolean;
-  covered?: boolean;
-  disabled?: boolean;
-  ariaLabel: string;
-  title?: string;
-  onChange: (checked: boolean) => void;
-}
-
-function TriStateCheckbox({
-  checked,
-  indeterminate,
-  covered = false,
-  disabled = false,
-  ariaLabel,
-  title,
-  onChange,
-}: TriStateCheckboxProps) {
-  const inputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    if (inputRef.current) {
-      inputRef.current.indeterminate = indeterminate;
-    }
-  }, [indeterminate, checked]);
-
-  return (
-    <label
-      className={[
-        "library-file-check",
-        covered ? "is-covered" : "",
-        disabled ? "is-disabled" : "",
-      ]
-        .filter(Boolean)
-        .join(" ")}
-      title={title}
-      onClick={(e) => e.stopPropagation()}
-    >
-      <input
-        ref={inputRef}
-        type="checkbox"
-        checked={checked}
-        disabled={disabled}
-        aria-checked={indeterminate ? "mixed" : checked}
-        aria-label={ariaLabel}
-        onChange={(e) => onChange(e.target.checked)}
-      />
-    </label>
-  );
 }
 
 export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
@@ -1013,187 +957,42 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
 
   const dirtyReposStrip = useMemo(() => filterDirtyWorkspaceRepos(rootData?.repos), [rootData?.repos]);
 
+  const rowActionsRef = useRef<WorkspaceFileRowActions | null>(null);
+  rowActionsRef.current = {
+    select: handleSelectEntry,
+    toggleCheck: handleToggleCheck,
+    reveal: handleReveal,
+    trash: requestTrashPaths,
+  };
+
   const renderTreeRows = (parentPath: string, depth: number): ReactNode[] => {
     const list = dirEntries[parentPath] ?? [];
     const nodes: ReactNode[] = [];
     for (const entry of list) {
       const isDir = entry.kind === "dir";
-      const isDeleted = entry.gitStatus === "D";
       const isExpanded = Boolean(expandedDirs[entry.relativePath]);
       const isLoadingDir = Boolean(loadingDirs[entry.relativePath]);
-      const isActive = activePath === entry.relativePath;
       const checkState = batchMode
         ? getWorkspaceFileCheckState(selectionIndex, entry, onlyChanged)
         : { checked: false, indeterminate: false, coveredByParent: false };
-      const checkDisabled = Boolean(entry.protected || isDeleted);
-      const checkTitle = isDeleted
-        ? t("library.files.deletedDisabled", "该文件已在工作区删除（Git 待提交删除）")
-        : entry.protected
-          ? t("library.files.badgeProtected", "受保护")
-          : checkState.coveredByParent
-            ? t("library.files.coveredByParentTip", "已随上级目录勾选，取消勾选将保留此项")
-            : checkState.indeterminate
-              ? t("library.files.partialSelectedTip", "已勾选部分子项，点击全选该目录")
-              : undefined;
-      const repoInfo = repoSummaryByPath.get(entry.relativePath);
-      const isPendingDirSize = isDir && entry.size === 0 && Boolean(entry.sizePartial);
-      const isParentStatsLoading = Boolean(dirStatsLoading[parentPath]);
-      const displaySize = isDeleted
-        ? ""
-        : isPendingDirSize
-          ? (isParentStatsLoading ? t("library.files.sizeCalculating", "计算中…") : "")
-          : formatByteSize(entry.size, entry.sizePartial);
-      const { fileName, dirPath } = onlyChanged
-        ? splitEntryPath(entry.relativePath)
-        : { fileName: entry.name, dirPath: "" };
-      const hasBadges = hasFileEntryBadges(entry, onlyChanged, repoInfo);
-      const gitTipSpec = gitStatusTooltipSpec(entry.gitStatus);
 
       nodes.push(
-        <div
+        <WorkspaceFileRow
           key={entry.relativePath}
-          role="treeitem"
-          aria-expanded={isDir ? isExpanded : undefined}
-          aria-selected={batchMode ? checkState.checked : isActive}
-          data-file-path={entry.relativePath}
-          className={buildFileEntryRowClassName({
-            batchMode,
-            isActive,
-            checked: checkState.checked,
-            coveredByParent: checkState.coveredByParent,
-            indeterminate: checkState.indeterminate,
-            hidden: entry.hidden,
-            protectedEntry: entry.protected,
-            isDeleted,
-          })}
-          style={{ "--file-depth": depth } as React.CSSProperties}
-        >
-          {batchMode && (
-            <TriStateCheckbox
-              checked={checkState.checked}
-              indeterminate={checkState.indeterminate}
-              covered={checkState.coveredByParent}
-              disabled={checkDisabled}
-              ariaLabel={entry.relativePath}
-              title={checkTitle}
-              onChange={(nextChecked) => handleToggleCheck(entry.relativePath, nextChecked)}
-            />
-          )}
-
-          <button
-            type="button"
-            className="library-file-main"
-            onClick={() => handleSelectEntry(entry)}
-            title={entry.relativePath}
-          >
-            <span className={`library-file-chevron-slot${isDir && !onlyChanged ? "" : " is-spacer"}`} aria-hidden="true">
-              {isDir && !onlyChanged && (
-                <svg className={`library-file-chevron${isExpanded ? " is-open" : ""}`}>
-                  <use href="#i-chevron-right" />
-                </svg>
-              )}
-            </span>
-
-            <span className="library-file-icon" aria-hidden="true">
-              <svg className="icon">
-                <use href={getFileEntryIconHref(entry)} />
-              </svg>
-            </span>
-
-            <span className="library-file-label">
-              <span className="library-file-name-wrap">
-                <span className="library-file-name">{fileName}</span>
-                {onlyChanged && dirPath && (
-                  <span className="library-file-dir sp-mono" title={dirPath}>
-                    {dirPath}
-                  </span>
-                )}
-              </span>
-              {hasBadges && (
-                <span className="library-file-badges">
-                  {entry.isCloned && (
-                    <span className="library-file-tag library-file-tag--cloned">
-                      {t("library.files.badgeCloned", "克隆")}
-                    </span>
-                  )}
-                  {entry.protected && (
-                    <span className="library-file-tag library-file-tag--protected">
-                      {t("library.files.badgeProtected", "受保护")}
-                    </span>
-                  )}
-                  {entry.kind === "symlink" && (
-                    <span className="library-file-tag">
-                      {t("library.files.badgeSymlink", "软链")}
-                    </span>
-                  )}
-                  {entry.gitStatus && (
-                    <span title={gitTipSpec ? t(gitTipSpec[0], gitTipSpec[1]) : undefined}>
-                      <StatusBadge tone={gitStatusTone(entry.gitStatus)}>
-                        {entry.gitStatus === "dirty"
-                          ? entry.dirtyCount
-                            ? t("library.files.badgeDirtyCount", "{count} 处改动", { count: entry.dirtyCount })
-                            : "M"
-                          : entry.gitStatus}
-                      </StatusBadge>
-                    </span>
-                  )}
-                  {onlyChanged && entry.changeReason === "recent" && !entry.gitStatus && (
-                    <span className="library-file-tag">{t("library.files.badgeRecent", "最近")}</span>
-                  )}
-                  {repoInfo && repoInfo.unpushedCount > 0 && (
-                    <span className="library-file-tag library-file-tag--warn">
-                      {t("library.files.repoUnpushed", "{count} 未推", { count: repoInfo.unpushedCount })}
-                    </span>
-                  )}
-                  {repoInfo && !repoInfo.hasUpstream && (
-                    <span className="library-file-tag library-file-tag--warn">
-                      {t("library.files.repoNoUpstream", "无远端跟踪")}
-                    </span>
-                  )}
-                </span>
-              )}
-            </span>
-          </button>
-
-          <span className="library-file-size sp-mono" title={entry.mtime ? shortTime(entry.mtime) : undefined}>
-            {displaySize || "—"}
-          </span>
-
-          {!batchMode && (
-            <span className="library-file-row-actions">
-              <button
-                type="button"
-                className="library-file-icon-btn"
-                disabled={isDeleted}
-                title={
-                  isDeleted
-                    ? t("library.files.deletedDisabled", "该文件已在工作区删除（Git 待提交删除）")
-                    : t("library.files.revealItem", "在访达中显示")
-                }
-                aria-label={`${t("library.files.revealItem", "在访达中显示")} ${entry.name}`}
-                onClick={() => void handleReveal(entry.relativePath)}
-              >
-                <svg className="icon"><use href="#i-external" /></svg>
-              </button>
-              <button
-                type="button"
-                className="library-file-icon-btn is-danger"
-                disabled={Boolean(entry.protected || isDeleted)}
-                title={
-                  isDeleted
-                    ? t("library.files.deletedDisabled", "该文件已在工作区删除（Git 待提交删除）")
-                    : entry.protected
-                      ? t("library.files.badgeProtected", "受保护")
-                      : t("library.files.trashItem", "移入废纸篓")
-                }
-                aria-label={`${t("library.files.trashItem", "移入废纸篓")} ${entry.name}`}
-                onClick={() => requestTrashPaths([entry.relativePath])}
-              >
-                <svg className="icon"><use href="#i-trash" /></svg>
-              </button>
-            </span>
-          )}
-        </div>,
+          entry={entry}
+          depth={depth}
+          onlyChanged={onlyChanged}
+          batchMode={batchMode}
+          isActive={activePath === entry.relativePath}
+          isExpanded={isExpanded}
+          checked={checkState.checked}
+          indeterminate={checkState.indeterminate}
+          coveredByParent={checkState.coveredByParent}
+          sizePending={Boolean(dirStatsLoading[parentPath])}
+          repoInfo={repoSummaryByPath.get(entry.relativePath)}
+          locale={locale}
+          actions={rowActionsRef}
+        />,
       );
 
       if (isDir && !onlyChanged && isExpanded) {
@@ -1250,8 +1049,6 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   const roBadge = roSpec ? t(roSpec[0], roSpec[1]) : null;
   const viewerOpen = Boolean(activePath);
   const canTrashActive = !activeDeleted && !isProtectedWorkspaceFilePath(activePath, fileData?.readonlyReason);
-
-  void locale;
 
   const effectiveSelectedCount = selectionIndex.effectivePaths.length;
 
