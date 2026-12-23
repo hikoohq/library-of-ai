@@ -51,6 +51,7 @@ import {
 export interface WorkspaceHistoryResumeResult {
   mode: "embedded" | "external";
   terminalId?: string;
+  cwd?: string;
   label: string;
 }
 
@@ -200,10 +201,10 @@ async function invokeResumeWorkbench(
   });
   if (req.method === "sessions.openTui") {
     const res = await bridge.invoke<OpenTuiResult>(req.method, req.params);
-    return { mode: "embedded", terminalId: res?.session?.terminalId, label };
+    return { mode: "embedded", terminalId: res?.session?.terminalId, cwd, label };
   }
   await bridge.invoke<ExternalOpenTuiResult>(req.method, req.params);
-  return { mode: "external", label };
+  return { mode: "external", cwd, label };
 }
 
 export const WorkspaceHistoryPane = memo(function WorkspaceHistoryPane({
@@ -399,7 +400,7 @@ export const WorkspaceHistoryPane = memo(function WorkspaceHistoryPane({
       { id: "all", label: t("library.history.filterAll", "全部") },
       { id: "workspace", label: t("library.history.sourceWorkspace", "项目组席位") },
       { id: "relay", label: t("library.history.sourceRelay", "多身份接力") },
-      { id: "standalone", label: t("library.history.sourceStandalone", "CLI 工作台") },
+      { id: "standalone", label: t("library.history.sourceStandalone", "CLI 组") },
       { id: "native", label: t("library.history.sourceNative", "本机原生") },
     ],
     [locale],
@@ -495,7 +496,7 @@ export const WorkspaceHistoryPane = memo(function WorkspaceHistoryPane({
             text={
               groups.length > 0
                 ? t("library.history.emptyMatchText", "可切换来源筛选或清空搜索关键词。")
-                : t("library.history.emptyText", "在项目组、多身份接力或 CLI 工作台于此目录开展会话后，将自动汇总于此。")
+                : t("library.history.emptyText", "在项目组、多身份接力或 CLI 组于此目录开展会话后，将自动汇总于此。")
             }
             actions={
               groups.length > 0 ? (

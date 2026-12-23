@@ -1,4 +1,5 @@
 import * as assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -41,5 +42,16 @@ describe('library-of-ai file editing and export selection', () => {
     const rec = mod.reconcileExportSelections(['file:a.md', 'repo:gone', 'file:b.md'], ['file:a.md', 'file:b.md']);
     assert.deepEqual(rec.selections, ['file:a.md', 'file:b.md']);
     assert.deepEqual(rec.removed, ['repo:gone']);
+  });
+
+  it('v0.1.6 routes embedded CLI launches and history resumes to written-chat cli-groups while keeping standalone cli-workbench', () => {
+    const appSrc = readFileSync(resolve(REPO_ROOT, 'ui/src/LibraryApp.tsx'), 'utf8');
+    const historySrc = readFileSync(resolve(REPO_ROOT, 'ui/src/components/WorkspaceHistoryPane.tsx'), 'utf8');
+    assert.doesNotMatch(appSrc, /pageId:\s*"cli-workbench"/);
+    const navMatches = appSrc.match(/pageId:\s*"written-chat"[\s\S]{0,160}tab:\s*"cli-groups"/g) ?? [];
+    assert.equal(navMatches.length, 2, 'both handleResumedWorkbench and handleIdentityLaunched must route to written-chat cli-groups');
+    assert.match(appSrc, /result\.cwd/);
+    assert.match(appSrc, /<CliWorkbench[\s\S]*surface="standalone"/);
+    assert.match(historySrc, /return \{ mode: "embedded", terminalId: res\?\.session\?\.terminalId, cwd, label \};/);
   });
 });

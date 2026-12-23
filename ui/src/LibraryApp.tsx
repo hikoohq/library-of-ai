@@ -832,8 +832,11 @@ export function LibraryApp() {
       } else {
         void bridge
           ?.invoke("shell.navigate", {
-            pageId: "cli-workbench",
+            pageId: "written-chat",
+            section: "chat",
+            tab: "cli-groups",
             ...(result.terminalId ? { itemId: result.terminalId } : {}),
+            ...(result.cwd ? { cwd: result.cwd } : {}),
           })
           .catch(() => undefined);
       }
@@ -1113,8 +1116,11 @@ export function LibraryApp() {
       } else {
         void bridge
           ?.invoke("shell.navigate", {
-            pageId: "cli-workbench",
+            pageId: "written-chat",
+            section: "chat",
+            tab: "cli-groups",
             ...(result.terminalId ? { itemId: result.terminalId } : {}),
+            ...(result.cwd ? { cwd: result.cwd } : {}),
           })
           .catch(() => undefined);
       }

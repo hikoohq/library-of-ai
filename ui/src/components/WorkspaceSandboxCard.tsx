@@ -223,7 +223,7 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
       <p className="library-sandbox-honest-note">
         {t(
           "library.sandbox.honestShortNote",
-          "默认保护自动运行的项目组；多身份接力与 CLI 工作台默认自由运行，可按需勾选隔离。",
+          "默认保护自动运行的项目组；多身份接力与 CLI 组默认自由运行，可按需勾选隔离。",
         )}
       </p>
 
