@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { build as esbuild } from "esbuild";
@@ -120,9 +121,10 @@ async function loadSandboxCardHarness() {
       contents: [
         "import * as ReactStub from 'react';",
         "import * as WeaverStub from '@hikoo-core/ai-weaver-ui/react';",
+        "import { i18n } from '@hikoo-core/ai-weaver-ui';",
         "import { WorkspaceSandboxCard } from './components/WorkspaceSandboxCard.tsx';",
         "import { t } from './i18n.ts';",
-        "export { ReactStub, WeaverStub, WorkspaceSandboxCard, t };",
+        "export { ReactStub, WeaverStub, i18n, WorkspaceSandboxCard, t };",
       ].join("\n"),
       resolveDir,
       loader: "ts",
@@ -153,9 +155,9 @@ const BASE_DRAFT = {
   allowedDomains: [],
 };
 
-describe("#152 WorkspaceSandboxCard honest seat write-boundary coverage", () => {
-  it("surfaces mixed protected vs unprotected seats honestly in zh-CN and en without blanket isolation claims", async () => {
-    const { ReactStub, WeaverStub, WorkspaceSandboxCard } = await loadSandboxCardHarness();
+describe("#152 WorkspaceSandboxCard honest seat write-boundary coverage (M01/B4/UX-1/UX-2/UX-4)", () => {
+  it("surfaces mixed protected vs unprotected seats honestly in zh-CN and en with natural copy, restart caveat, and expanded mixed rows", async () => {
+    const { ReactStub, WeaverStub, i18n, WorkspaceSandboxCard } = await loadSandboxCardHarness();
 
     const mixedInspect = {
       supported: true,
@@ -171,7 +173,7 @@ describe("#152 WorkspaceSandboxCard honest seat write-boundary coverage", () => 
           memberId: "backend",
           memberName: "纯后端大龙女",
           engineLabel: "Codex CLI",
-          targetId: "codex",
+          targetId: "codex-cli",
           kind: "cli",
           writeBoundaryProtected: true,
           reasonCode: "enforced",
@@ -201,6 +203,7 @@ describe("#152 WorkspaceSandboxCard honest seat write-boundary coverage", () => 
     for (const locale of ["zh-CN", "en"]) {
       ReactStub.__reset();
       WeaverStub.__setLocale(locale);
+      i18n.set(locale);
       ReactStub.__beginRender();
       const tree = WorkspaceSandboxCard({
         detail: BASE_DETAIL,
@@ -215,6 +218,13 @@ describe("#152 WorkspaceSandboxCard honest seat write-boundary coverage", () => 
 
       const coverageSections = findElements(tree, (el) => el.props?.["data-sandbox-coverage"] !== undefined);
       assert.equal(coverageSections.length, 1, `[${locale}] must render honest seat coverage section`);
+
+      // Mixed state must NOT hide seats inside collapsed <details>
+      assert.equal(
+        findElements(tree, (el) => el.props?.["data-sandbox-coverage-collapsed"] !== undefined).length,
+        0,
+        `[${locale}] mixed partial state should expand member rows directly`,
+      );
 
       const seatRows = findElements(tree, (el) => typeof el.props?.["data-sandbox-seat"] === "string");
       assert.equal(seatRows.length, 3, `[${locale}] must list all 3 seats`);
@@ -234,17 +244,35 @@ describe("#152 WorkspaceSandboxCard honest seat write-boundary coverage", () => 
       assert.ok(fullText.includes("1 / 3"), `[${locale}] must show exact 1 / 3 protected ratio, got: ${fullText}`);
       assert.ok(fullText.includes("Antigravity CLI"), `[${locale}] must name unprotected engine`);
       assert.ok(fullText.includes("Cursor Desktop"), `[${locale}] must name desktop engine`);
-      assert.ok(!fullText.includes("受控隔离已启用"), `[${locale}] must never claim blanket isolation active`);
-      assert.ok(!fullText.includes("Isolation Active"), `[${locale}] must never claim blanket isolation active`);
-      assert.ok(!fullText.includes("library.sandbox."), `[${locale}] must not leak raw i18n keys`);
+      // M01: must state saved-policy / restart caveat rather than claiming live active isolation
+      if (locale === "zh-CN") {
+        assert.ok(fullText.includes("重启"), `zh-CN must mention running sessions need restart (M01), got: ${fullText}`);
+        assert.ok(!fullText.includes("覆盖实况"), `zh-CN must not claim live runtime status (M01)`);
+      } else {
+        assert.ok(/restart/i.test(fullText), `en must mention restart for running sessions (M01), got: ${fullText}`);
+      }
+      // B4 / UX-4: no blanket claims or engineering jargon
+      for (const forbidden of [
+        "受控隔离已启用",
+        "Isolation Active",
+        "内核写隔离",
+        "适配器未接入",
+        "嵌套沙箱豁免",
+        "nested sandbox exemption",
+        "member(s)",
+        "library.sandbox.",
+      ]) {
+        assert.ok(!fullText.includes(forbidden), `[${locale}] must not contain "${forbidden}", got: ${fullText}`);
+      }
     }
   });
 
-  it("distinguishes all-protected, all-unprotected, full_machine and platform_unsupported states", async () => {
-    const { ReactStub, WeaverStub, WorkspaceSandboxCard } = await loadSandboxCardHarness();
+  it("collapses member details by default for all-protected and none-protected states while retaining restart guidance", async () => {
+    const { ReactStub, WeaverStub, i18n, WorkspaceSandboxCard } = await loadSandboxCardHarness();
     WeaverStub.__setLocale("zh-CN");
+    i18n.set("zh-CN");
 
-    // 1) All protected -> 0 warn notices, ok summary badge
+    // 1) All protected -> 0 warn notices, collapsed <details>, restart lifecycle hint present (M01 + B4)
     ReactStub.__reset();
     ReactStub.__beginRender();
     const allProtectedTree = WorkspaceSandboxCard({
@@ -260,7 +288,7 @@ describe("#152 WorkspaceSandboxCard honest seat write-boundary coverage", () => 
             memberId: "lead",
             memberName: "组长",
             engineLabel: "Claude Code",
-            targetId: "claude-code",
+            targetId: "claude-code-cli",
             kind: "cli",
             writeBoundaryProtected: true,
             reasonCode: "enforced",
@@ -274,12 +302,12 @@ describe("#152 WorkspaceSandboxCard honest seat write-boundary coverage", () => 
       embedded: true,
       onPatchDraft: () => {},
     });
-    const allOkSummary = findElements(allProtectedTree, (el) => el.props?.["data-sandbox-coverage-state"] === "all-protected");
-    assert.equal(allOkSummary.length, 1);
-    const allOkWarns = findElements(allProtectedTree, (el) => el.type === "Notice" && el.props?.tone === "warn");
-    assert.equal(allOkWarns.length, 0);
+    assert.equal(findElements(allProtectedTree, (el) => el.props?.["data-sandbox-coverage-state"] === "all-protected").length, 1);
+    assert.equal(findElements(allProtectedTree, (el) => el.props?.["data-sandbox-coverage-collapsed"] !== undefined).length, 1);
+    assert.equal(findElements(allProtectedTree, (el) => el.type === "Notice" && el.props?.tone === "warn").length, 0);
+    assert.ok(collectText(allProtectedTree).includes("重启"), "all-protected state must remind running sessions need restart (M01)");
 
-    // 2) All unprotected (e.g. full_machine + unresolved) -> none-protected state + warn notice
+    // 2) All unprotected (full_machine + unresolved) -> none-protected, warn notice, collapsed <details>
     ReactStub.__reset();
     ReactStub.__beginRender();
     const noneProtectedTree = WorkspaceSandboxCard({
@@ -302,7 +330,7 @@ describe("#152 WorkspaceSandboxCard honest seat write-boundary coverage", () => 
           {
             memberId: "m2",
             memberName: "成员B",
-            engineLabel: "Unknown",
+            engineLabel: "未知引擎",
             kind: "unknown",
             writeBoundaryProtected: false,
             reasonCode: "unresolved",
@@ -316,10 +344,21 @@ describe("#152 WorkspaceSandboxCard honest seat write-boundary coverage", () => 
       embedded: true,
       onPatchDraft: () => {},
     });
-    const noneSummary = findElements(noneProtectedTree, (el) => el.props?.["data-sandbox-coverage-state"] === "none-protected");
-    assert.equal(noneSummary.length, 1);
-    const noneText = collectText(noneProtectedTree);
-    assert.ok(noneText.includes("0 / 2"));
+    assert.equal(findElements(noneProtectedTree, (el) => el.props?.["data-sandbox-coverage-state"] === "none-protected").length, 1);
+    assert.equal(findElements(noneProtectedTree, (el) => el.props?.["data-sandbox-coverage-collapsed"] !== undefined).length, 1);
+    assert.ok(collectText(noneProtectedTree).includes("0 / 2"));
     assert.ok(findElements(noneProtectedTree, (el) => el.type === "Notice" && el.props?.tone === "warn").length >= 1);
+  });
+
+  it("wires collapsed AdvancedSection unprotected summary chip (UX-1) and 390px flex-basis auto CSS without hex or transition:all (UX-2)", async () => {
+    const detailSrc = await readFile(fileURLToPath(new URL("../src/components/WorkspaceDetail.tsx", import.meta.url)), "utf8");
+    assert.ok(detailSrc.includes("sandboxUnprotected"), "WorkspaceDetail must expose sandboxUnprotected summary chip when collapsed");
+    assert.ok(detailSrc.includes("library.adv.sum.sandboxUnprotected"));
+
+    const css = await readFile(fileURLToPath(new URL("../src/styles/library-ux17.css", import.meta.url)), "utf8");
+    const cssNoComments = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    assert.match(cssNoComments, /@media\s*\(max-width:\s*480px\)[\s\S]*\.library-sandbox-coverage-seat\s*\{[\s\S]*flex:\s*0\s+0\s+auto/);
+    assert.doesNotMatch(cssNoComments, /#[0-9a-fA-F]{3,8}\b/, "library-ux17.css must contain 0 hardcoded hex colors");
+    assert.doesNotMatch(cssNoComments, /transition\s*:\s*all/i, "library-ux17.css must contain 0 transition:all");
   });
 });

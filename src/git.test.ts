@@ -2,14 +2,56 @@ import { strict as assert } from 'node:assert';
 import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { test, type TestContext } from 'node:test';
 import { isVortexError } from '@hikoo-core/ai-law-contracts';
 import { worktreePath } from '@hikoo-core/ai-scroll-spec';
-import { runProcess, type ProcessResult, type RunProcessOptions } from '@hikoo-core/ai-tide-core';
+import { JsonRpcPeer, LineTransport, runProcess, type ProcessResult, type RunProcessOptions } from '@hikoo-core/ai-tide-core';
 import { createWorktree, git, hasLinkedWorktree, inspectLinkedWorktree, listWorktrees, normalizeClonePaths, removeWorktree, scanWorktreePaths } from './git.js';
 import { readFile } from 'node:fs/promises';
 
 const missingDevDir = 'xcrun: error: missing DEVELOPER_DIR path';
+
+test('a worktree RPC stays pending beyond two minutes and returns the completed checkout', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'library-worktree-rpc-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const repo = { id: 'repo', path: join(root, 'source') };
+  await mkdir(repo.path);
+  await git(repo.path, ['init', '-q']);
+  await git(repo.path, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    'commit', '--allow-empty', '-qm', 'fixture']);
+  await git(repo.path, ['branch', 'feature']);
+
+  const timeoutModule = new URL('../../vortex-of-ai/packages/ai-throne-runtime/dist/turn-rpc.js', import.meta.url);
+  const { hostCallTimeoutMs } = await import(timeoutModule.href) as {
+    hostCallTimeoutMs(method: string, params: object): number;
+  };
+  const requests = new PassThrough(), responses = new PassThrough();
+  const client = new JsonRpcPeer(new LineTransport({ input: responses, output: requests }));
+  const server = new JsonRpcPeer(new LineTransport({ input: requests, output: responses }));
+  t.after(() => { client.close(); server.close(); });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let notifyCheckout!: () => void;
+  const checkoutStarted = new Promise<void>(resolve => { notifyCheckout = resolve; });
+  const run: typeof runProcess = async (command, args = [], options) => {
+    if (args.includes('worktree') && args.includes('add')) {
+      const checkout = new Promise<void>(resolve => { setTimeout(resolve, 180_000); });
+      notifyCheckout();
+      await checkout;
+    }
+    return runProcess(command, args, options);
+  };
+  let operation!: ReturnType<typeof createWorktree>;
+  const method = 'worktrees.create';
+  server.onRequest(method, () => operation = createWorktree(root, repo, 'member', 'feature', undefined, { forceCopy: true, run }));
+  const response = client.call(method, {}, hostCallTimeoutMs(method, {}));
+  void response.catch(() => {});
+  await Promise.race([checkoutStarted, response.then(() => assert.fail('RPC finished before Git worktree add'))]);
+  t.mock.timers.tick(180_000);
+  const created = await operation;
+  assert.equal(created.path, worktreePath(root, 'member', repo.id));
+  assert.deepEqual(await response, created);
+});
 
 test('worktree add gives a slow checkout ten minutes and rolls back a partially registered checkout', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'library-worktree-rollback-')));

@@ -3,7 +3,7 @@ import { readdirSync, renameSync, symlinkSync, type PathLike } from 'node:fs';
 import { lstat, mkdir, mkdtemp, open, readFile, readlink, realpath, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, sep } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
 import type { PluginHostBridge, RpcCallContext } from '@hikoo-core/ai-law-contracts';
@@ -95,6 +95,23 @@ test('artifact inspection reports each bound seat using its registered adapter a
   assert.equal(unrestricted.enabled, false);
   assert.equal(unrestricted.seatCoverage?.[0].reasonCode, sandbox.supported ? 'full_machine' : 'platform_unsupported');
   assert.equal(unrestricted.seatCoverage?.[1].reasonCode, enforced);
+});
+
+test('seat coverage uses adapter display names when registered names are absent or match the ID', async t => {
+  const targetId = 'codex-cli';
+  const harnesses = [
+    { id: 'h-codex', name: 'h-codex', targetId, available: true, granted: true },
+    { id: 'unnamed', targetId, available: true, granted: true },
+    { id: 'custom', name: 'Review engine', targetId, available: true, granted: true },
+  ];
+  const adapters = [{ targetId, displayName: 'Codex', kind: 'cli', capabilities: { workspaceSandboxLaunch: true } }];
+  const f = await fixture(t, async (_capability, method) => method === 'harnesses.list' ? { harnesses, adapters } : []);
+  await f.register();
+  await writeGroup(f.root, { specVersion: '1', name: 'Team', leadMemberId: 'h-codex', rules: '',
+    members: harnesses.map(({ id }) => ({ id, name: id, role: id === 'h-codex' ? 'lead' : 'worker', harness: id })) });
+
+  const { sandbox } = await f.call<WorkspaceArtifactsInspect>(inspect);
+  assert.deepEqual(sandbox.seatCoverage?.map(seat => seat.engineLabel), ['Codex', 'Codex', 'Review engine']);
 });
 
 test('artifact RPCs return logical totals and reclaim only explicitly selected local entries', async t => {
@@ -330,7 +347,7 @@ test('staged deletion survives an ancestor swap without modifying the external d
   await (await open(lock, 'wx')).close();
   const before = await stat(foreign), previousFile = await stat(externalFile), priorLock = await stat(lock);
   const fs = createRequire(import.meta.url)('node:fs/promises') as typeof import('node:fs/promises');
-  const actualUnlink = fs.unlink, prefix = join(f.paths.hikoo, workspaceQuarantineName) + '/';
+  const actualUnlink = fs.unlink, prefix = join(f.paths.hikoo, workspaceQuarantineName) + sep;
   let swapped = false;
   const override = t.mock.method(fs, 'unlink', async (path: Parameters<typeof fs.unlink>[0]) => {
     if (!swapped && typeof path === 'string' && path.startsWith(prefix)) {

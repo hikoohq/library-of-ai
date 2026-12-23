@@ -1291,13 +1291,26 @@ export function WorkspaceDetail({
               (!detail.rootMissing && pageDraft.draft.description.trim() !== pageDraft.baseline.description.trim());
             const advConfigDirty = rootPathDirty || sandboxDirty || cowDirty;
             const advConfigHasError = Boolean(detail.rootMissing || rootPathIssueMessage);
+            const unprotectedSeatCount = (cleanupInspect?.sandbox?.seatCoverage ?? []).filter(
+              (seat) => !seat.writeBoundaryProtected,
+            ).length;
             const advConfigSummary: AdvancedSummaryItem[] = [
               ...(detail.rootMissing
                 ? [{ key: "missing", label: t("library.adv.sum.rootMissing", "需重绑"), tone: "warn" as const }]
                 : []),
               ...(!detail.rootMissing && pageDraft.draft.sandbox.fileScope === "full-machine"
                 ? [{ key: "sandboxFull", label: t("library.adv.sum.sandboxFull", "整机文件"), tone: "warn" as const }]
-                : []),
+                : !detail.rootMissing && unprotectedSeatCount > 0
+                  ? [
+                      {
+                        key: "sandboxUnprotected",
+                        label: t("library.adv.sum.sandboxUnprotected", "{count} 位未受写边界保护", {
+                          count: unprotectedSeatCount,
+                        }),
+                        tone: "warn" as const,
+                      },
+                    ]
+                  : []),
               ...(!detail.rootMissing &&
               pageDraft.draft.sandbox.fileScope === "workspace-plus" &&
               pageDraft.draft.sandbox.extraWritePaths.length > 0

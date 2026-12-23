@@ -399,9 +399,12 @@ export class WorkspaceArtifacts {
         : !adapter.capabilities.workspaceSandboxLaunch ? 'adapter_unadapted'
         : !supported ? 'platform_unsupported'
         : !enabled && !readOnly ? 'full_machine' : 'enforced';
+      const registeredName = registered?.name;
+      const engineLabel = registeredName && registeredName !== harnessId ? registeredName
+        : adapter?.displayName ?? saved?.name ?? harnessId ?? member.identity ?? '未知引擎';
       return {
         memberId: member.id, memberName: member.overrideName ?? member.name,
-        engineLabel: registered?.name ?? saved?.name ?? adapter?.displayName ?? harnessId ?? member.identity ?? '未知引擎',
+        engineLabel,
         ...(targetId && { targetId }), kind, ...(readOnly && { readOnly }),
         writeBoundaryProtected: reasonCode === 'enforced', reasonCode,
       };
