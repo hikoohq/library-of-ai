@@ -58,6 +58,24 @@ import {
   type PendingTrashState,
 } from "./WorkspaceFilesConfirmDialogs.js";
 
+type DirectoryLoadOutcome =
+  | { kind: "ok"; data: WorkspaceFilesListResponse & { statsPending?: boolean }; seq: number }
+  | { kind: "stale" }
+  | { kind: "not_found" }
+  | { kind: "error"; error: unknown };
+
+function isDirectoryNotFoundError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { code?: unknown; details?: { code?: unknown } };
+  const detailCode = typeof e.details?.code === "string" ? e.details.code : "";
+  return (
+    e.code === "NOT_FOUND" ||
+    detailCode === "WORKSPACE_FILE_NOT_FOUND" ||
+    detailCode === "LOCATION_REMOVED" ||
+    detailCode === "NOT_FOUND"
+  );
+}
+
 export interface WorkspaceFilesPaneProps {
   active: boolean;
   detail: WorkspaceDetailData;
@@ -142,6 +160,14 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   editModeRef.current = editMode;
   const detailIdRef = useRef(detail.id);
   detailIdRef.current = detail.id;
+  const detailRootMissingRef = useRef(detail.rootMissing);
+  detailRootMissingRef.current = detail.rootMissing;
+  const detailRootPathRef = useRef(detail.rootPath);
+  detailRootPathRef.current = detail.rootPath;
+  const fileRootPathRef = useRef<string | null>(null);
+  const lastWorkspaceIdRef = useRef<string | null>(null);
+  const prevRootMissingRef = useRef<boolean>(detail.rootMissing);
+  const prevRootPathRef = useRef<string>(detail.rootPath);
   const conflictToastIdRef = useRef<string | null>(null);
   const dismissConflictToast = useCallback(() => {
     if (conflictToastIdRef.current) {
@@ -159,22 +185,33 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
 
   const editBaseContent = useMemo(() => normalizeTextToLf(fileData?.content ?? ""), [fileData?.content]);
 
+  const canEditActiveFile = Boolean(
+    !activeDeleted &&
+      !fileLoading &&
+      fileData &&
+      fileData.relativePath === activePath &&
+      fileData.kind === "text" &&
+      fileData.editable &&
+      !fileData.tooLarge,
+  );
+
   const editorDirty = Boolean(
     editMode &&
-      !activeDeleted &&
-      fileData?.kind === "text" &&
-      fileData.editable &&
+      canEditActiveFile &&
       editDraft !== editBaseContent,
   );
   const editorDirtyRef = useRef(editorDirty);
   editorDirtyRef.current = editorDirty;
 
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
+
   useEffect(() => {
     const dirtyFile = editorDirty ? (fileData?.relativePath ?? activePath) : null;
-    onDirtyChange?.(editorDirty, dirtyFile);
-  }, [activePath, editorDirty, fileData?.relativePath, onDirtyChange]);
+    onDirtyChangeRef.current?.(editorDirty, dirtyFile);
+  }, [activePath, editorDirty, fileData?.relativePath]);
 
-  useEffect(() => () => onDirtyChange?.(false, null), [onDirtyChange]);
+  useEffect(() => () => onDirtyChangeRef.current?.(false, null), []);
 
   const setPathStatsLoading = useCallback((pathKey: string, loading: boolean) => {
     setDirStatsLoading((prev) => {
@@ -200,11 +237,17 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     async (
       workspaceId: string,
       relativePath: string,
-      opts: { showHidden: boolean; onlyChanged: boolean; silentSubdirError?: boolean; shallow?: boolean },
-    ): Promise<(WorkspaceFilesListResponse & { statsPending?: boolean }) | null> => {
-      if (!bridge || !workspaceId) return null;
+      opts: {
+        showHidden: boolean;
+        onlyChanged: boolean;
+        silentSubdirError?: boolean;
+        shallow?: boolean;
+        expectedSeq?: number;
+      },
+    ): Promise<DirectoryLoadOutcome> => {
+      if (!bridge || !workspaceId) return { kind: "error", error: new Error("bridge unavailable") };
       const isRoot = relativePath === "";
-      const seq = isRoot ? ++listSeqRef.current : listSeqRef.current;
+      const seq = isRoot ? ++listSeqRef.current : (opts.expectedSeq ?? listSeqRef.current);
       const useShallow = opts.shallow ?? !opts.onlyChanged;
       if (isRoot) {
         subdirStatsQueueRef.current = [];
@@ -226,7 +269,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
             ...(useShallow ? { shallow: true } : {}),
           },
         );
-        if (seq !== listSeqRef.current || detailIdRef.current !== workspaceId) return null;
+        if (seq !== listSeqRef.current || detailIdRef.current !== workspaceId) return { kind: "stale" };
         const meta: DirectoryListingMeta = {
           hiddenCount: res.hiddenCount ?? 0,
           truncated: Boolean(res.truncated),
@@ -324,9 +367,10 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
           }
         }
         onStatus?.("", false);
-        return res;
+        return { kind: "ok", data: res, seq };
       } catch (err) {
-        if (isRoot && seq !== listSeqRef.current) return null;
+        if (seq !== listSeqRef.current || detailIdRef.current !== workspaceId) return { kind: "stale" };
+        const notFoundDir = isDirectoryNotFoundError(err);
         const msg = errorText(err);
         if (isRoot) {
           if (rootDataRef.current) {
@@ -339,7 +383,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
           onStatus?.(msg, true);
           toast.push({ tone: "error", text: msg });
         }
-        return null;
+        return notFoundDir ? { kind: "not_found" } : { kind: "error", error: err };
       } finally {
         if (isRoot) {
           if (seq === listSeqRef.current) setRootLoading(false);
@@ -363,8 +407,11 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         readSeqRef.current += 1;
         activePathRef.current = relativePath;
         setActivePath(relativePath);
+        activeDeletedRef.current = true;
         setActiveDeleted(true);
         setFileLoading(false);
+        fileDataRef.current = null;
+        fileRootPathRef.current = null;
         setFileData(null);
         setFileError(null);
         setEditMode(false);
@@ -374,10 +421,20 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       }
       if (!bridge) return;
       const preserveEditMode = Boolean(opts?.preserveEditMode);
+      const sameOpenFile = Boolean(preserveEditMode && fileDataRef.current?.relativePath === relativePath);
       const seq = ++readSeqRef.current;
-      if (!preserveEditMode) setEditMode(false);
+      const loadRootPath = detailRootPathRef.current;
+      if (!sameOpenFile) {
+        setEditMode(false);
+        fileDataRef.current = null;
+        fileRootPathRef.current = null;
+        setFileData(null);
+        setEditDraft("");
+        setFileEol("\n");
+      }
       activePathRef.current = relativePath;
       setActivePath(relativePath);
+      activeDeletedRef.current = false;
       setActiveDeleted(false);
       setFileLoading(true);
       setFileError(null);
@@ -390,6 +447,8 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         if (detailIdRef.current !== workspaceId || activePathRef.current !== relativePath) return;
         if (preserveEditMode && editorDirtyRef.current) return;
         const rawText = res.content ?? "";
+        fileDataRef.current = res;
+        fileRootPathRef.current = loadRootPath;
         setFileData(res);
         setFileEol(detectTextEol(rawText));
         setEditDraft(normalizeTextToLf(rawText));
@@ -404,6 +463,8 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
           onStatus?.(errorText(err), true);
           return;
         }
+        fileDataRef.current = null;
+        fileRootPathRef.current = null;
         setFileData(null);
         setEditDraft("");
         setFileEol("\n");
@@ -432,43 +493,59 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   const reloadAll = useCallback(
     async (opts?: { showHidden?: boolean; onlyChanged?: boolean; keepExpanded?: boolean; syncOpenFile?: boolean }) => {
       if (detail.rootMissing) return;
+      const reloadWsId = detail.id;
       const nextShowHidden = opts?.showHidden ?? showHidden;
       const nextOnlyChanged = opts?.onlyChanged ?? onlyChanged;
       const expandedToReload =
         !nextOnlyChanged && opts?.keepExpanded !== false
-          ? Object.keys(expandedDirs).filter((k) => expandedDirs[k])
+          ? Object.keys(expandedDirsRef.current).filter((k) => expandedDirsRef.current[k])
           : [];
-      const rootRes = await loadDirectory(detail.id, "", { showHidden: nextShowHidden, onlyChanged: nextOnlyChanged });
-      if (!rootRes) return;
+      const rootOutcome = await loadDirectory(reloadWsId, "", { showHidden: nextShowHidden, onlyChanged: nextOnlyChanged });
+      if (rootOutcome.kind !== "ok") return;
+      const reloadSeq = rootOutcome.seq;
+      if (detailIdRef.current !== reloadWsId || listSeqRef.current !== reloadSeq) return;
       const freshEntries: Record<string, WorkspaceFileEntry[]> = {
         ...dirEntriesRef.current,
-        "": rootRes.entries,
+        "": rootOutcome.data.entries,
       };
+      const completeParents = new Set<string>();
+      if (!rootOutcome.data.truncated && !nextOnlyChanged) {
+        completeParents.add("");
+      }
       if (expandedToReload.length > 0) {
         const sortedDirs = [...expandedToReload].sort(
           (a, b) => a.split("/").length - b.split("/").length,
         );
         const subResults = await Promise.all(
           sortedDirs.map(async (dir) => {
-            const sub = await loadDirectory(detail.id, dir, {
+            const sub = await loadDirectory(reloadWsId, dir, {
               showHidden: nextShowHidden,
               onlyChanged: false,
               silentSubdirError: true,
+              expectedSeq: reloadSeq,
             });
             return [dir, sub] as const;
           }),
         );
+        if (detailIdRef.current !== reloadWsId || listSeqRef.current !== reloadSeq) return;
         const staleDirs: string[] = [];
+        const succeededSubdirs = new Set<string>();
         for (const [dir, sub] of subResults) {
-          if (sub) {
-            freshEntries[dir] = sub.entries;
-          } else {
+          if (sub.kind === "ok") {
+            freshEntries[dir] = sub.data.entries;
+            succeededSubdirs.add(dir);
+            if (!sub.data.truncated && !nextOnlyChanged) {
+              completeParents.add(dir);
+            }
+          } else if (sub.kind === "not_found") {
             staleDirs.push(dir);
           }
         }
         for (const dir of sortedDirs) {
-          if (staleDirs.includes(dir)) continue;
+          if (staleDirs.includes(dir) || succeededSubdirs.has(dir)) continue;
           const { dirPath: parentPath } = splitEntryPath(dir);
+          if (!completeParents.has(parentPath)) continue;
+          if (!nextShowHidden && dir.split("/").some((seg) => seg.startsWith("."))) continue;
           const parentEntries = freshEntries[parentPath];
           if (
             parentEntries &&
@@ -478,58 +555,93 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
           }
         }
         if (staleDirs.length > 0) {
-          for (const key of Object.keys(freshEntries)) {
-            if (key && pathMatchesDeleted(key, staleDirs)) delete freshEntries[key];
+          const protectedDirtyPath = editorDirtyRef.current ? activePathRef.current : null;
+          const prunableDirs = protectedDirtyPath
+            ? staleDirs.filter((dir) => !pathMatchesDeleted(protectedDirtyPath, [dir]))
+            : staleDirs;
+          if (prunableDirs.length > 0) {
+            for (const key of Object.keys(freshEntries)) {
+              if (key && pathMatchesDeleted(key, prunableDirs)) delete freshEntries[key];
+            }
+            setDirEntries((prev) => {
+              let changed = false;
+              const next: Record<string, WorkspaceFileEntry[]> = {};
+              for (const [k, v] of Object.entries(prev)) {
+                if (k && pathMatchesDeleted(k, prunableDirs)) {
+                  changed = true;
+                  continue;
+                }
+                next[k] = v;
+              }
+              return changed ? next : prev;
+            });
+            setDirMeta((prev) => {
+              let changed = false;
+              const next: Record<string, DirectoryListingMeta> = {};
+              for (const [k, v] of Object.entries(prev)) {
+                if (k && pathMatchesDeleted(k, prunableDirs)) {
+                  changed = true;
+                  continue;
+                }
+                next[k] = v;
+              }
+              return changed ? next : prev;
+            });
+            setExpandedDirs((prev) => {
+              let changed = false;
+              const next: Record<string, boolean> = {};
+              for (const [k, v] of Object.entries(prev)) {
+                if (k && pathMatchesDeleted(k, prunableDirs)) {
+                  changed = true;
+                  continue;
+                }
+                next[k] = v;
+              }
+              if (changed) expandedDirsRef.current = next;
+              return changed ? next : prev;
+            });
           }
-          setDirEntries((prev) => {
-            let changed = false;
-            const next: Record<string, WorkspaceFileEntry[]> = {};
-            for (const [k, v] of Object.entries(prev)) {
-              if (k && pathMatchesDeleted(k, staleDirs)) {
-                changed = true;
-                continue;
-              }
-              next[k] = v;
-            }
-            return changed ? next : prev;
-          });
-          setDirMeta((prev) => {
-            let changed = false;
-            const next: Record<string, DirectoryListingMeta> = {};
-            for (const [k, v] of Object.entries(prev)) {
-              if (k && pathMatchesDeleted(k, staleDirs)) {
-                changed = true;
-                continue;
-              }
-              next[k] = v;
-            }
-            return changed ? next : prev;
-          });
-          setExpandedDirs((prev) => {
-            let changed = false;
-            const next: Record<string, boolean> = {};
-            for (const [k, v] of Object.entries(prev)) {
-              if (k && pathMatchesDeleted(k, staleDirs)) {
-                changed = true;
-                continue;
-              }
-              next[k] = v;
-            }
-            return changed ? next : prev;
-          });
           if (activePathRef.current && pathMatchesDeleted(activePathRef.current, staleDirs)) {
-            setActiveDeleted(true);
+            if (!editorDirtyRef.current) {
+              activeDeletedRef.current = true;
+              setActiveDeleted(true);
+            }
           }
         }
       }
+      if (detailIdRef.current !== reloadWsId || listSeqRef.current !== reloadSeq) return;
       setSelectedPaths((prev) =>
         pruneSelectedPaths(prev, { dirEntries: freshEntries, onlyChanged: nextOnlyChanged }),
       );
       if (opts?.syncOpenFile && bridge && activePathRef.current && !activeDeletedRef.current) {
-        const currentWs = detail.id;
+        const currentWs = reloadWsId;
         const currentPath = activePathRef.current;
         if (!editorDirtyRef.current) {
           await openFile(currentWs, currentPath, { preserveEditMode: editModeRef.current });
+        } else if (fileRootPathRef.current && fileRootPathRef.current !== detailRootPathRef.current) {
+          dismissConflictToast();
+          const id = toast.push({
+            tone: "warn",
+            text: t(
+              "library.files.rootReboundDirty",
+              "工作区根目录已重绑；为保护「{name}」的未保存改动未自动覆盖或写入，请确认后点击「刷新最新内容」重新载入。",
+              { name: fileDataRef.current?.name || currentPath },
+            ),
+            action: {
+              label: t("library.files.reloadLatest", "刷新最新内容"),
+              onClick: () => {
+                conflictToastIdRef.current = null;
+                if (detailIdRef.current !== currentWs || activePathRef.current !== currentPath) return;
+                guardEditorThenRef.current(() => {
+                  onStatus?.("", false);
+                  void openFile(currentWs, currentPath);
+                  void reloadAllRef.current({ keepExpanded: true });
+                });
+              },
+            },
+            durationMs: 6000,
+          });
+          if (id) conflictToastIdRef.current = id;
         } else {
           try {
             const latest = await bridge.invoke<WorkspaceFileReadResponse>("workspaces.files.read", {
@@ -538,6 +650,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
             });
             if (
               detailIdRef.current === currentWs &&
+              listSeqRef.current === reloadSeq &&
               activePathRef.current === currentPath &&
               latest.etag &&
               fileDataRef.current?.etag &&
@@ -559,7 +672,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                     guardEditorThenRef.current(() => {
                       onStatus?.("", false);
                       void openFile(currentWs, currentPath);
-                      void reloadAll({ keepExpanded: true });
+                      void reloadAllRef.current({ keepExpanded: true });
                     });
                   },
                 },
@@ -573,41 +686,83 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         }
       }
     },
-    [bridge, detail.id, detail.rootMissing, dismissConflictToast, expandedDirs, loadDirectory, onStatus, onlyChanged, openFile, showHidden, toast],
+    [bridge, detail.id, detail.rootMissing, dismissConflictToast, loadDirectory, onStatus, onlyChanged, openFile, showHidden, toast],
   );
+  const reloadAllRef = useRef(reloadAll);
+  reloadAllRef.current = reloadAll;
 
-  // Reset state on workspace change
+  // Reset state on workspace ID change; preserve unsaved draft across same-ID transient rootMissing disconnect/recovery.
   useEffect(() => {
+    const isSameWorkspace = lastWorkspaceIdRef.current === detail.id;
+    const prevMissing = prevRootMissingRef.current;
+    const prevRootPath = prevRootPathRef.current;
+    lastWorkspaceIdRef.current = detail.id;
+    prevRootMissingRef.current = detail.rootMissing;
+    prevRootPathRef.current = detail.rootPath;
+
     listSeqRef.current += 1;
     readSeqRef.current += 1;
     pendingRefreshRef.current = false;
     subdirStatsQueueRef.current = [];
-    expandedDirsRef.current = {};
-    setOnlyChanged(false);
-    setShowHidden(false);
-    setRootData(null);
-    setDirStatsLoading({});
-    setRootStatsFailed(false);
-    setRootError(null);
-    setDirEntries({});
-    setDirMeta({});
-    setExpandedDirs({});
-    setLoadingDirs({});
-    setBatchMode(false);
-    setSelectedPaths([]);
-    setActivePath(null);
-    setActiveDeleted(false);
-    setFileData(null);
-    setFileError(null);
-    setEditMode(false);
-    setEditDraft("");
-    setFileEol("\n");
-    setPendingTrash(null);
-    setPendingDiscard(null);
-    if (!detail.rootMissing) {
-      void loadDirectory(detail.id, "", { showHidden: false, onlyChanged: false });
+
+    if (!isSameWorkspace) {
+      expandedDirsRef.current = {};
+      activePathRef.current = null;
+      activeDeletedRef.current = false;
+      fileDataRef.current = null;
+      fileRootPathRef.current = null;
+      setOnlyChanged(false);
+      setShowHidden(false);
+      setRootData(null);
+      setDirStatsLoading({});
+      setRootStatsFailed(false);
+      setRootError(null);
+      setDirEntries({});
+      setDirMeta({});
+      setExpandedDirs({});
+      setLoadingDirs({});
+      setBatchMode(false);
+      setSelectedPaths([]);
+      setActivePath(null);
+      setActiveDeleted(false);
+      setFileData(null);
+      setFileError(null);
+      setEditMode(false);
+      setEditDraft("");
+      setFileEol("\n");
+      setPendingTrash(null);
+      setPendingDiscard(null);
+      if (!detail.rootMissing) {
+        void loadDirectory(detail.id, "", { showHidden: false, onlyChanged: false });
+      }
+      return;
     }
-  }, [detail.id, detail.rootMissing, loadDirectory]);
+
+    if (detail.rootMissing) {
+      setRootLoading(false);
+      setLoadingDirs({});
+      setFileLoading(false);
+      return;
+    }
+
+    if (prevMissing || prevRootPath !== detail.rootPath) {
+      const rootChanged = prevRootPath !== detail.rootPath;
+      if (rootChanged && !editorDirtyRef.current) {
+        activePathRef.current = null;
+        activeDeletedRef.current = false;
+        fileDataRef.current = null;
+        fileRootPathRef.current = null;
+        setActivePath(null);
+        setActiveDeleted(false);
+        setFileData(null);
+        setFileError(null);
+        setEditMode(false);
+        setEditDraft("");
+        setFileEol("\n");
+      }
+      void reloadAllRef.current({ keepExpanded: !rootChanged, syncOpenFile: Boolean(activePathRef.current) });
+    }
+  }, [detail.id, detail.rootMissing, detail.rootPath, loadDirectory]);
 
   // React to external workspace file change signal (dedupe self-emitted save/trash events;
   // defer reload until user returns to the Files tab when triggered while inactive).
@@ -637,7 +792,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     void (async () => {
       setOnlyChanged(false);
       const res = await loadDirectory(detail.id, "", { showHidden, onlyChanged: false });
-      if (res?.hasDocsDir) {
+      if (res.kind === "ok" && res.data.hasDocsDir) {
         expandedDirsRef.current = { ...expandedDirsRef.current, docs: true };
         setExpandedDirs((prev) => ({ ...prev, docs: true }));
         await loadDirectory(detail.id, "docs", { showHidden, onlyChanged: false });
@@ -782,9 +937,33 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   );
 
   const handleSave = useCallback(async () => {
-    if (!bridge || !fileData || !fileData.editable || !fileData.etag || saving || !editorDirty) return;
+    if (
+      !bridge ||
+      detail.rootMissing ||
+      detailRootMissingRef.current ||
+      fileLoading ||
+      !fileData ||
+      !fileData.editable ||
+      !fileData.etag ||
+      fileData.relativePath !== activePathRef.current ||
+      detail.id !== detailIdRef.current ||
+      saving ||
+      !editorDirty
+    ) {
+      return;
+    }
+    if (fileRootPathRef.current && fileRootPathRef.current !== detailRootPathRef.current) {
+      const msg = t(
+        "library.files.rootReboundBlockSave",
+        "工作区根目录已变更为新路径，为避免误覆写目标目录，请先「刷新最新内容」核对后再保存。",
+      );
+      onStatus?.(msg, true);
+      toast.push({ tone: "warn", text: msg });
+      return;
+    }
     const saveWsId = detail.id;
     const savePath = fileData.relativePath;
+    const saveRootPath = detailRootPathRef.current;
     setSaving(true);
     selfMutateUntilRef.current = Date.now() + 1500;
     const wireContent = restoreTextEol(editDraft, fileEol);
@@ -795,7 +974,8 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         content: wireContent,
         expectedEtag: fileData.etag,
       });
-      if (detailIdRef.current === saveWsId) {
+      if (detailIdRef.current === saveWsId && activePathRef.current === savePath) {
+        fileRootPathRef.current = saveRootPath;
         setFileData((prev) =>
           prev && prev.relativePath === saved.relativePath
             ? { ...prev, content: wireContent, size: saved.size, mtime: saved.mtime, etag: saved.etag }
@@ -851,13 +1031,13 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     } finally {
       setSaving(false);
     }
-  }, [bridge, detail.id, dismissConflictToast, editDraft, editorDirty, fileData, fileEol, onStatus, openFile, reloadAll, saving, toast]);
+  }, [bridge, detail.id, detail.rootMissing, dismissConflictToast, editDraft, editorDirty, fileData, fileEol, fileLoading, onStatus, openFile, reloadAll, saving, toast]);
 
-  // Cmd/Ctrl+S shortcut while editing (blocked whenever any confirm dialog is open)
+  // Cmd/Ctrl+S shortcut while editing (blocked whenever any confirm dialog is open or root is disconnected)
   useEffect(() => {
-    if (!active || !editMode || !editorDirty) return;
+    if (!active || detail.rootMissing || !editMode || !editorDirty) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (pendingDiscard || pendingTrash || dialogStack.size() > 0) return;
+      if (detailRootMissingRef.current || pendingDiscard || pendingTrash || dialogStack.size() > 0) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
         event.preventDefault();
         void handleSave();
@@ -865,7 +1045,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [active, editMode, editorDirty, handleSave, pendingDiscard, pendingTrash]);
+  }, [active, detail.rootMissing, editMode, editorDirty, handleSave, pendingDiscard, pendingTrash]);
 
   const requestTrashPaths = (paths: string[]) => {
     const clean = collapseSelectedPaths(paths.filter(Boolean));
@@ -1344,7 +1524,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                 </div>
 
                 <div className="library-files-viewer-actions">
-                  {!activeDeleted && fileData?.kind === "text" && fileData.editable && !fileData.tooLarge && (
+                  {canEditActiveFile && (
                     <div className="library-files-mode-switch" role="group">
                       <button
                         type="button"
@@ -1379,7 +1559,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                     </div>
                   )}
 
-                  {editMode && fileData?.editable && (
+                  {editMode && canEditActiveFile && (
                     <>
                       <Button
                         size="small"
@@ -1524,7 +1704,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                       </Button>
                     }
                   />
-                ) : editMode && fileData.editable ? (
+                ) : editMode && canEditActiveFile ? (
                   <textarea
                     className="library-files-editor sp-mono"
                     value={editDraft}
