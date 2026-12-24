@@ -160,6 +160,14 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   editModeRef.current = editMode;
   const detailIdRef = useRef(detail.id);
   detailIdRef.current = detail.id;
+  const detailRootMissingRef = useRef(detail.rootMissing);
+  detailRootMissingRef.current = detail.rootMissing;
+  const detailRootPathRef = useRef(detail.rootPath);
+  detailRootPathRef.current = detail.rootPath;
+  const fileRootPathRef = useRef<string | null>(null);
+  const lastWorkspaceIdRef = useRef<string | null>(null);
+  const prevRootMissingRef = useRef<boolean>(detail.rootMissing);
+  const prevRootPathRef = useRef<string>(detail.rootPath);
   const conflictToastIdRef = useRef<string | null>(null);
   const dismissConflictToast = useCallback(() => {
     if (conflictToastIdRef.current) {
@@ -403,6 +411,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         setActiveDeleted(true);
         setFileLoading(false);
         fileDataRef.current = null;
+        fileRootPathRef.current = null;
         setFileData(null);
         setFileError(null);
         setEditMode(false);
@@ -414,9 +423,11 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       const preserveEditMode = Boolean(opts?.preserveEditMode);
       const sameOpenFile = Boolean(preserveEditMode && fileDataRef.current?.relativePath === relativePath);
       const seq = ++readSeqRef.current;
+      const loadRootPath = detailRootPathRef.current;
       if (!sameOpenFile) {
         setEditMode(false);
         fileDataRef.current = null;
+        fileRootPathRef.current = null;
         setFileData(null);
         setEditDraft("");
         setFileEol("\n");
@@ -437,6 +448,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         if (preserveEditMode && editorDirtyRef.current) return;
         const rawText = res.content ?? "";
         fileDataRef.current = res;
+        fileRootPathRef.current = loadRootPath;
         setFileData(res);
         setFileEol(detectTextEol(rawText));
         setEditDraft(normalizeTextToLf(rawText));
@@ -452,6 +464,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
           return;
         }
         fileDataRef.current = null;
+        fileRootPathRef.current = null;
         setFileData(null);
         setEditDraft("");
         setFileEol("\n");
@@ -495,7 +508,10 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         ...dirEntriesRef.current,
         "": rootOutcome.data.entries,
       };
-      const freshLoadedParents = new Set<string>([""]);
+      const completeParents = new Set<string>();
+      if (!rootOutcome.data.truncated && !nextOnlyChanged) {
+        completeParents.add("");
+      }
       if (expandedToReload.length > 0) {
         const sortedDirs = [...expandedToReload].sort(
           (a, b) => a.split("/").length - b.split("/").length,
@@ -513,18 +529,23 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         );
         if (detailIdRef.current !== reloadWsId || listSeqRef.current !== reloadSeq) return;
         const staleDirs: string[] = [];
+        const succeededSubdirs = new Set<string>();
         for (const [dir, sub] of subResults) {
           if (sub.kind === "ok") {
             freshEntries[dir] = sub.data.entries;
-            freshLoadedParents.add(dir);
+            succeededSubdirs.add(dir);
+            if (!sub.data.truncated && !nextOnlyChanged) {
+              completeParents.add(dir);
+            }
           } else if (sub.kind === "not_found") {
             staleDirs.push(dir);
           }
         }
         for (const dir of sortedDirs) {
-          if (staleDirs.includes(dir)) continue;
+          if (staleDirs.includes(dir) || succeededSubdirs.has(dir)) continue;
           const { dirPath: parentPath } = splitEntryPath(dir);
-          if (!freshLoadedParents.has(parentPath)) continue;
+          if (!completeParents.has(parentPath)) continue;
+          if (!nextShowHidden && dir.split("/").some((seg) => seg.startsWith("."))) continue;
           const parentEntries = freshEntries[parentPath];
           if (
             parentEntries &&
@@ -597,6 +618,30 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         const currentPath = activePathRef.current;
         if (!editorDirtyRef.current) {
           await openFile(currentWs, currentPath, { preserveEditMode: editModeRef.current });
+        } else if (fileRootPathRef.current && fileRootPathRef.current !== detailRootPathRef.current) {
+          dismissConflictToast();
+          const id = toast.push({
+            tone: "warn",
+            text: t(
+              "library.files.rootReboundDirty",
+              "工作区根目录已重绑；为保护「{name}」的未保存改动未自动覆盖或写入，请确认后点击「刷新最新内容」重新载入。",
+              { name: fileDataRef.current?.name || currentPath },
+            ),
+            action: {
+              label: t("library.files.reloadLatest", "刷新最新内容"),
+              onClick: () => {
+                conflictToastIdRef.current = null;
+                if (detailIdRef.current !== currentWs || activePathRef.current !== currentPath) return;
+                guardEditorThenRef.current(() => {
+                  onStatus?.("", false);
+                  void openFile(currentWs, currentPath);
+                  void reloadAllRef.current({ keepExpanded: true });
+                });
+              },
+            },
+            durationMs: 6000,
+          });
+          if (id) conflictToastIdRef.current = id;
         } else {
           try {
             const latest = await bridge.invoke<WorkspaceFileReadResponse>("workspaces.files.read", {
@@ -627,7 +672,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                     guardEditorThenRef.current(() => {
                       onStatus?.("", false);
                       void openFile(currentWs, currentPath);
-                      void reloadAll({ keepExpanded: true });
+                      void reloadAllRef.current({ keepExpanded: true });
                     });
                   },
                 },
@@ -641,41 +686,83 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         }
       }
     },
-    [bridge, detail.id, detail.rootMissing, dismissConflictToast, expandedDirs, loadDirectory, onStatus, onlyChanged, openFile, showHidden, toast],
+    [bridge, detail.id, detail.rootMissing, dismissConflictToast, loadDirectory, onStatus, onlyChanged, openFile, showHidden, toast],
   );
+  const reloadAllRef = useRef(reloadAll);
+  reloadAllRef.current = reloadAll;
 
-  // Reset state on workspace change
+  // Reset state on workspace ID change; preserve unsaved draft across same-ID transient rootMissing disconnect/recovery.
   useEffect(() => {
+    const isSameWorkspace = lastWorkspaceIdRef.current === detail.id;
+    const prevMissing = prevRootMissingRef.current;
+    const prevRootPath = prevRootPathRef.current;
+    lastWorkspaceIdRef.current = detail.id;
+    prevRootMissingRef.current = detail.rootMissing;
+    prevRootPathRef.current = detail.rootPath;
+
     listSeqRef.current += 1;
     readSeqRef.current += 1;
     pendingRefreshRef.current = false;
     subdirStatsQueueRef.current = [];
-    expandedDirsRef.current = {};
-    setOnlyChanged(false);
-    setShowHidden(false);
-    setRootData(null);
-    setDirStatsLoading({});
-    setRootStatsFailed(false);
-    setRootError(null);
-    setDirEntries({});
-    setDirMeta({});
-    setExpandedDirs({});
-    setLoadingDirs({});
-    setBatchMode(false);
-    setSelectedPaths([]);
-    setActivePath(null);
-    setActiveDeleted(false);
-    setFileData(null);
-    setFileError(null);
-    setEditMode(false);
-    setEditDraft("");
-    setFileEol("\n");
-    setPendingTrash(null);
-    setPendingDiscard(null);
-    if (!detail.rootMissing) {
-      void loadDirectory(detail.id, "", { showHidden: false, onlyChanged: false });
+
+    if (!isSameWorkspace) {
+      expandedDirsRef.current = {};
+      activePathRef.current = null;
+      activeDeletedRef.current = false;
+      fileDataRef.current = null;
+      fileRootPathRef.current = null;
+      setOnlyChanged(false);
+      setShowHidden(false);
+      setRootData(null);
+      setDirStatsLoading({});
+      setRootStatsFailed(false);
+      setRootError(null);
+      setDirEntries({});
+      setDirMeta({});
+      setExpandedDirs({});
+      setLoadingDirs({});
+      setBatchMode(false);
+      setSelectedPaths([]);
+      setActivePath(null);
+      setActiveDeleted(false);
+      setFileData(null);
+      setFileError(null);
+      setEditMode(false);
+      setEditDraft("");
+      setFileEol("\n");
+      setPendingTrash(null);
+      setPendingDiscard(null);
+      if (!detail.rootMissing) {
+        void loadDirectory(detail.id, "", { showHidden: false, onlyChanged: false });
+      }
+      return;
     }
-  }, [detail.id, detail.rootMissing, loadDirectory]);
+
+    if (detail.rootMissing) {
+      setRootLoading(false);
+      setLoadingDirs({});
+      setFileLoading(false);
+      return;
+    }
+
+    if (prevMissing || prevRootPath !== detail.rootPath) {
+      const rootChanged = prevRootPath !== detail.rootPath;
+      if (rootChanged && !editorDirtyRef.current) {
+        activePathRef.current = null;
+        activeDeletedRef.current = false;
+        fileDataRef.current = null;
+        fileRootPathRef.current = null;
+        setActivePath(null);
+        setActiveDeleted(false);
+        setFileData(null);
+        setFileError(null);
+        setEditMode(false);
+        setEditDraft("");
+        setFileEol("\n");
+      }
+      void reloadAllRef.current({ keepExpanded: !rootChanged, syncOpenFile: Boolean(activePathRef.current) });
+    }
+  }, [detail.id, detail.rootMissing, detail.rootPath, loadDirectory]);
 
   // React to external workspace file change signal (dedupe self-emitted save/trash events;
   // defer reload until user returns to the Files tab when triggered while inactive).
@@ -852,6 +939,8 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   const handleSave = useCallback(async () => {
     if (
       !bridge ||
+      detail.rootMissing ||
+      detailRootMissingRef.current ||
       fileLoading ||
       !fileData ||
       !fileData.editable ||
@@ -863,8 +952,18 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     ) {
       return;
     }
+    if (fileRootPathRef.current && fileRootPathRef.current !== detailRootPathRef.current) {
+      const msg = t(
+        "library.files.rootReboundBlockSave",
+        "工作区根目录已变更为新路径，为避免误覆写目标目录，请先「刷新最新内容」核对后再保存。",
+      );
+      onStatus?.(msg, true);
+      toast.push({ tone: "warn", text: msg });
+      return;
+    }
     const saveWsId = detail.id;
     const savePath = fileData.relativePath;
+    const saveRootPath = detailRootPathRef.current;
     setSaving(true);
     selfMutateUntilRef.current = Date.now() + 1500;
     const wireContent = restoreTextEol(editDraft, fileEol);
@@ -876,6 +975,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         expectedEtag: fileData.etag,
       });
       if (detailIdRef.current === saveWsId && activePathRef.current === savePath) {
+        fileRootPathRef.current = saveRootPath;
         setFileData((prev) =>
           prev && prev.relativePath === saved.relativePath
             ? { ...prev, content: wireContent, size: saved.size, mtime: saved.mtime, etag: saved.etag }
@@ -931,13 +1031,13 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     } finally {
       setSaving(false);
     }
-  }, [bridge, detail.id, dismissConflictToast, editDraft, editorDirty, fileData, fileEol, fileLoading, onStatus, openFile, reloadAll, saving, toast]);
+  }, [bridge, detail.id, detail.rootMissing, dismissConflictToast, editDraft, editorDirty, fileData, fileEol, fileLoading, onStatus, openFile, reloadAll, saving, toast]);
 
-  // Cmd/Ctrl+S shortcut while editing (blocked whenever any confirm dialog is open)
+  // Cmd/Ctrl+S shortcut while editing (blocked whenever any confirm dialog is open or root is disconnected)
   useEffect(() => {
-    if (!active || !editMode || !editorDirty) return;
+    if (!active || detail.rootMissing || !editMode || !editorDirty) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (pendingDiscard || pendingTrash || dialogStack.size() > 0) return;
+      if (detailRootMissingRef.current || pendingDiscard || pendingTrash || dialogStack.size() > 0) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
         event.preventDefault();
         void handleSave();
@@ -945,7 +1045,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [active, editMode, editorDirty, handleSave, pendingDiscard, pendingTrash]);
+  }, [active, detail.rootMissing, editMode, editorDirty, handleSave, pendingDiscard, pendingTrash]);
 
   const requestTrashPaths = (paths: string[]) => {
     const clean = collapseSelectedPaths(paths.filter(Boolean));

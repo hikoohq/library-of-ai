@@ -1173,6 +1173,14 @@ const LIBRARY_MESSAGES: MessageBundle = {
     "zh-CN": "「{name}」已在外部被修改；为保护你的未保存改动未自动覆盖，可点击「刷新最新内容」重新载入。",
     en: "“{name}” changed on disk. Your unsaved edits were kept — click Reload Latest to discard edits and load the new version.",
   },
+  "library.files.rootReboundDirty": {
+    "zh-CN": "工作区根目录已重绑；为保护「{name}」的未保存改动未自动覆盖或写入，请确认后点击「刷新最新内容」重新载入。",
+    en: "Workspace root was rebound. Your unsaved edits in “{name}” were preserved and writes are blocked — click Reload Latest to inspect the new directory.",
+  },
+  "library.files.rootReboundBlockSave": {
+    "zh-CN": "工作区根目录已变更为新路径，为避免误覆写目标目录，请先「刷新最新内容」核对后再保存。",
+    en: "Workspace root changed to a new directory. Reload Latest to verify the target file before saving.",
+  },
   "library.files.dirtyLabelWithFile": {
     "zh-CN": "文件编辑（{name}）",
     en: "File Editor ({name})",

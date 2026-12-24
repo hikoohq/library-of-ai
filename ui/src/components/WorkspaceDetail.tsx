@@ -384,13 +384,16 @@ export function WorkspaceDetail({
   );
 
   useEffect(() => {
+    setFilesEditorDirty(false);
+    setFilesDirtyPath(null);
+  }, [detail.id]);
+
+  useEffect(() => {
     inspectSeqRef.current += 1;
     inspectLoadedWsRef.current = null;
     setCleanupInspect(null);
     setCleanupError(null);
     setCleanupLoading(false);
-    setFilesEditorDirty(false);
-    setFilesDirtyPath(null);
     setServicesModalDirty(false);
     repoUidByPersistedIdRef.current.clear();
     setServicesSummary(null);

@@ -146,10 +146,7 @@ async function loadLibraryAppHarness() {
           "export const StandaloneSettingsPanel = noop;",
           "export const isEmbeddedHash = () => true;",
           "export const formatVortexError = (e) => String(e ?? '');",
-          "const pushedToasts = [];",
-          "const stableToast = { push(item) { pushedToasts.push(item); return String(pushedToasts.length); }, dismiss() {} };",
-          "export function __getToasts() { return pushedToasts; }",
-          "export function __clearToasts() { pushedToasts.length = 0; }",
+          "const stableToast = { push() { return '1'; }, dismiss() {} };",
           "const stableGuide = { open: false, setOpen() {}, toggle() {}, needsAttention: false };",
           "const stablePrefs = { preferences: { locale: 'zh-CN', theme: 'day' } };",
           "export const usePaperToast = () => stableToast;",
@@ -1095,6 +1092,219 @@ describe("Items 6 & 8: library-of-ai WorkspaceFilesPane two-phase shallow loadin
         findNode(tree, (n) => n.props?.title === "该文件已在工作区删除"),
         "clean open file in removed directory must mark deleted on explicit NOT_FOUND",
       );
+    } finally {
+      mod.__reset();
+      mod.__clearToasts();
+      globalThis.window = prevWindow;
+    }
+  });
+
+  it("#167 B01 & B08: preserves unsaved draft across same-ID transient rootMissing disconnect/recovery, blocks writes while disconnected or rebound, and does not falsely mark open file deleted when parent listing is truncated", async () => {
+    const mod = await loadWorkspaceFilesPaneHarness();
+    mod.__reset();
+    mod.__clearToasts();
+
+    const prevWindow = globalThis.window;
+    const keydownListeners = [];
+    globalThis.window = {
+      setTimeout,
+      clearTimeout,
+      addEventListener(type, fn) {
+        if (type === "keydown") keydownListeners.push(fn);
+      },
+      removeEventListener(type, fn) {
+        if (type === "keydown") {
+          const idx = keydownListeners.indexOf(fn);
+          if (idx >= 0) keydownListeners.splice(idx, 1);
+        }
+      },
+    };
+
+    const findNode = (node, pred) => {
+      node = drawn(node);
+      if (!node || typeof node !== "object") return null;
+      if (pred(node)) return node;
+      const children = Array.isArray(node.props?.children)
+        ? node.props.children
+        : node.props?.children !== undefined
+          ? [node.props.children]
+          : [];
+      for (const c of children) {
+        const hit = findNode(c, pred);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    const findClickableIn = (node) => findNode(node, (n) => typeof n.props?.onClick === "function");
+
+    try {
+      let rootTruncated = false;
+      let planEtag = "etag-plan-v1";
+      let planContent = "initial plan content";
+      const writeCalls = [];
+      const dirtyHistory = [];
+      let currentDetail = { id: "ws-b01", name: "ws-b01", rootPath: "/ws/b01", rootMissing: false, repos: [] };
+      let refreshSig = 0;
+
+      mod.__setBridge({
+        invoke: async (method, params) => {
+          if (method === "workspaces.files.list") {
+            if (!params.relativePath) {
+              return {
+                workspaceId: "ws-b01",
+                rootPath: currentDetail.rootPath,
+                relativePath: "",
+                entries: rootTruncated
+                  ? []
+                  : [{ name: "docs", relativePath: "docs", kind: "dir", size: 64, mtime: "2026-12-24T00:00:00Z" }],
+                totalBytes: 64,
+                statsPending: false,
+                truncated: rootTruncated,
+              };
+            }
+            if (params.relativePath === "docs") {
+              return {
+                workspaceId: "ws-b01",
+                rootPath: currentDetail.rootPath,
+                relativePath: "docs",
+                entries: [
+                  { name: "plan.md", relativePath: "docs/plan.md", kind: "file", size: 20, mtime: "2026-12-24T00:00:00Z" },
+                ],
+                statsPending: false,
+                truncated: false,
+              };
+            }
+          }
+          if (method === "workspaces.files.read" && params.relativePath === "docs/plan.md") {
+            return {
+              workspaceId: "ws-b01",
+              relativePath: "docs/plan.md",
+              name: "plan.md",
+              kind: "text",
+              editable: true,
+              tooLarge: false,
+              isMarkdown: true,
+              size: planContent.length,
+              mtime: "2026-12-24T00:00:00Z",
+              etag: planEtag,
+              content: planContent,
+            };
+          }
+          if (method === "workspaces.files.write") {
+            writeCalls.push({ ...params });
+            return {
+              workspaceId: params.workspaceId,
+              relativePath: params.relativePath,
+              size: params.content.length,
+              mtime: "2026-12-24T00:01:00Z",
+              etag: "etag-saved",
+            };
+          }
+          return {};
+        },
+      });
+
+      const render = () => {
+        mod.__beginRender();
+        const tree = mod.WorkspaceFilesPane({
+          active: true,
+          detail: currentDetail,
+          focusDocsSeq: 0,
+          refreshSignal: refreshSig,
+          onDirtyChange: (dirty, filePath) => dirtyHistory.push({ dirty, filePath }),
+          onGoRebindRoot() {},
+          onUnregister() {},
+          onWorkspaceChanged() {},
+        });
+        mod.__flushEffects();
+        return tree;
+      };
+
+      // Open docs/plan.md (clean) and verify B08: truncated parent listing with successful subdir read must NOT mark activeDeleted
+      render();
+      await new Promise((r) => setTimeout(r, 15));
+      let tree = render();
+      const docsRow = findNode(tree, (n) => n.props?.["data-file-path"] === "docs");
+      findClickableIn(docsRow).props.onClick({ stopPropagation() {} });
+      await new Promise((r) => setTimeout(r, 15));
+      tree = render();
+      const planRow = findNode(tree, (n) => n.props?.["data-file-path"] === "docs/plan.md");
+      findClickableIn(planRow).props.onClick({ stopPropagation() {} });
+      await new Promise((r) => setTimeout(r, 15));
+      tree = render();
+
+      rootTruncated = true;
+      refreshSig = 1;
+      render();
+      await new Promise((r) => setTimeout(r, 15));
+      tree = render();
+      assert.equal(
+        findNode(tree, (n) => n.props?.title === "该文件已在工作区删除"),
+        null,
+        "B08: truncated parent listing must not falsely mark open file deleted when subdir succeeded",
+      );
+      const editBtn = findNode(tree, (n) => n.type === "button" && collectText(n).join("") === "编辑");
+      assert.ok(editBtn, "B08: open file must remain editable after truncated parent refresh");
+
+      // Enter edit mode and create unsaved draft
+      rootTruncated = false;
+      editBtn.props.onClick();
+      tree = render();
+      const ta = findNode(tree, (n) => n.type === "textarea");
+      assert.ok(ta);
+      ta.props.onChange({ target: { value: "precious unsaved draft" } });
+      tree = render();
+      assert.deepEqual(dirtyHistory.at(-1), { dirty: true, filePath: "docs/plan.md" });
+
+      // B01: transient same-ID rootMissing: false -> true -> false
+      dirtyHistory.length = 0;
+      currentDetail = { ...currentDetail, rootMissing: true };
+      tree = render();
+      assert.equal(
+        dirtyHistory.some((entry) => entry.dirty === false),
+        false,
+        "B01: transient same-ID rootMissing must NOT drop leave-guard dirty flag",
+      );
+      // Cmd+S while rootMissing must NOT write
+      for (const fn of [...keydownListeners]) {
+        fn({ metaKey: true, ctrlKey: false, key: "s", preventDefault() {} });
+      }
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(writeCalls.length, 0, "B01: writes must be blocked while rootMissing=true");
+
+      // Recover same rootPath with changed remote etag -> draft preserved, warn toast emitted, never auto-overwritten
+      planEtag = "etag-plan-v2";
+      planContent = "remote changed while offline";
+      currentDetail = { ...currentDetail, rootMissing: false };
+      render();
+      await new Promise((r) => setTimeout(r, 20));
+      tree = render();
+      const taRecovered = findNode(tree, (n) => n.type === "textarea");
+      assert.ok(taRecovered, "B01: editor must remain open after same-ID root recovery");
+      assert.equal(taRecovered.props.value, "precious unsaved draft", "B01: unsaved draft text must survive rootMissing false->true->false");
+      assert.equal(
+        dirtyHistory.some((entry) => entry.dirty === false),
+        false,
+        "B01: leave-guard must remain true throughout disconnect and recovery",
+      );
+      assert.ok(
+        mod.__getToasts().some((item) => item.tone === "warn"),
+        "B01: changed etag after recovery should warn without auto-overwriting draft",
+      );
+
+      // Rebind to a different rootPath while dirty -> must preserve draft AND block direct silent overwrite to new root
+      mod.__clearToasts();
+      currentDetail = { ...currentDetail, rootMissing: true };
+      render();
+      currentDetail = { ...currentDetail, rootMissing: false, rootPath: "/ws/b01-rebound" };
+      render();
+      await new Promise((r) => setTimeout(r, 20));
+      tree = render();
+      const taRebound = findNode(tree, (n) => n.type === "textarea");
+      assert.equal(taRebound?.props?.value, "precious unsaved draft", "B01: rebind must not silently wipe draft");
+      const saveBtnRebound = findNode(tree, (n) => typeof n.props?.onClick === "function" && collectText(n).join("") === "保存");
+      if (saveBtnRebound) await saveBtnRebound.props.onClick();
+      assert.equal(writeCalls.length, 0, "B01: rebound rootPath must not silently overwrite new target without reloading");
     } finally {
       mod.__reset();
       mod.__clearToasts();
