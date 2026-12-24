@@ -40,7 +40,11 @@ test('worktree registrations convert Git for Windows paths and preserve the reco
 
 test('a worktree RPC stays pending beyond two minutes and returns the completed checkout', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'library-worktree-rpc-')));
-  t.after(() => rm(root, gitFixtureCleanup));
+  t.after(async () => {
+    // Catch an active timer mock before fs.rm loads its retry timer.
+    await new Promise<void>(resolve => { setTimeout(resolve, 0); });
+    await rm(root, gitFixtureCleanup);
+  });
   const repo = { id: 'repo', path: join(root, 'source') };
   await mkdir(repo.path);
   await git(repo.path, ['init', '-q']);
@@ -57,26 +61,28 @@ test('a worktree RPC stays pending beyond two minutes and returns the completed 
   const server = new JsonRpcPeer(new LineTransport({ input: requests, output: responses }));
   t.after(() => { client.close(); server.close(); });
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  let notifyCheckout!: () => void;
-  const checkoutStarted = new Promise<void>(resolve => { notifyCheckout = resolve; });
-  const run: typeof runProcess = async (command, args = [], options) => {
-    if (args.includes('worktree') && args.includes('add')) {
-      const checkout = new Promise<void>(resolve => { setTimeout(resolve, 180_000); });
-      notifyCheckout();
-      await checkout;
-    }
-    return runProcess(command, args, options);
-  };
-  let operation!: ReturnType<typeof createWorktree>;
-  const method = 'worktrees.create';
-  server.onRequest(method, () => operation = createWorktree(root, repo, 'member', 'feature', undefined, { forceCopy: true, run }));
-  const response = client.call(method, {}, hostCallTimeoutMs(method, {}));
-  void response.catch(() => {});
-  await Promise.race([checkoutStarted, response.then(() => assert.fail('RPC finished before Git worktree add'))]);
-  t.mock.timers.tick(180_000);
-  const created = await operation;
-  assert.equal(created.path, worktreePath(root, 'member', repo.id));
-  assert.deepEqual(await response, created);
+  try {
+    let notifyCheckout!: () => void;
+    const checkoutStarted = new Promise<void>(resolve => { notifyCheckout = resolve; });
+    const run: typeof runProcess = async (command, args = [], options) => {
+      if (args.includes('worktree') && args.includes('add')) {
+        const checkout = new Promise<void>(resolve => { setTimeout(resolve, 180_000); });
+        notifyCheckout();
+        await checkout;
+      }
+      return runProcess(command, args, options);
+    };
+    let operation!: ReturnType<typeof createWorktree>;
+    const method = 'worktrees.create';
+    server.onRequest(method, () => operation = createWorktree(root, repo, 'member', 'feature', undefined, { forceCopy: true, run }));
+    const response = client.call(method, {}, hostCallTimeoutMs(method, {}));
+    void response.catch(() => {});
+    await Promise.race([checkoutStarted, response.then(() => assert.fail('RPC finished before Git worktree add'))]);
+    t.mock.timers.tick(180_000);
+    const created = await operation;
+    assert.equal(created.path, worktreePath(root, 'member', repo.id));
+    assert.deepEqual(await response, created);
+  } finally { t.mock.timers.reset(); }
 });
 
 test('worktree add gives a slow checkout ten minutes and rolls back a partially registered checkout', async t => {
