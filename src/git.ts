@@ -145,7 +145,13 @@ export async function listWorktrees(root: string, { includeUntracked = false }: 
       }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(4, paths.length) }, inspect));
+  const workers = Array.from({ length: Math.min(4, paths.length) }, inspect);
+  try {
+    await Promise.all(workers);
+  } catch (error) {
+    await Promise.allSettled(workers);
+    throw error;
+  }
   return result.filter(tree => tree !== undefined);
 }
 export function cleanupBlockers(activeSessions: unknown[], worktrees: Worktree[]) {

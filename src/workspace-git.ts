@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { lstat, realpath } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, join, win32 } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { failedPrecondition, timeoutError } from '@hikoo-core/ai-law-contracts';
 import type { WorkspaceDirtyRepoDetail, WorkspaceFileGitStatus, WorkspaceRepoGitSummary } from './contract.js';
@@ -20,10 +20,17 @@ type WorkspaceGitRepo = {
 };
 export type { WorkspaceGitRepo };
 
-export function parseWorktreeRegistrations(output: string) {
+function normalizeGitWorktreePath(rawPath: string, platform: NodeJS.Platform): string {
+  // Git for Windows outputs forward slashes. Match the native paths returned by realpath.
+  if (platform !== 'win32') return rawPath;
+  const resolved = win32.resolve(rawPath);
+  return /^[a-z]:\\/u.test(resolved) ? resolved[0].toUpperCase() + resolved.slice(1) : resolved;
+}
+
+export function parseWorktreeRegistrations(output: string, platform: NodeJS.Platform = process.platform) {
   return output.split('\0\0').filter(Boolean).flatMap(record => {
     const [line, ...fields] = record.split('\0');
-    return line.startsWith('worktree ') ? [{ path: line.slice(9),
+    return line.startsWith('worktree ') ? [{ path: normalizeGitWorktreePath(line.slice(9), platform),
       locked: fields.some(field => field.startsWith('locked')), prunable: fields.some(field => field.startsWith('prunable')) }] : [];
   });
 }

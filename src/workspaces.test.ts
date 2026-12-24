@@ -4,7 +4,7 @@ import { realpathSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { DETAIL_CODES, failedPrecondition, forbidden, HISTORIAN_COMING_SOON_CODE, isVortexError, notFound, notSupported, unavailable, type CoreIdentityItem, type HistorianJobSnapshot, type IdentitiesListResult, type PluginHostBridge, type RpcCallContext, type WorkspacePortRange } from '@hikoo-core/ai-law-contracts';
 import { appendEvent, createWorkspace, globalKnowledgeDir, readCatalog, readGroup, readResource, readUserTagsFile, readWorkspaceFile, relayThreadPaths, userTagsPath, workspacePaths, writeGlobalHistorianConfig, writeGroup, writeResource, writeWorkspaceFile } from '@hikoo-core/ai-scroll-spec';
@@ -240,7 +240,8 @@ test('workspace clone resolves a symlinked root parent and reports invalid targe
   const workspace = join(storage, 'workspace'), outside = join(storage, 'workspace-neighbor');
   await mkdir(workspace, { recursive: true });
   await mkdir(outside);
-  await symlink(realpathSync(storage), alias, 'junction');
+  // The native realpath expands Windows 8.3 names just like the async product API.
+  await symlink(realpathSync.native(storage), alias, 'junction');
   const sourcePath = join(base, 'source.txt');
   await writeFile(sourcePath, 'contents');
 
@@ -249,7 +250,7 @@ test('workspace clone resolves a symlinked root parent and reports invalid targe
   const { id: workspaceId, rootPath } = await call<{ id: string; rootPath: string }>('workspaces.create', {
     name: 'Lab', rootPath: selected,
   });
-  assert.equal(rootPath, realpathSync(selected));
+  assert.equal(rootPath, realpathSync.native(selected));
   const clone = (targetPath: string) => call('workspaces.clone', { workspaceId, sourcePath, targetPath });
   await clone('copy.txt');
   assert.equal(await readFile(join(rootPath, 'copy.txt'), 'utf8'), 'contents');
@@ -263,7 +264,7 @@ test('workspace clone resolves a symlinked root parent and reports invalid targe
   assert.equal(await readFile(join(materials, 'nested', 'safe.txt'), 'utf8'), 'contents');
 
   await writeFile(join(outside, 'existing.txt'), 'keep');
-  await symlink(realpathSync(outside), join(rootPath, 'linked'), 'junction');
+  await symlink(realpathSync.native(outside), join(rootPath, 'linked'), 'junction');
   await symlink(hikoo, join(rootPath, 'protected'), 'junction');
   await symlink(materials, join(hikoo, 'back'), 'junction');
   await symlink(join(rootPath, 'absent'), join(rootPath, 'broken'), 'junction');
@@ -463,7 +464,8 @@ test('Git Trash confirmation follows the live risk and removes clone provenance 
 });
 
 test('export filters sensitive paths and fences source and destination', async t => {
-  const base = await temporary(t), root = join(base, 'workspace'), home = join(root, 'home'), output = join(base, 'output');
+  const base = await realpath(await temporary(t, tmpdir()));
+  const root = join(base, 'workspace'), home = join(root, 'home'), output = join(base, 'output');
   const draft = 'docs/draft.md', secrets = ['.hikoo/harness/dev/auth.json', 'home/browsers/profile/Cookies'];
   const excluded = ['docs/cache/hidden.md', 'app/task.log', 'app/node_modules/dep.txt'];
   await mkdir(output);
@@ -471,9 +473,13 @@ test('export filters sensitive paths and fences source and destination', async t
     await mkdir(dirname(join(root, file)), { recursive: true });
     await writeFile(join(root, file), file);
   }
+  const outsideLink = 'docs/external', secretLink = 'docs/login-alias', missing = 'docs/missing', cycle = 'docs/cycle', device = 'docs/device';
   await writeFile(join(base, 'outside.md'), 'outside');
-  await symlink(join(base, 'outside.md'), join(root, 'external'));
-  await symlink(secrets[0], join(root, 'login-alias'));
+  await symlink(join(base, 'outside.md'), join(root, outsideLink), 'file');
+  await symlink(join('..', secrets[0]), join(root, secretLink), 'file');
+  await symlink(join(root, 'missing-target'), join(root, missing), 'file');
+  await symlink(join(root, 'docs'), join(root, cycle), 'junction');
+  await writeFile(join(root, device), 'placeholder for a non-regular file');
   await assert.rejects(exportWorkspace(root, home, ['../outside.md'], output), { code: 'INVALID_ARGUMENT' });
   const canonicalRoot = await realpath(root), parent = dirname(canonicalRoot);
   await assert.rejects(exportWorkspace(canonicalRoot, home, [draft], parent), {
@@ -483,10 +489,29 @@ test('export filters sensitive paths and fences source and destination', async t
   await assert.rejects(exportWorkspace(root, home, ['docs'], output), /escapes target/);
   await assert.rejects(lstat(join(base, 'draft.md')), { code: 'ENOENT' });
   await rm(join(output, 'docs'));
-  const result = await exportWorkspace(root, home, ['.'], output, ['docs/cache', '*.log', 'node_modules']);
-  for (const path of ['docs/cache', 'app/task.log', 'app/node_modules']) assert.ok(result.skipped.includes(path));
+
+  // A stat fixture supplies a non-regular entry without requiring a Unix device or socket on Windows.
+  const devicePath = await realpath(join(root, device));
+  const fs = createRequire(import.meta.url)('node:fs/promises') as typeof import('node:fs/promises');
+  const stat = fs.stat;
+  const override = t.mock.method(fs, 'stat', async (...args: Parameters<typeof stat>) => {
+    const info = await stat(...args);
+    if (args[0] === devicePath) info.isFile = () => false;
+    return info;
+  });
+  syncBuiltinESMExports();
+  try {
+    const result = await exportWorkspace(root, home, ['.'], output, ['docs/cache', '*.log', 'node_modules']);
+    assert.deepEqual([...result.skipped].sort(), [
+      '.hikoo/harness', 'app/node_modules', 'app/task.log', 'docs/cache',
+      cycle, device, outsideLink, secretLink, missing, 'home/browsers',
+    ]);
+  } finally {
+    override.mock.restore();
+    syncBuiltinESMExports();
+  }
   assert.equal(await readFile(join(output, draft), 'utf8'), draft);
-  for (const file of [...secrets, ...excluded, 'external', 'login-alias'])
+  for (const file of [...secrets, ...excluded, outsideLink, secretLink, missing, cycle, device])
     await assert.rejects(lstat(join(output, file)), { code: 'ENOENT' });
 });
 
@@ -635,8 +660,12 @@ test('explicit roots reject registered trees and undo a failed registration with
   await Promise.all([mkdir(child, { recursive: true }), mkdir(mounted), mkdir(source)]);
   await git(mounted, ['init', '-q']);
   await createWorkspace(home, { id: 'registered', name: 'Registered', rootPath: registered, repos: [{ id: 'mounted', path: mounted }] });
-  if (process.platform === 'darwin' || process.platform === 'win32') {
+  // This macOS fixture covers case and Unicode composition together.
+  if (process.platform === 'darwin') {
     await writeResource(home, 'workspace', 'registered', { rootPath: join(base, 'CAFE\u0301') });
+  } else if (process.platform === 'win32') {
+    // NTFS treats NFC and NFD as distinct names, so vary only the case.
+    await writeResource(home, 'workspace', 'registered', { rootPath: join(base, 'CAFÉ') });
   }
   await writeFile(join(source, 'original.txt'), 'original');
   const call = await activate(t, home, { ...host, async callCapability<T>(capability: string, method: string, params?: Record<string, unknown>) {
@@ -702,9 +731,11 @@ test('target inspection resolves aliases, describes nested choices and creates i
 
   const monorepoCopy = await create([mono], { name: 'Monorepo' });
   const copiedSubmodule = join(monorepoCopy.rootPath, 'mono', 'module');
-  assert.equal((await git(copiedSubmodule, ['rev-parse', '--absolute-git-dir'])).trim(), join(monorepoCopy.rootPath, 'mono', '.git', 'modules', 'module'));
-  assert.ok(!(await git(join(monorepoCopy.rootPath, 'mono'), ['worktree', 'list', '--porcelain'])).includes(linked));
-  assert.ok((await git(mono, ['worktree', 'list', '--porcelain'])).includes(linked));
+  // Git for Windows outputs forward slashes for both the Git directory and worktree registrations.
+  assert.equal(resolve((await git(copiedSubmodule, ['rev-parse', '--absolute-git-dir'])).trim()), join(monorepoCopy.rootPath, 'mono', '.git', 'modules', 'module'));
+  const gitLinked = linked.split(sep).join('/');
+  assert.ok(!(await git(join(monorepoCopy.rootPath, 'mono'), ['worktree', 'list', '--porcelain'])).includes(gitLinked));
+  assert.ok((await git(mono, ['worktree', 'list', '--porcelain'])).includes(gitLinked));
 
   const { rootPath } = await create([aggregate]);
   const document = await readWorkspaceFile(rootPath);
@@ -1081,11 +1112,20 @@ test('worktree isolates source and cache edits and protects dirty and registered
   active = [{ memberId: selection.memberId, recordId: 'at-workspace-root', cwd: root }];
   assert.deepEqual(await call('worktrees.remove', selection, groups), { removed: true });
   const disposable = await service.worktree({ ...selection, memberId: 'cleanup-check', branch: 'feature' });
+  // Git for Windows writes forward slashes for every registration, including prunable worktrees.
+  const disposableRegistration = 'worktree ' + disposable.path.split(sep).join('/');
+  const readDisposableRegistration = async () =>
+    (await git(repo, ['worktree', 'list', '--porcelain', '-z'], { requireCompleteOutput: true }))
+      .split('\0\0').find(record => record.split('\0', 1)[0] === disposableRegistration);
+  assert.ok(await readDisposableRegistration(), 'Expected the disposable worktree to be registered before cleanup.');
+
   await service.cleanup({ workspaceId });
+  await assert.rejects(lstat(disposable.path), { code: 'ENOENT' });
+  assert.equal(await readDisposableRegistration(), undefined, 'Git still registers the disposable worktree after cleanup.');
   await assert.rejects(readFile(join(tree.path, 'source.txt')), { code: 'ENOENT' });
   assert.equal(await readFile(join(base, 'trash', '0', 'source.txt'), 'utf8'), 'source');
-  assert(!(await git(repo, ['worktree', 'list', '--porcelain'])).includes(disposable.path));
   assert.equal(await readFile(join(original, 'source.txt'), 'utf8'), 'source');
+  assert.equal(await readFile(join(repo, 'source.txt'), 'utf8'), 'source');
 });
 
 test('workspace creation and the group sandbox RPC save policy fields and clear an egress override', async t => {

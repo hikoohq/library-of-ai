@@ -83,17 +83,18 @@ export async function exportWorkspace(
   }
   const files = new Map<string, string>(), skipped: string[] = [];
   async function visit(local: string, parents: string[]): Promise<void> {
-    let path: string;
-    try { path = await realpath(join(root, local)); } catch (e) { if (absent(e)) { skipped.push(local); return; } throw e; }
-    if (!mayExport(root, path, excluded)) { skipped.push(local); return; }
+    // Export reports relative paths with forward slashes on every platform.
     const normLocal = sep === '/' ? local : local.split(sep).join('/');
-    if (rules.some(rule => matchesExportExclude(normLocal, rule))) { skipped.push(local); return; }
+    let path: string;
+    try { path = await realpath(join(root, local)); } catch (e) { if (absent(e)) { skipped.push(normLocal); return; } throw e; }
+    if (!mayExport(root, path, excluded)) { skipped.push(normLocal); return; }
+    if (rules.some(rule => matchesExportExclude(normLocal, rule))) { skipped.push(normLocal); return; }
     const info = await stat(path);
     if (info.isDirectory()) {
-      if (parents.includes(path)) { skipped.push(local); return; }
+      if (parents.includes(path)) { skipped.push(normLocal); return; }
       for (const child of await readdir(path)) await visit(join(local, child), [...parents, path]);
     } else if (info.isFile()) files.set(local, path);
-    else skipped.push(local); // sockets, pipes and devices are not workspace content
+    else skipped.push(normLocal); // sockets, pipes and devices are not workspace content
   }
   for (const selection of selections) await visit(selection, []);
   const conflicts = new Set<string>();
