@@ -103,6 +103,24 @@ function collectText(node, out = []) {
   return out;
 }
 
+function findNode(node, pred) {
+  node = drawn(node);
+  if (!node || typeof node !== "object") return null;
+  if (pred(node)) return node;
+  const children = Array.isArray(node.props?.children)
+    ? node.props.children
+    : node.props?.children !== undefined
+      ? [node.props.children]
+      : [];
+  for (const c of children) {
+    const hit = findNode(c, pred);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+const findClickableIn = (node) => findNode(node, (n) => typeof n.props?.onClick === "function");
+
 async function loadLibraryAppHarness() {
   const resolveDir = fileURLToPath(new URL("../src", import.meta.url));
   const stubPlugin = {
@@ -1312,7 +1330,7 @@ describe("Items 6 & 8: library-of-ai WorkspaceFilesPane two-phase shallow loadin
     }
   });
 
-  it("CA-02: same-ID rootPath rebind clears cached dirEntries, expandedDirs, batchMode, selectedPaths, and pendingTrash while preserving #167 unsaved draft", async () => {
+  it("CA-02: same-ID rootPath rebind clears cached dirEntries, expandedDirs, batchMode, selectedPaths, and pendingTrash", async () => {
     const mod = await loadWorkspaceFilesPaneHarness();
     const prevWindow = globalThis.window;
     globalThis.window = {
@@ -1320,23 +1338,6 @@ describe("Items 6 & 8: library-of-ai WorkspaceFilesPane two-phase shallow loadin
       removeEventListener() {},
       requestAnimationFrame: (cb) => { cb(); return 1; },
     };
-
-    const findNode = (node, pred) => {
-      node = drawn(node);
-      if (!node || typeof node !== "object") return null;
-      if (pred(node)) return node;
-      const children = Array.isArray(node.props?.children)
-        ? node.props.children
-        : node.props?.children !== undefined
-          ? [node.props.children]
-          : [];
-      for (const c of children) {
-        const hit = findNode(c, pred);
-        if (hit) return hit;
-      }
-      return null;
-    };
-    const findClickableIn = (node) => findNode(node, (n) => typeof n.props?.onClick === "function");
 
     try {
       let currentDetail = { id: "ws-ca02", name: "ws-ca02", rootPath: "/ws/old-root", rootMissing: false, repos: [] };
@@ -1404,21 +1405,6 @@ describe("Items 6 & 8: library-of-ai WorkspaceFilesPane two-phase shallow loadin
                 };
               }
             }
-          }
-          if (method === "workspaces.files.read" && params.relativePath === "README.md") {
-            return {
-              workspaceId: "ws-ca02",
-              relativePath: "README.md",
-              name: "README.md",
-              kind: "text",
-              editable: true,
-              tooLarge: false,
-              isMarkdown: true,
-              size: 16,
-              mtime: "2026-12-24T00:00:00Z",
-              etag: "etag-readme-1",
-              content: "original readme",
-            };
           }
           return {};
         },
@@ -1512,6 +1498,128 @@ describe("Items 6 & 8: library-of-ai WorkspaceFilesPane two-phase shallow loadin
       );
       const trashBtnAfter = findNode(tree, (n) => typeof n.props?.className === "string" && n.props.className.includes("sp-button--danger"));
       assert.equal(trashBtnAfter?.props?.disabled, true, "CA-02: trash button must be disabled with 0 selections after rebind");
+    } finally {
+      mod.__reset();
+      mod.__clearToasts();
+      globalThis.window = prevWindow;
+    }
+  });
+
+  it("B01 (CA-02 rework): rebind discards stale pendingDiscard trash callback, blocks viewer trash on rebound draft, and preserves #167 unsaved draft", async () => {
+    const mod = await loadWorkspaceFilesPaneHarness();
+    const prevWindow = globalThis.window;
+    globalThis.window = {
+      addEventListener() {},
+      removeEventListener() {},
+      requestAnimationFrame: (cb) => { cb(); return 1; },
+    };
+
+    try {
+      let currentDetail = { id: "ws-b01-trash", name: "ws-b01-trash", rootPath: "/ws/old", rootMissing: false, repos: [] };
+      const trashCalls = [];
+
+      mod.__setBridge({
+        invoke: async (method, params) => {
+          if (method === "workspaces.files.list") {
+            return {
+              workspaceId: "ws-b01-trash",
+              rootPath: currentDetail.rootPath,
+              relativePath: "",
+              entries: [
+                { name: "note.md", relativePath: "note.md", kind: "file", size: 16, mtime: "2026-12-24T00:00:00Z" },
+              ],
+              totalBytes: 16,
+              statsPending: false,
+              truncated: false,
+            };
+          }
+          if (method === "workspaces.files.read" && params.relativePath === "note.md") {
+            return {
+              workspaceId: "ws-b01-trash",
+              relativePath: "note.md",
+              name: "note.md",
+              kind: "text",
+              editable: true,
+              tooLarge: false,
+              isMarkdown: true,
+              size: 16,
+              mtime: "2026-12-24T00:00:00Z",
+              etag: "etag-old-1",
+              content: "old root note",
+            };
+          }
+          if (method === "workspaces.files.trash") {
+            trashCalls.push({ rootPath: currentDetail.rootPath, ...params });
+            return { trashed: params.paths, skipped: [], freedBytes: 16, prunedRepoIds: [] };
+          }
+          return {};
+        },
+      });
+
+      const render = () => {
+        mod.__beginRender();
+        const tree = mod.WorkspaceFilesPane({
+          active: true,
+          detail: currentDetail,
+          focusDocsSeq: 0,
+          refreshSignal: 0,
+          onGoRebindRoot() {},
+          onUnregister() {},
+          onWorkspaceChanged() {},
+        });
+        mod.__flushEffects();
+        return tree;
+      };
+
+      // Sequence 1: Edit note.md unsaved, click viewer trash (opens pendingDiscard), then rebind rootPath -> pendingDiscard must be cleared & 0 trash RPCs
+      render();
+      await new Promise((r) => setTimeout(r, 15));
+      let tree = render();
+      const noteRow = findNode(tree, (n) => n.props?.["data-file-path"] === "note.md");
+      findClickableIn(noteRow).props.onClick({ stopPropagation() {} });
+      await new Promise((r) => setTimeout(r, 15));
+      tree = render();
+      const editBtn = findNode(tree, (n) => n.type === "button" && collectText(n).join("") === "编辑");
+      editBtn.props.onClick();
+      tree = render();
+      const ta = findNode(tree, (n) => n.type === "textarea");
+      ta.props.onChange({ target: { value: "unsaved old-root draft" } });
+      tree = render();
+
+      const viewerTrashBtn = findNode(
+        tree,
+        (n) => typeof n.props?.className === "string" && n.props.className.includes("sp-button--danger") && collectText(n).join("") === "移入废纸篓",
+      );
+      assert.ok(viewerTrashBtn && !viewerTrashBtn.props.disabled, "viewer trash enabled before rebind");
+      viewerTrashBtn.props.onClick();
+      tree = render();
+      const dialogsBefore = findNode(tree, (n) => n.type?.name?.startsWith("WorkspaceFilesConfirmDialogs"));
+      assert.ok(dialogsBefore?.props?.pendingDiscard, "pendingDiscard dialog opened before rebind");
+
+      // Rebind to /ws/new while pendingDiscard is open
+      currentDetail = { ...currentDetail, rootPath: "/ws/new" };
+      render();
+      await new Promise((r) => setTimeout(r, 20));
+      tree = render();
+
+      // #167 unsaved draft MUST stay intact, while stale pendingDiscard MUST be cleared!
+      assert.equal(findNode(tree, (n) => n.type === "textarea")?.props?.value, "unsaved old-root draft", "#167 draft must survive rebind");
+      const dialogsAfter = findNode(tree, (n) => n.type?.name?.startsWith("WorkspaceFilesConfirmDialogs"));
+      assert.equal(dialogsAfter?.props?.pendingDiscard, null, "B01: pendingDiscard carrying stale trash callback must be cleared on rebind");
+      assert.equal(dialogsAfter?.props?.pendingTrash, null, "B01: pendingTrash must remain null after rebind");
+
+      // Sequence 2: Clicking viewer trash on the rebound stale draft MUST be disabled & ignored (0 trash RPCs)
+      const viewerTrashAfter = findNode(
+        tree,
+        (n) => typeof n.props?.className === "string" && n.props.className.includes("sp-button--danger") && collectText(n).join("") === "移入废纸篓",
+      );
+      assert.equal(viewerTrashAfter?.props?.disabled, true, "B01: viewer trash button must be disabled when open file belongs to previous root");
+      viewerTrashAfter?.props?.onClick?.();
+      tree = render();
+      const dialogsAfterClick = findNode(tree, (n) => n.type?.name?.startsWith("WorkspaceFilesConfirmDialogs"));
+      assert.equal(dialogsAfterClick?.props?.pendingDiscard, null, "B01: clicking stale viewer trash must not reopen pendingDiscard");
+      assert.equal(dialogsAfterClick?.props?.pendingTrash, null, "B01: clicking stale viewer trash must not open pendingTrash");
+      assert.equal(trashCalls.length, 0, "B01: zero trash RPCs may be sent against rebound root");
     } finally {
       mod.__reset();
       mod.__clearToasts();

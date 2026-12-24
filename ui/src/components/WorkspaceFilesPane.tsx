@@ -134,6 +134,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   const [pendingTrash, setPendingTrash] = useState<PendingTrashState | null>(null);
   const [trashing, setTrashing] = useState(false);
   const [pendingDiscard, setPendingDiscard] = useState<PendingDiscardAction | null>(null);
+  const pendingTrashRootRef = useRef<string | null>(null);
 
   const listSeqRef = useRef(0);
   const readSeqRef = useRef(0);
@@ -705,16 +706,11 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     pendingRefreshRef.current = false;
     subdirStatsQueueRef.current = [];
 
-    if (!isSameWorkspace) {
+    const resetTree = () => {
       rootDataRef.current = null;
       dirEntriesRef.current = {};
       expandedDirsRef.current = {};
-      activePathRef.current = null;
-      activeDeletedRef.current = false;
-      fileDataRef.current = null;
-      fileRootPathRef.current = null;
-      setOnlyChanged(false);
-      setShowHidden(false);
+      pendingTrashRootRef.current = null;
       setRootData(null);
       setDirStatsLoading({});
       setRootStatsFailed(false);
@@ -725,6 +721,15 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       setLoadingDirs({});
       setBatchMode(false);
       setSelectedPaths([]);
+      setPendingTrash(null);
+      setPendingDiscard(null);
+    };
+
+    const resetEditor = () => {
+      activePathRef.current = null;
+      activeDeletedRef.current = false;
+      fileDataRef.current = null;
+      fileRootPathRef.current = null;
       setActivePath(null);
       setActiveDeleted(false);
       setFileData(null);
@@ -732,8 +737,13 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       setEditMode(false);
       setEditDraft("");
       setFileEol("\n");
-      setPendingTrash(null);
-      setPendingDiscard(null);
+    };
+
+    if (!isSameWorkspace) {
+      setOnlyChanged(false);
+      setShowHidden(false);
+      resetTree();
+      resetEditor();
       if (!detail.rootMissing) {
         void loadDirectory(detail.id, "", { showHidden: false, onlyChanged: false });
       }
@@ -742,32 +752,9 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
 
     const rootChanged = prevRootPath !== detail.rootPath;
     if (rootChanged) {
-      rootDataRef.current = null;
-      dirEntriesRef.current = {};
-      expandedDirsRef.current = {};
-      setRootData(null);
-      setDirStatsLoading({});
-      setRootStatsFailed(false);
-      setRootError(null);
-      setDirEntries({});
-      setDirMeta({});
-      setExpandedDirs({});
-      setLoadingDirs({});
-      setBatchMode(false);
-      setSelectedPaths([]);
-      setPendingTrash(null);
+      resetTree();
       if (!editorDirtyRef.current) {
-        activePathRef.current = null;
-        activeDeletedRef.current = false;
-        fileDataRef.current = null;
-        fileRootPathRef.current = null;
-        setActivePath(null);
-        setActiveDeleted(false);
-        setFileData(null);
-        setFileError(null);
-        setEditMode(false);
-        setEditDraft("");
-        setFileEol("\n");
+        resetEditor();
       }
     }
 
@@ -1069,24 +1056,40 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   const requestTrashPaths = (paths: string[]) => {
     const clean = collapseSelectedPaths(paths.filter(Boolean));
     if (clean.length === 0) return;
+    const reqWsId = detail.id;
+    const reqRootPath = detailRootPathRef.current;
+    const openTrashConfirm = () => {
+      if (detailIdRef.current !== reqWsId || detailRootPathRef.current !== reqRootPath) return;
+      pendingTrashRootRef.current = reqRootPath;
+      setPendingTrash({ paths: clean });
+    };
     if (activePath && editorDirty && pathMatchesDeleted(activePath, clean)) {
-      guardEditorThen(() => setPendingTrash({ paths: clean }));
+      guardEditorThen(openTrashConfirm);
       return;
     }
-    setPendingTrash({ paths: clean });
+    openTrashConfirm();
   };
 
   const executeTrash = async () => {
     if (!bridge || !pendingTrash || trashing) return;
+    const trashWsId = detail.id;
+    const trashRootPath = detailRootPathRef.current;
+    if (pendingTrashRootRef.current !== null && pendingTrashRootRef.current !== trashRootPath) {
+      pendingTrashRootRef.current = null;
+      setPendingTrash(null);
+      return;
+    }
     const { paths, dirtyConfirm } = pendingTrash;
     setTrashing(true);
     selfMutateUntilRef.current = Date.now() + 1500;
     try {
       const res = await bridge.invoke<WorkspaceFilesTrashResponse>("workspaces.files.trash", {
-        workspaceId: detail.id,
+        workspaceId: trashWsId,
         paths,
         ...(dirtyConfirm ? { confirmDirtyGit: true, confirmToken: dirtyConfirm.confirmToken } : {}),
       });
+      if (detailIdRef.current !== trashWsId || detailRootPathRef.current !== trashRootPath) return;
+      pendingTrashRootRef.current = null;
       setPendingTrash(null);
       const remainingSelected = selectionIndex.effectivePaths.filter(
         (p) => !pathMatchesDeleted(p, res.trashed),
@@ -1132,12 +1135,15 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         onWorkspaceChanged();
       }
     } catch (err) {
+      if (detailIdRef.current !== trashWsId || detailRootPathRef.current !== trashRootPath) return;
       const dirty = parseDirtyGitConfirmation(err);
       if (dirty) {
+        pendingTrashRootRef.current = trashRootPath;
         setPendingTrash({ paths, dirtyConfirm: dirty });
         return;
       }
       const msg = errorText(err);
+      pendingTrashRootRef.current = null;
       setPendingTrash(null);
       onStatus?.(msg, true);
       toast.push({ tone: "error", text: msg });
@@ -1247,7 +1253,13 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   const roSpec = readonlyLabelSpec(fileData?.readonlyReason, fileData?.kind);
   const roBadge = roSpec ? t(roSpec[0], roSpec[1]) : null;
   const viewerOpen = Boolean(activePath);
-  const canTrashActive = !activeDeleted && !isProtectedWorkspaceFilePath(activePath, fileData?.readonlyReason);
+  const activeFileRootMismatch = Boolean(
+    fileRootPathRef.current && fileRootPathRef.current !== detail.rootPath,
+  );
+  const canTrashActive =
+    !activeDeleted &&
+    !activeFileRootMismatch &&
+    !isProtectedWorkspaceFilePath(activePath, fileData?.readonlyReason);
 
   const effectiveSelectedCount = selectionIndex.effectivePaths.length;
 
@@ -1630,7 +1642,10 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                           ? t("library.files.badgeProtected", "受保护")
                           : undefined
                     }
-                    onClick={() => requestTrashPaths([activePath])}
+                    onClick={() => {
+                      if (fileRootPathRef.current && fileRootPathRef.current !== detailRootPathRef.current) return;
+                      requestTrashPaths([activePath]);
+                    }}
                   >
                     {t("library.files.trashItem", "移入废纸篓")}
                   </Button>
@@ -1759,7 +1774,10 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
           setEditMode(false);
           action?.();
         }}
-        onCancelTrash={() => setPendingTrash(null)}
+        onCancelTrash={() => {
+          pendingTrashRootRef.current = null;
+          setPendingTrash(null);
+        }}
         onConfirmTrash={() => void executeTrash()}
       />
     </div>
