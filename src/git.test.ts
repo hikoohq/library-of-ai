@@ -8,13 +8,39 @@ import { isVortexError } from '@hikoo-core/ai-law-contracts';
 import { worktreePath } from '@hikoo-core/ai-scroll-spec';
 import { JsonRpcPeer, LineTransport, runProcess, type ProcessResult, type RunProcessOptions } from '@hikoo-core/ai-tide-core';
 import { createWorktree, git, hasLinkedWorktree, inspectLinkedWorktree, listWorktrees, normalizeClonePaths, removeWorktree, scanWorktreePaths } from './git.js';
+import { parseWorktreeRegistrations } from './workspace-git.js';
 import { readFile } from 'node:fs/promises';
 
 const missingDevDir = 'xcrun: error: missing DEVELOPER_DIR path';
+// Windows can briefly retain handles in a fixture after its Git process exits.
+const gitFixtureCleanup = { recursive: true, force: true, maxRetries: 3, retryDelay: 50 } as const;
+
+test('worktree registrations convert Git for Windows paths and preserve the record flags', () => {
+  const output = [
+    'worktree D:/ws/worktrees/member/repo\0HEAD 123',
+    'worktree d:/ws/repo/\0locked',
+    'worktree d:/ws/repo with space/\0prunable gitdir file points to non-existent location',
+    'worktree //server/share/checkout\0locked fixture reason\0prunable',
+  ].join('\0\0') + '\0\0';
+  assert.deepEqual(parseWorktreeRegistrations(output, 'win32'), [
+    { path: 'D:\\ws\\worktrees\\member\\repo', locked: false, prunable: false },
+    { path: 'D:\\ws\\repo', locked: true, prunable: false },
+    { path: 'D:\\ws\\repo with space', locked: false, prunable: true },
+    { path: '\\\\server\\share\\checkout', locked: true, prunable: true },
+  ]);
+  for (const platform of ['darwin', 'linux'] as const) {
+    assert.deepEqual(parseWorktreeRegistrations(output, platform), [
+      { path: 'D:/ws/worktrees/member/repo', locked: false, prunable: false },
+      { path: 'd:/ws/repo/', locked: true, prunable: false },
+      { path: 'd:/ws/repo with space/', locked: false, prunable: true },
+      { path: '//server/share/checkout', locked: true, prunable: true },
+    ]);
+  }
+});
 
 test('a worktree RPC stays pending beyond two minutes and returns the completed checkout', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'library-worktree-rpc-')));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, gitFixtureCleanup));
   const repo = { id: 'repo', path: join(root, 'source') };
   await mkdir(repo.path);
   await git(repo.path, ['init', '-q']);
@@ -55,7 +81,7 @@ test('a worktree RPC stays pending beyond two minutes and returns the completed 
 
 test('worktree add gives a slow checkout ten minutes and rolls back a partially registered checkout', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'library-worktree-rollback-')));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, gitFixtureCleanup));
   const repo = { id: 'repo', path: join(root, 'source') };
   await mkdir(repo.path);
   await git(repo.path, ['init', '-q']);
@@ -85,7 +111,7 @@ test('worktree add gives a slow checkout ten minutes and rolls back a partially 
 
 test('worktree rollback preserves a pre-existing destination and removes its own half-created directory', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'library-worktree-partial-')));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, gitFixtureCleanup));
   const repo = { id: 'repo', path: join(root, 'source') };
   await mkdir(repo.path);
   await git(repo.path, ['init', '-q']);
@@ -111,7 +137,7 @@ test('worktree rollback preserves a pre-existing destination and removes its own
 
 test('one rev-parse validates a linked worktree and reads its branch', async t => {
   const base = await mkdtemp(join(tmpdir(), 'library-git-trace-'));
-  t.after(() => rm(base, { recursive: true, force: true }));
+  t.after(() => rm(base, gitFixtureCleanup));
   const root = await realpath(base), repo = join(root, 'source repo');
   await mkdir(repo);
   await git(repo, ['init', '-q']);
@@ -251,7 +277,7 @@ test('macOS Git retries with the CLT executable and the original process options
 
 test('host Git ignores repository hooks and fsmonitor during a worktree checkout', async t => {
   const base = await mkdtemp(join(tmpdir(), 'library-git-'));
-  t.after(() => rm(base, { recursive: true, force: true }));
+  t.after(() => rm(base, gitFixtureCleanup));
   const repo = join(base, 'repo'), worktree = join(base, 'checkout');
   await git(base, ['init', repo]);
   await git(repo, ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
@@ -276,7 +302,7 @@ test('host Git ignores repository hooks and fsmonitor during a worktree checkout
 
 test('removing a worktree prunes empty parents and preserves sibling worktrees', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'library-worktree-parents-')));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, gitFixtureCleanup));
   await git(root, ['init', '-q']);
   await git(root, ['-c', 'user.name=Tests', '-c', 'user.email=tests@example.invalid', 'commit', '--allow-empty', '-qm', 'Initial']);
   const first = worktreePath(root, 'reviewer', 'first'), second = worktreePath(root, 'reviewer', 'second');
@@ -293,7 +319,7 @@ test('removing a worktree prunes empty parents and preserves sibling worktrees',
 
 test('listing worktrees skips bad links in scan order and still reports missing Git', async t => {
   const base = await realpath(await mkdtemp(join(tmpdir(), 'library-worktrees-')));
-  t.after(() => rm(base, { recursive: true, force: true }));
+  t.after(() => rm(base, gitFixtureCleanup));
   const root = join(base, 'workspace'), repo = join(base, 'repo');
   const damaged = worktreePath(root, 'broken', 'app');
   await mkdir(damaged, { recursive: true });

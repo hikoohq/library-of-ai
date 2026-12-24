@@ -182,7 +182,8 @@ test('old cleanup endpoints protect manual worktrees in in-place and legacy work
     assert.equal(result.skipped[0]?.kind, 'protected');
     await assert.rejects(f.call('workspaces.cleanup'), { code: 'FORBIDDEN' });
     assert.equal(await readFile(join(tree, 'source.txt'), 'utf8'), 'source');
-    assert.ok((await git(repo, ['worktree', 'list', '--porcelain'])).includes(tree));
+    // Git for Windows prints forward slashes even when Node builds paths with backslashes.
+    assert.ok((await git(repo, ['worktree', 'list', '--porcelain'])).includes(tree.split(sep).join('/')));
   }
   assert.equal(trashCalls, 0);
 });
@@ -483,7 +484,8 @@ test('partial cleanup reports completed deletion and restores the item refused b
   const good = join(f.paths.runs, 'good'), denied = join(f.paths.runs, 'denied');
   await Promise.all([write(good, 'good'), write(denied, 'protected')]);
   const fs = createRequire(import.meta.url)('node:fs/promises') as typeof import('node:fs/promises');
-  const actualUnlink = fs.unlink, prefix = join(f.paths.hikoo, workspaceQuarantineName) + '/';
+  // The mocked unlink receives a native path, including the Windows separator.
+  const actualUnlink = fs.unlink, prefix = join(f.paths.hikoo, workspaceQuarantineName) + sep;
   const override = t.mock.method(fs, 'unlink', async (path: Parameters<typeof fs.unlink>[0]) => {
     if (typeof path === 'string' && path.startsWith(prefix) && await readFile(path, 'utf8') === 'protected')
       throw Object.assign(new Error('Fixture permission denied'), { code: 'EACCES' });
