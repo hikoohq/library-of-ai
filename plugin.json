@@ -3,7 +3,7 @@
   "protocolMajor": 1,
   "id": "hikoo.library-of-ai",
   "name": "工作区 · Workspaces",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "kind": "composite",
   "description": "Manage open workspaces, Git worktrees and safe exports.",
   "privileges": [
