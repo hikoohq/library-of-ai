@@ -1112,11 +1112,20 @@ test('worktree isolates source and cache edits and protects dirty and registered
   active = [{ memberId: selection.memberId, recordId: 'at-workspace-root', cwd: root }];
   assert.deepEqual(await call('worktrees.remove', selection, groups), { removed: true });
   const disposable = await service.worktree({ ...selection, memberId: 'cleanup-check', branch: 'feature' });
+  // Git for Windows writes forward slashes for every registration, including prunable worktrees.
+  const disposableRegistration = 'worktree ' + disposable.path.split(sep).join('/');
+  const readDisposableRegistration = async () =>
+    (await git(repo, ['worktree', 'list', '--porcelain', '-z'], { requireCompleteOutput: true }))
+      .split('\0\0').find(record => record.split('\0', 1)[0] === disposableRegistration);
+  assert.ok(await readDisposableRegistration(), 'Expected the disposable worktree to be registered before cleanup.');
+
   await service.cleanup({ workspaceId });
+  await assert.rejects(lstat(disposable.path), { code: 'ENOENT' });
+  assert.equal(await readDisposableRegistration(), undefined, 'Git still registers the disposable worktree after cleanup.');
   await assert.rejects(readFile(join(tree.path, 'source.txt')), { code: 'ENOENT' });
   assert.equal(await readFile(join(base, 'trash', '0', 'source.txt'), 'utf8'), 'source');
-  assert(!(await git(repo, ['worktree', 'list', '--porcelain'])).includes(disposable.path));
   assert.equal(await readFile(join(original, 'source.txt'), 'utf8'), 'source');
+  assert.equal(await readFile(join(repo, 'source.txt'), 'utf8'), 'source');
 });
 
 test('workspace creation and the group sandbox RPC save policy fields and clear an egress override', async t => {
