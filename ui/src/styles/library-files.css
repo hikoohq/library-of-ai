@@ -305,6 +305,13 @@
   transition: background-color 130ms ease;
 }
 
+/* A large folder adds thousands of rows; those outside the tree's view are skipped. */
+.library-file-row:nth-child(n + 100) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 26px;
+  overflow-clip-margin: 4px;
+}
+
 .library-file-row.is-active {
   background: var(--sp-selected);
 }

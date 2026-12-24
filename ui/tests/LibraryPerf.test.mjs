@@ -79,7 +79,14 @@ function makeReactStubContents() {
   ].join("\n");
 }
 
+/** The stub React leaves components undrawn; a file row has no state, so it can be drawn while walking the tree. */
+function drawn(node) {
+  // esbuild may append a number to the function's name.
+  return node?.type?.name?.startsWith("WorkspaceFileRow") ? node.type(node.props) : node;
+}
+
 function collectText(node, out = []) {
+  node = drawn(node);
   if (node == null || typeof node === "boolean") return out;
   if (typeof node === "string" || typeof node === "number") {
     out.push(String(node));
@@ -532,6 +539,7 @@ describe("Items 6 & 8: library-of-ai WorkspaceFilesPane two-phase shallow loadin
 
     try {
       const findTreeItem = (node, targetPath) => {
+        node = drawn(node);
         if (!node || typeof node !== "object") return null;
         if (node.props?.["data-file-path"] === targetPath) return node;
         const children = Array.isArray(node.props?.children)

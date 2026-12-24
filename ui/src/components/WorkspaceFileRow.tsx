@@ -1,0 +1,280 @@
+import { memo, useEffect, useRef, type CSSProperties, type RefObject } from "react";
+import { StatusBadge } from "@hikoo-core/ai-weaver-ui/react";
+import { t } from "../i18n.js";
+import {
+  formatByteSize,
+  shortTime,
+  type WorkspaceFileEntry,
+  type WorkspaceRepoGitSummary,
+} from "../library-types.js";
+import {
+  buildFileEntryRowClassName,
+  getFileEntryIconHref,
+  gitStatusTone,
+  gitStatusTooltipSpec,
+  hasFileEntryBadges,
+  splitEntryPath,
+} from "../workspace-files-model.js";
+
+interface TriStateCheckboxProps {
+  checked: boolean;
+  indeterminate: boolean;
+  covered?: boolean;
+  disabled?: boolean;
+  ariaLabel: string;
+  title?: string;
+  onChange: (checked: boolean) => void;
+}
+
+function TriStateCheckbox({
+  checked,
+  indeterminate,
+  covered = false,
+  disabled = false,
+  ariaLabel,
+  title,
+  onChange,
+}: TriStateCheckboxProps) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (inputRef.current) {
+      inputRef.current.indeterminate = indeterminate;
+    }
+  }, [indeterminate, checked]);
+
+  return (
+    <label
+      className={[
+        "library-file-check",
+        covered ? "is-covered" : "",
+        disabled ? "is-disabled" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+      title={title}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <input
+        ref={inputRef}
+        type="checkbox"
+        checked={checked}
+        disabled={disabled}
+        aria-checked={indeterminate ? "mixed" : checked}
+        aria-label={ariaLabel}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+    </label>
+  );
+}
+
+export interface WorkspaceFileRowActions {
+  select: (entry: WorkspaceFileEntry) => void;
+  toggleCheck: (relativePath: string, checked: boolean) => void;
+  reveal: (relativePath: string) => void;
+  trash: (paths: string[]) => void;
+}
+
+interface WorkspaceFileRowProps {
+  entry: WorkspaceFileEntry;
+  depth: number;
+  onlyChanged: boolean;
+  batchMode: boolean;
+  isActive: boolean;
+  isExpanded: boolean;
+  checked: boolean;
+  indeterminate: boolean;
+  coveredByParent: boolean;
+  /** Folder sizes of this level are still being computed. */
+  sizePending: boolean;
+  repoInfo?: WorkspaceRepoGitSummary;
+  /** Only redraws the row when the language changes. */
+  locale: string;
+  /** Always the newest handlers; the ref itself never changes, so typing in the editor leaves the tree alone. */
+  actions: RefObject<WorkspaceFileRowActions | null>;
+}
+
+export const WorkspaceFileRow = memo(function WorkspaceFileRow({
+  entry,
+  depth,
+  onlyChanged,
+  batchMode,
+  isActive,
+  isExpanded,
+  checked,
+  indeterminate,
+  coveredByParent,
+  sizePending,
+  repoInfo,
+  actions,
+}: WorkspaceFileRowProps) {
+  const isDir = entry.kind === "dir";
+  const isDeleted = entry.gitStatus === "D";
+  const checkDisabled = Boolean(entry.protected || isDeleted);
+  const checkTitle = isDeleted
+    ? t("library.files.deletedDisabled", "该文件已在工作区删除（Git 待提交删除）")
+    : entry.protected
+      ? t("library.files.badgeProtected", "受保护")
+      : coveredByParent
+        ? t("library.files.coveredByParentTip", "已随上级目录勾选，取消勾选将保留此项")
+        : indeterminate
+          ? t("library.files.partialSelectedTip", "已勾选部分子项，点击全选该目录")
+          : undefined;
+  const isPendingDirSize = isDir && entry.size === 0 && Boolean(entry.sizePartial);
+  const displaySize = isDeleted
+    ? ""
+    : isPendingDirSize
+      ? (sizePending ? t("library.files.sizeCalculating", "计算中…") : "")
+      : formatByteSize(entry.size, entry.sizePartial);
+  const { fileName, dirPath } = onlyChanged
+    ? splitEntryPath(entry.relativePath)
+    : { fileName: entry.name, dirPath: "" };
+  const hasBadges = hasFileEntryBadges(entry, onlyChanged, repoInfo);
+  const gitTipSpec = gitStatusTooltipSpec(entry.gitStatus);
+
+  return (
+    <div
+      role="treeitem"
+      aria-expanded={isDir ? isExpanded : undefined}
+      aria-selected={batchMode ? checked : isActive}
+      data-file-path={entry.relativePath}
+      className={buildFileEntryRowClassName({
+        batchMode,
+        isActive,
+        checked,
+        coveredByParent,
+        indeterminate,
+        hidden: entry.hidden,
+        protectedEntry: entry.protected,
+        isDeleted,
+      })}
+      style={{ "--file-depth": depth } as CSSProperties}
+    >
+      {batchMode && (
+        <TriStateCheckbox
+          checked={checked}
+          indeterminate={indeterminate}
+          covered={coveredByParent}
+          disabled={checkDisabled}
+          ariaLabel={entry.relativePath}
+          title={checkTitle}
+          onChange={(nextChecked) => actions.current?.toggleCheck(entry.relativePath, nextChecked)}
+        />
+      )}
+
+      <button
+        type="button"
+        className="library-file-main"
+        onClick={() => actions.current?.select(entry)}
+        title={entry.relativePath}
+      >
+        <span className={`library-file-chevron-slot${isDir && !onlyChanged ? "" : " is-spacer"}`} aria-hidden="true">
+          {isDir && !onlyChanged && (
+            <svg className={`library-file-chevron${isExpanded ? " is-open" : ""}`}>
+              <use href="#i-chevron-right" />
+            </svg>
+          )}
+        </span>
+
+        <span className="library-file-icon" aria-hidden="true">
+          <svg className="icon">
+            <use href={getFileEntryIconHref(entry)} />
+          </svg>
+        </span>
+
+        <span className="library-file-label">
+          <span className="library-file-name-wrap">
+            <span className="library-file-name">{fileName}</span>
+            {onlyChanged && dirPath && (
+              <span className="library-file-dir sp-mono" title={dirPath}>
+                {dirPath}
+              </span>
+            )}
+          </span>
+          {hasBadges && (
+            <span className="library-file-badges">
+              {entry.isCloned && (
+                <span className="library-file-tag library-file-tag--cloned">
+                  {t("library.files.badgeCloned", "克隆")}
+                </span>
+              )}
+              {entry.protected && (
+                <span className="library-file-tag library-file-tag--protected">
+                  {t("library.files.badgeProtected", "受保护")}
+                </span>
+              )}
+              {entry.kind === "symlink" && (
+                <span className="library-file-tag">
+                  {t("library.files.badgeSymlink", "软链")}
+                </span>
+              )}
+              {entry.gitStatus && (
+                <span title={gitTipSpec ? t(gitTipSpec[0], gitTipSpec[1]) : undefined}>
+                  <StatusBadge tone={gitStatusTone(entry.gitStatus)}>
+                    {entry.gitStatus === "dirty"
+                      ? entry.dirtyCount
+                        ? t("library.files.badgeDirtyCount", "{count} 处改动", { count: entry.dirtyCount })
+                        : "M"
+                      : entry.gitStatus}
+                  </StatusBadge>
+                </span>
+              )}
+              {onlyChanged && entry.changeReason === "recent" && !entry.gitStatus && (
+                <span className="library-file-tag">{t("library.files.badgeRecent", "最近")}</span>
+              )}
+              {repoInfo && repoInfo.unpushedCount > 0 && (
+                <span className="library-file-tag library-file-tag--warn">
+                  {t("library.files.repoUnpushed", "{count} 未推", { count: repoInfo.unpushedCount })}
+                </span>
+              )}
+              {repoInfo && !repoInfo.hasUpstream && (
+                <span className="library-file-tag library-file-tag--warn">
+                  {t("library.files.repoNoUpstream", "无远端跟踪")}
+                </span>
+              )}
+            </span>
+          )}
+        </span>
+      </button>
+
+      <span className="library-file-size sp-mono" title={entry.mtime ? shortTime(entry.mtime) : undefined}>
+        {displaySize || "—"}
+      </span>
+
+      {!batchMode && (
+        <span className="library-file-row-actions">
+          <button
+            type="button"
+            className="library-file-icon-btn"
+            disabled={isDeleted}
+            title={
+              isDeleted
+                ? t("library.files.deletedDisabled", "该文件已在工作区删除（Git 待提交删除）")
+                : t("library.files.revealItem", "在访达中显示")
+            }
+            aria-label={`${t("library.files.revealItem", "在访达中显示")} ${entry.name}`}
+            onClick={() => actions.current?.reveal(entry.relativePath)}
+          >
+            <svg className="icon"><use href="#i-external" /></svg>
+          </button>
+          <button
+            type="button"
+            className="library-file-icon-btn is-danger"
+            disabled={Boolean(entry.protected || isDeleted)}
+            title={
+              isDeleted
+                ? t("library.files.deletedDisabled", "该文件已在工作区删除（Git 待提交删除）")
+                : entry.protected
+                  ? t("library.files.badgeProtected", "受保护")
+                  : t("library.files.trashItem", "移入废纸篓")
+            }
+            aria-label={`${t("library.files.trashItem", "移入废纸篓")} ${entry.name}`}
+            onClick={() => actions.current?.trash([entry.relativePath])}
+          >
+            <svg className="icon"><use href="#i-trash" /></svg>
+          </button>
+        </span>
+      )}
+    </div>
+  );
+});
