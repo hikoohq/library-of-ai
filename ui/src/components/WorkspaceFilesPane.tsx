@@ -706,6 +706,8 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     subdirStatsQueueRef.current = [];
 
     if (!isSameWorkspace) {
+      rootDataRef.current = null;
+      dirEntriesRef.current = {};
       expandedDirsRef.current = {};
       activePathRef.current = null;
       activeDeletedRef.current = false;
@@ -738,16 +740,23 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       return;
     }
 
-    if (detail.rootMissing) {
-      setRootLoading(false);
+    const rootChanged = prevRootPath !== detail.rootPath;
+    if (rootChanged) {
+      rootDataRef.current = null;
+      dirEntriesRef.current = {};
+      expandedDirsRef.current = {};
+      setRootData(null);
+      setDirStatsLoading({});
+      setRootStatsFailed(false);
+      setRootError(null);
+      setDirEntries({});
+      setDirMeta({});
+      setExpandedDirs({});
       setLoadingDirs({});
-      setFileLoading(false);
-      return;
-    }
-
-    if (prevMissing || prevRootPath !== detail.rootPath) {
-      const rootChanged = prevRootPath !== detail.rootPath;
-      if (rootChanged && !editorDirtyRef.current) {
+      setBatchMode(false);
+      setSelectedPaths([]);
+      setPendingTrash(null);
+      if (!editorDirtyRef.current) {
         activePathRef.current = null;
         activeDeletedRef.current = false;
         fileDataRef.current = null;
@@ -760,6 +769,16 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         setEditDraft("");
         setFileEol("\n");
       }
+    }
+
+    if (detail.rootMissing) {
+      setRootLoading(false);
+      setLoadingDirs({});
+      setFileLoading(false);
+      return;
+    }
+
+    if (prevMissing || rootChanged) {
       void reloadAllRef.current({ keepExpanded: !rootChanged, syncOpenFile: Boolean(activePathRef.current) });
     }
   }, [detail.id, detail.rootMissing, detail.rootPath, loadDirectory]);

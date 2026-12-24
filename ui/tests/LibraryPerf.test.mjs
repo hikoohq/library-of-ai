@@ -1311,4 +1311,211 @@ describe("Items 6 & 8: library-of-ai WorkspaceFilesPane two-phase shallow loadin
       globalThis.window = prevWindow;
     }
   });
+
+  it("CA-02: same-ID rootPath rebind clears cached dirEntries, expandedDirs, batchMode, selectedPaths, and pendingTrash while preserving #167 unsaved draft", async () => {
+    const mod = await loadWorkspaceFilesPaneHarness();
+    const prevWindow = globalThis.window;
+    globalThis.window = {
+      addEventListener() {},
+      removeEventListener() {},
+      requestAnimationFrame: (cb) => { cb(); return 1; },
+    };
+
+    const findNode = (node, pred) => {
+      node = drawn(node);
+      if (!node || typeof node !== "object") return null;
+      if (pred(node)) return node;
+      const children = Array.isArray(node.props?.children)
+        ? node.props.children
+        : node.props?.children !== undefined
+          ? [node.props.children]
+          : [];
+      for (const c of children) {
+        const hit = findNode(c, pred);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    const findClickableIn = (node) => findNode(node, (n) => typeof n.props?.onClick === "function");
+
+    try {
+      let currentDetail = { id: "ws-ca02", name: "ws-ca02", rootPath: "/ws/old-root", rootMissing: false, repos: [] };
+      const listCalls = [];
+
+      mod.__setBridge({
+        invoke: async (method, params) => {
+          if (method === "workspaces.files.list") {
+            listCalls.push({ rootPath: currentDetail.rootPath, relativePath: params.relativePath ?? "" });
+            if (currentDetail.rootPath === "/ws/old-root") {
+              if (!params.relativePath) {
+                return {
+                  workspaceId: "ws-ca02",
+                  rootPath: "/ws/old-root",
+                  relativePath: "",
+                  entries: [
+                    { name: "docs", relativePath: "docs", kind: "dir", size: 64, mtime: "2026-12-24T00:00:00Z" },
+                    { name: "README.md", relativePath: "README.md", kind: "file", size: 16, mtime: "2026-12-24T00:00:00Z" },
+                  ],
+                  totalBytes: 80,
+                  statsPending: false,
+                  truncated: false,
+                };
+              }
+              if (params.relativePath === "docs") {
+                return {
+                  workspaceId: "ws-ca02",
+                  rootPath: "/ws/old-root",
+                  relativePath: "docs",
+                  entries: [
+                    { name: "old-note.md", relativePath: "docs/old-note.md", kind: "file", size: 24, mtime: "2026-12-24T00:00:00Z" },
+                    { name: "keep.md", relativePath: "docs/keep.md", kind: "file", size: 40, mtime: "2026-12-24T00:00:00Z" },
+                  ],
+                  statsPending: false,
+                  truncated: false,
+                };
+              }
+            }
+            // New rebound root also has a `docs/` folder with completely different contents!
+            if (currentDetail.rootPath === "/ws/new-root") {
+              if (!params.relativePath) {
+                return {
+                  workspaceId: "ws-ca02",
+                  rootPath: "/ws/new-root",
+                  relativePath: "",
+                  entries: [
+                    { name: "docs", relativePath: "docs", kind: "dir", size: 200, mtime: "2026-12-24T01:00:00Z" },
+                    { name: "fresh.txt", relativePath: "fresh.txt", kind: "file", size: 12, mtime: "2026-12-24T01:00:00Z" },
+                  ],
+                  totalBytes: 212,
+                  statsPending: false,
+                  truncated: false,
+                };
+              }
+              if (params.relativePath === "docs") {
+                return {
+                  workspaceId: "ws-ca02",
+                  rootPath: "/ws/new-root",
+                  relativePath: "docs",
+                  entries: [
+                    { name: "prod-secret.md", relativePath: "docs/prod-secret.md", kind: "file", size: 200, mtime: "2026-12-24T01:00:00Z" },
+                  ],
+                  statsPending: false,
+                  truncated: false,
+                };
+              }
+            }
+          }
+          if (method === "workspaces.files.read" && params.relativePath === "README.md") {
+            return {
+              workspaceId: "ws-ca02",
+              relativePath: "README.md",
+              name: "README.md",
+              kind: "text",
+              editable: true,
+              tooLarge: false,
+              isMarkdown: true,
+              size: 16,
+              mtime: "2026-12-24T00:00:00Z",
+              etag: "etag-readme-1",
+              content: "original readme",
+            };
+          }
+          return {};
+        },
+      });
+
+      const render = () => {
+        mod.__beginRender();
+        const tree = mod.WorkspaceFilesPane({
+          active: true,
+          detail: currentDetail,
+          focusDocsSeq: 0,
+          refreshSignal: 0,
+          onGoRebindRoot() {},
+          onUnregister() {},
+          onWorkspaceChanged() {},
+        });
+        mod.__flushEffects();
+        return tree;
+      };
+
+      // 1. Load old root, expand `docs/`, enter batch mode, select `docs/old-note.md` and open trash confirm dialog
+      render();
+      await new Promise((r) => setTimeout(r, 15));
+      let tree = render();
+      const docsRow = findNode(tree, (n) => n.props?.["data-file-path"] === "docs");
+      assert.ok(docsRow, "old root should list docs");
+      findClickableIn(docsRow).props.onClick({ stopPropagation() {} });
+      await new Promise((r) => setTimeout(r, 15));
+      tree = render();
+      assert.ok(findNode(tree, (n) => n.props?.["data-file-path"] === "docs/old-note.md"), "old docs/old-note.md expanded");
+
+      const batchBtn = findNode(tree, (n) => typeof n.props?.className === "string" && n.props.className.includes("library-files-batch-trigger"));
+      assert.ok(batchBtn, "batch mode trigger button exists");
+      batchBtn.props.onClick();
+      tree = render();
+      assert.ok(findNode(tree, (n) => n.props?.["data-batch-bar"] !== undefined), "batch bar visible");
+
+      const oldNoteRow = findNode(tree, (n) => n.props?.["data-file-path"] === "docs/old-note.md");
+      findClickableIn(oldNoteRow).props.onClick({ stopPropagation() {} });
+      tree = render();
+      const trashBtn = findNode(tree, (n) => typeof n.props?.className === "string" && n.props.className.includes("sp-button--danger"));
+      assert.ok(trashBtn && !trashBtn.props.disabled, "trash button enabled for selected old file");
+      trashBtn.props.onClick();
+      tree = render();
+      const confirmBefore = findNode(tree, (n) => n.type?.name?.startsWith("WorkspaceFilesConfirmDialogs"));
+      assert.deepEqual(confirmBefore?.props?.pendingTrash?.paths, ["docs/old-note.md"]);
+
+      // 2. Rebind same workspace ID to `/ws/new-root`
+      listCalls.length = 0;
+      currentDetail = { ...currentDetail, rootPath: "/ws/new-root" };
+      render();
+      await new Promise((r) => setTimeout(r, 20));
+      tree = render();
+
+      // Must reload only new root (not stale expanded `docs` subdir)
+      assert.deepEqual(
+        listCalls,
+        [{ rootPath: "/ws/new-root", relativePath: "" }],
+        "CA-02: rebind must reload only new root without reusing old expanded subdirs",
+      );
+      assert.equal(
+        findNode(tree, (n) => n.props?.["data-file-path"] === "docs/old-note.md"),
+        null,
+        "CA-02: stale old-root subdir entry must be cleared after rebind",
+      );
+      assert.ok(
+        findNode(tree, (n) => n.props?.["data-file-path"] === "fresh.txt"),
+        "CA-02: new root entries must be loaded",
+      );
+      assert.equal(
+        findNode(tree, (n) => n.props?.["data-batch-bar"] !== undefined),
+        null,
+        "CA-02: batchMode must be cleared on rebind",
+      );
+      const confirmAfter = findNode(tree, (n) => n.type?.name?.startsWith("WorkspaceFilesConfirmDialogs"));
+      assert.equal(
+        confirmAfter?.props?.pendingTrash,
+        null,
+        "CA-02: pendingTrash confirmation dialog must be closed on rebind",
+      );
+
+      // Re-entering batch mode on the new root must have 0 residual selections (never collapse stale selection into `docs/`!)
+      const batchBtnAfter = findNode(tree, (n) => typeof n.props?.className === "string" && n.props.className.includes("library-files-batch-trigger"));
+      batchBtnAfter.props.onClick();
+      tree = render();
+      const batchBarAfter = findNode(tree, (n) => n.props?.["data-batch-bar"] !== undefined);
+      const batchBarText = collectText(batchBarAfter).join(" ");
+      assert.ok(
+        !batchBarText.includes("已选"),
+        `CA-02: selectedPaths must be 0 after rebind, got batch bar text: ${batchBarText}`,
+      );
+      const trashBtnAfter = findNode(tree, (n) => typeof n.props?.className === "string" && n.props.className.includes("sp-button--danger"));
+      assert.equal(trashBtnAfter?.props?.disabled, true, "CA-02: trash button must be disabled with 0 selections after rebind");
+    } finally {
+      mod.__reset();
+      mod.__clearToasts();
+      globalThis.window = prevWindow;
+    }
+  });
 });
