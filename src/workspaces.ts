@@ -15,7 +15,6 @@ import { absent, checkCloneTargetPath, id, inside, invalidClonePath, text } from
 import { cleanupBlockers, createBranch, createWorktree, git, hasLinkedWorktree, listBranches, listWorktrees,
   normalizeClonePaths, removeWorktree, scanWorktreePaths, type Worktree } from './git.js';
 import { exportWorkspace, normalizeExportExcludes } from './export.js';
-import { legacyWorkspaceCleanup } from './workspace-cleanup.js';
 import { cloneProvenance, relativeTo } from './workspace-tree.js';
 import { containsTargetPath, inspectTargets, reservedTargetNames, reserveTargetName, scanTargetRepositories, targetPathsOverlap } from './target-inspector.js';
 import type { ActiveSession, LaunchIdentitiesResponse, LaunchIdentityRouteMode, WorkspaceAdapterCapabilities, WorkspaceCreateInput,
@@ -688,9 +687,6 @@ export class Workspaces {
     await removeResource(this.home, 'workspace', entry.id);
     await this.host.callCapability('hikoo.core', 'tags.remove', { kind: 'workspace', id: entry.id }).catch(() => undefined);
     return { removed: true };
-  }
-  async cleanup(p: Document) {
-    return legacyWorkspaceCleanup(this, id(p.workspaceId));
   }
   async branch(p: Document) {
     const { document } = await this.location(p.workspaceId);

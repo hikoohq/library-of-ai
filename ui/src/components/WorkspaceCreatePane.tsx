@@ -20,6 +20,7 @@ import {
   focusFormField,
   getTargetsBlockingError,
   resolveEffectiveTargetPreview,
+  shouldIgnoreFormEsc,
   usePageDraftState,
   usePaperToast,
   useUiBridge,
@@ -27,10 +28,10 @@ import {
   useUiPreferences,
   validateHikooIdInput,
   type AdvancedSummaryItem,
+  type DraftPreview,
   type PageSaveValidationIssue,
   type WorkspaceTargetsInspectionState,
 } from "@hikoo-core/ai-weaver-ui/react";
-import { shouldIgnoreFormEsc, type DraftPreview } from "../draft-motion.js";
 import { t } from "../i18n.js";
 import { errorText, getErrorDetailCode } from "../library-types.js";
 import { validateWorkspaceName } from "../library-validation.js";

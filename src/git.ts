@@ -4,8 +4,7 @@ import { failedPrecondition, invalidArgument, isVortexError, notFound } from '@h
 import { isExecutableFile, isPathWithin, runProcess, type RunProcessOptions } from '@hikoo-core/ai-tide-core';
 import { SUBAGENT_WORKTREE_PREFIX, worktreePath, workspacePaths, type WorkspaceRepo } from '@hikoo-core/ai-scroll-spec';
 import { cowClone, FORCE_COPY_REASON, inspectSourceSymlinks, preflightCow, type CowMechanism, type CowRuntime, type CowStrategy } from './cow.js';
-import { absent, checkCloneTargetPath, id, inside, invalidClonePath, isId, text } from './paths.js';
-import { localEntry, sameFile } from './artifact-move.js';
+import { absent, checkCloneTargetPath, id, inside, invalidClonePath, isId, localEntry, sameFile, text } from './paths.js';
 import { cloneWorktreeFiles, completeGitPaths, GIT_PATH_LIMIT, planWorktreeFiles, type WorktreeSourceCloneSummary } from './worktree-cow.js';
 import type { Worktree, WorktreeCloneSummary } from './contract.js';
 export type { Worktree, WorktreeCloneSummary };

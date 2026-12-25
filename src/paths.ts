@@ -1,3 +1,4 @@
+import { lstat, realpath } from 'node:fs/promises';
 import { posix, win32 } from 'node:path';
 import { invalidArgument, isVortexError } from '@hikoo-core/ai-law-contracts';
 import { checkId, workspaceRelativePath } from '@hikoo-core/ai-scroll-spec';
@@ -5,6 +6,18 @@ import { isPathWithin } from '@hikoo-core/ai-tide-core';
 
 export const absent = (e: unknown) => (e as NodeJS.ErrnoException).code === 'ENOENT';
 export const inside = (root: string, path: string): boolean => isPathWithin(root, path);
+
+type FileIdentity = { dev: bigint; ino: bigint };
+
+export function sameFile(actual: FileIdentity | undefined, expected: FileIdentity) {
+  return actual?.dev === expected.dev && actual.ino === expected.ino;
+}
+
+export async function localEntry(path: string) {
+  const missing = (error: NodeJS.ErrnoException) => { if (!absent(error)) throw error; };
+  const entry = await lstat(path, { bigint: true }).catch(missing);
+  if (entry && !entry.isSymbolicLink() && await realpath(path).catch(missing) === path) return entry;
+}
 
 export function invalidClonePath(path: unknown, reason: string) {
   return invalidArgument('Invalid or forbidden clone path.', { code: 'INVALID_CLONE_PATH', path, reason });

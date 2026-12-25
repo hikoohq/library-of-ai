@@ -132,14 +132,6 @@ body {
   min-height: 0;
 }
 
-.library-flip-ghost {
-  position: fixed;
-  z-index: var(--sp-z-popover);
-  pointer-events: none;
-  transform-origin: top left;
-  will-change: transform, opacity;
-}
-
 .library-group-nav {
   display: flex;
   flex-wrap: wrap;

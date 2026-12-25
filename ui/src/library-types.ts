@@ -51,7 +51,6 @@ import type {
   WorkspaceDetailData,
   WorkspaceDirtyGitConfirmation,
   WorkspaceDirtyRepoDetail,
-  WorkspaceDocumentSummary,
   WorkspaceFileEntry,
   WorkspaceFileGitStatus,
   WorkspaceFileReadInput,
@@ -126,7 +125,6 @@ export type {
   WorkspaceDetailData,
   WorkspaceDirtyGitConfirmation,
   WorkspaceDirtyRepoDetail,
-  WorkspaceDocumentSummary,
   WorkspaceFileEntry,
   WorkspaceFileGitStatus,
   WorkspaceFileReadInput,
@@ -191,38 +189,6 @@ export interface WorkspaceSandboxDraft {
   allowedDomains: string[];
 }
 
-export type ArtifactCategoryId = "worktrees" | "sandboxTmp" | "buildArtifacts";
-
-export const SHORT_LINK_ITEM_ID = "shortLink" as const;
-
-export interface ArtifactItem {
-  /** worktrees: `worktrees:<m>/<r>` | `dot-hikoo:<m>/<r>`; sandboxTmp: `tmp` | `runs` | `shortLink`; buildArtifacts: `artifacts` */
-  id: string;
-  label: string;
-  path: string;
-  bytes: number;
-  detail?: string;
-  reclaimable: boolean;
-  blockedReason?: string;
-  worktree?: {
-    memberId: string;
-    repoId: string;
-    branch: string;
-    dirtyCount: number;
-  };
-}
-
-export interface ArtifactCategory {
-  id: ArtifactCategoryId;
-  bytes: number;
-  fileCount: number;
-  dirCount: number;
-  lastModified?: string;
-  reclaimable: boolean;
-  blockedReason?: string;
-  items: ArtifactItem[];
-}
-
 export interface WorkspaceTmpLinkStatus {
   path: string;
   exists: boolean;
@@ -272,27 +238,6 @@ export interface WorkspaceSandboxInspect {
   seatCoverage?: WorkspaceSandboxSeatCoverageItem[];
 }
 
-export interface WorkspaceArtifactsInspect {
-  workspaceId: string;
-  categories: ArtifactCategory[];
-  totalBytes: number;
-  activeSessionCount: number;
-  groupCompleted: boolean;
-  tmpLink: WorkspaceTmpLinkStatus;
-  externWorktrees: WorkspaceExternalWorktree[];
-  sandbox: WorkspaceSandboxInspect;
-}
-
-export type ArtifactSkipKind = "protected" | "in_use" | "permission" | "failed";
-
-export interface WorkspaceArtifactsCleanResult {
-  freedBytes: number;
-  removed: string[];
-  skipped: Array<{ id: string; reason: string; kind?: ArtifactSkipKind }>;
-  warnings: string[];
-  tmpLinkRemoved: boolean;
-}
-
 export function readWorkspaceSandboxPolicy(workspace?: WorkspaceDetailData["workspace"]): WorkspaceSandboxPolicy | undefined {
   const raw = (workspace as (WorkspaceDetailData["workspace"] & { sandbox?: WorkspaceSandboxPolicy }) | undefined)?.sandbox;
   return raw && typeof raw === "object" ? raw : undefined;
@@ -313,23 +258,9 @@ export function resolveWorkspaceSandboxDraft(policy?: WorkspaceSandboxPolicy): W
   };
 }
 
-export function computeCategoryReclaimableBytes(category: ArtifactCategory): number {
-  if (!category.reclaimable) return 0;
-  const diskItems = category.items.filter((item) => item.id !== SHORT_LINK_ITEM_ID);
-  if (diskItems.length === 0) return category.items.length > 0 ? 0 : Math.max(0, category.bytes);
-  const allReclaimable = diskItems.every((item) => item.reclaimable);
-  if (allReclaimable) return Math.max(0, category.bytes);
-  return diskItems.reduce((sum, item) => sum + (item.reclaimable ? Math.max(0, item.bytes) : 0), 0);
-}
-
-export function computeTotalReclaimableBytes(categories: readonly ArtifactCategory[]): number {
-  return categories.reduce((sum, cat) => sum + computeCategoryReclaimableBytes(cat), 0);
-}
-
 export type WorkspaceAssociatedIdentity = WorkspaceIdentitySummary;
 export type WorkspaceSessionSourceKind = SessionRecordSourceKind;
 export type WorkspaceSessionHistoryItem = WorkspaceSessionItem;
-export type WorkspaceDocEntry = WorkspaceDocumentSummary;
 
 export interface WorkspaceTuiResumeState {
   supported: boolean;
@@ -350,15 +281,6 @@ export function resolveWorkspaceTuiResumeState(
     };
   }
   return { supported: false, hint: tuiLaunchUnsupportedHint() };
-}
-
-export interface WorkspaceDocsListResponse {
-  documents: WorkspaceDocumentSummary[];
-}
-
-export interface WorkspaceDocReadResponse {
-  path: string;
-  text: string;
 }
 
 export function extractAssociatedIdentities(detail?: WorkspaceDetailData): WorkspaceIdentitySummary[] {
