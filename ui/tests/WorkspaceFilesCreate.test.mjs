@@ -506,4 +506,72 @@ describe("WorkspaceFilesPane new text file helpers & UX (#W1-5)", () => {
       }
     }
   });
+
+  it("V18-11 & V18-57: expands canonical created.relativePath ancestor dirs on case-mismatched input and localizes LibraryApp strings in English", async () => {
+    const { readFileSync } = await import("node:fs");
+    const paneSrc = readFileSync(new URL("../src/components/WorkspaceFilesPane.tsx", import.meta.url), "utf8");
+    assert.match(paneSrc, /createdAncestorDirs/);
+    assert.match(paneSrc, /nextFile\.relativePath\.split\("\/"\)/);
+
+    const resolveDir = fileURLToPath(new URL("../src", import.meta.url));
+    const built = await esbuild({
+      stdin: {
+        contents: `export { t } from "./i18n.ts";`,
+        resolveDir,
+        loader: "ts",
+      },
+      bundle: true,
+      format: "esm",
+      platform: "node",
+      target: "es2022",
+      write: false,
+      plugins: [
+        {
+          name: "external-weaver",
+          setup(b) {
+            b.onResolve({ filter: /^@hikoo-core\/ai-weaver-ui(?:\/.*)?$/ }, ({ path }) => ({
+              path: import.meta.resolve(path),
+              external: true,
+            }));
+          },
+        },
+      ],
+    });
+    const { t } = await import("data:text/javascript;base64," + Buffer.from(built.outputFiles[0].contents).toString("base64"));
+    const { i18n } = await import("@hikoo-core/ai-weaver-ui");
+    const prev = i18n.get();
+    try {
+      i18n.set("en");
+      const samples = [
+        t("library.toast.registryIssues", "有 {count} 个工作区登记文件读取异常", { count: 2 }),
+        t("library.toast.exportedFiles", "已安全导出 {count} 个文件。", { count: 3 }),
+        t("library.unregister.removedStale", "已移除失效登记"),
+        t("library.unregister.removed", "已取消工作区登记"),
+        t("library.unregister.removedText", "{label}「{name}」（未删除本机磁盘目录）。", { label: "Workspace unregistered", name: "demo" }),
+        t("library.unregister.failedTitle", "无法移除工作区登记"),
+        t("library.git.worktreeCreatedStatus", "已创建成员 worktree。"),
+        t("library.git.branchCreatedStatus", "已创建 Git 分支。"),
+        t("library.git.worktreeReadySummary", "{memberId} / {repoId}（分支 {branch}）已就绪", { memberId: "dev", repoId: "app", branch: "feat/a" }),
+        t("library.git.worktreeReadyJoin", "{summary}。{detail}", { summary: "dev / app (branch feat/a) is ready", detail: "Synced" }),
+        t("library.git.worktreeCreatedTitle", "已创建 worktree"),
+        t("library.git.launchNow", "立即启动…"),
+      ];
+      for (const sample of samples) {
+        assert.doesNotMatch(sample, /[\u4e00-\u9fff「」（）。]/, `English string leaked CJK: ${sample}`);
+      }
+      const libAppSrc = readFileSync(new URL("../src/LibraryApp.tsx", import.meta.url), "utf8");
+      for (const leaked of [
+        "`有 ${result.issues.length} 个工作区登记文件读取异常`",
+        "`已安全导出 ${count} 个文件。`",
+        "title: \"无法移除工作区登记\"",
+        "wasWorktree ? \"已创建成员 worktree。\"",
+        "title: notice?.title ?? \"已创建 worktree\"",
+        "label: \"立即启动…\"",
+      ]) {
+        assert.equal(libAppSrc.includes(leaked), false, `LibraryApp.tsx still contains raw hardcoded Chinese: ${leaked}`);
+      }
+    } finally {
+      i18n.set(prev);
+    }
+  });
 });

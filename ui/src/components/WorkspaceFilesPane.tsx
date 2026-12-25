@@ -949,15 +949,23 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       const nextOnlyChanged = false;
       if (onlyChanged) setOnlyChanged(false);
 
-      if (validated.ancestorDirs.length > 0) {
+      readSeqRef.current += 1;
+      const nextFile = buildCreatedFileReadState(created, "");
+      const createdAncestorDirs = (() => {
+        const segs = nextFile.relativePath.split("/").filter(Boolean);
+        const dirs: string[] = [];
+        for (let i = 0; i < segs.length - 1; i += 1) {
+          dirs.push(segs.slice(0, i + 1).join("/"));
+        }
+        return dirs;
+      })();
+      const dirsToExpand = createdAncestorDirs.length > 0 ? createdAncestorDirs : validated.ancestorDirs;
+      if (dirsToExpand.length > 0) {
         const nextExpanded = { ...expandedDirsRef.current };
-        for (const dir of validated.ancestorDirs) nextExpanded[dir] = true;
+        for (const dir of dirsToExpand) nextExpanded[dir] = true;
         expandedDirsRef.current = nextExpanded;
         setExpandedDirs(nextExpanded);
       }
-
-      readSeqRef.current += 1;
-      const nextFile = buildCreatedFileReadState(created, "");
       activePathRef.current = nextFile.relativePath;
       setActivePath(nextFile.relativePath);
       activeDeletedRef.current = false;
