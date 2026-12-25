@@ -1203,6 +1203,30 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.sandbox.extraPathsLabelShort": { "zh-CN": "额外允许写入目录", en: "Extra Writable Paths" },
   "library.cleanup.showTree": { "zh-CN": "展开明细（{count} 类）", en: "Show details ({count})" },
   "library.cleanup.hideTree": { "zh-CN": "收起明细", en: "Hide details" },
+  "library.toast.registryIssues": {
+    "zh-CN": "有 {count} 个工作区登记文件读取异常",
+    en: { one: "{count} workspace registry file failed to load", other: "{count} workspace registry files failed to load" },
+  },
+  "library.toast.exportedFiles": {
+    "zh-CN": "已安全导出 {count} 个文件。",
+    en: { one: "Safely exported {count} file.", other: "Safely exported {count} files." },
+  },
+  "library.unregister.removedStale": { "zh-CN": "已移除失效登记", en: "Stale registration removed" },
+  "library.unregister.removed": { "zh-CN": "已取消工作区登记", en: "Workspace unregistered" },
+  "library.unregister.removedText": {
+    "zh-CN": "{label}「{name}」（未删除本机磁盘目录）。",
+    en: "{label}: “{name}” (local directory on disk was not deleted).",
+  },
+  "library.unregister.failedTitle": { "zh-CN": "无法移除工作区登记", en: "Failed to unregister workspace" },
+  "library.git.worktreeCreatedStatus": { "zh-CN": "已创建成员 worktree。", en: "Created member worktree." },
+  "library.git.branchCreatedStatus": { "zh-CN": "已创建 Git 分支。", en: "Created Git branch." },
+  "library.git.worktreeReadySummary": {
+    "zh-CN": "{memberId} / {repoId}（分支 {branch}）已就绪",
+    en: "{memberId} / {repoId} (branch {branch}) is ready",
+  },
+  "library.git.worktreeReadyJoin": { "zh-CN": "{summary}。{detail}", en: "{summary}. {detail}" },
+  "library.git.worktreeCreatedTitle": { "zh-CN": "已创建 worktree", en: "Worktree created" },
+  "library.git.launchNow": { "zh-CN": "立即启动…", en: "Launch now…" },
 };
 
 i18n.register(LIBRARY_MESSAGES);

@@ -282,6 +282,25 @@ test('workspace file creation handles an empty workspace, nested folders, and ex
   assert.deepEqual(changes, Array(3).fill({ workspaceId, filesChanged: true }));
 });
 
+test('workspace file creation uses on-disk parent casing and keeps canonical protected locations closed', async t => {
+  const base = await temporary(t, tmpdir()), home = join(base, 'home'), root = join(base, 'workspace');
+  useFileTestProfile(t, base);
+  await Promise.all([mkdir(join(root, 'Docs'), { recursive: true }), mkdir(join(root, 'Private'), { recursive: true })]);
+  await createWorkspace(home, { id: 'lab', name: 'Lab', rootPath: root, repos: [] });
+  await createWorkspace(home, { id: 'private', name: 'Private', rootPath: join(root, 'Private'), repos: [] });
+  const call = await activate(t, home);
+  const create = (relativePath: string) => call<WorkspaceFileCreateResponse>('workspaces.files.create', { workspaceId: 'lab', relativePath });
+  const insensitive = await lstat(join(root, 'docs')).then(() => true, error => {
+    assert.equal(error.code, 'ENOENT');
+    return false;
+  });
+  const created = await create(`${insensitive ? 'docs' : 'Docs'}/notes.md`);
+  assert.equal(created.relativePath, 'Docs/notes.md');
+  assert.equal(await readFile(join(root, 'Docs', 'notes.md'), 'utf8'), '');
+  await assert.rejects(create(`${insensitive ? 'private' : 'Private'}/new/notes.md`), { code: 'FORBIDDEN' });
+  await assert.rejects(lstat(join(root, 'Private', 'new')), { code: 'ENOENT' });
+});
+
 test('workspace file creation rejects internal paths, protected locations, links and oversized text', async t => {
   const base = await temporary(t, tmpdir()), home = join(base, 'home'), root = join(base, 'workspace'), workspaceId = 'lab';
   useFileTestProfile(t, base);

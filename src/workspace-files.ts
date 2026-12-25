@@ -236,30 +236,35 @@ export class WorkspaceFiles {
   }
 
   async create({ workspaceId, relativePath: supplied, content = '' }: WorkspaceFileCreateInput): Promise<WorkspaceFileCreateResponse> {
-    const relativePath = workspaceRelativePath(supplied);
-    if (internalPath(relativePath) || hiddenPath(relativePath)) throw readonly('工作区或 Git 内部路径为只读。');
+    const requested = workspaceRelativePath(supplied);
+    if (internalPath(requested) || hiddenPath(requested)) throw readonly('工作区或 Git 内部路径为只读。');
     const bytes = Buffer.from(content, 'utf8');
     if (bytes.length > previewBytes) throw failedPrecondition('文本超过 512 KiB。', { code: 'FILE_TOO_LARGE' });
     if (parseText(bytes) === undefined) throw readonly('只有有效的 UTF-8 文本可创建。');
     const scope = await workspaceFileScope(this.service, workspaceId), { root } = scope;
-    const path = join(root, relativePath);
-    checkVisible(scope, path);
-    const name = posix.basename(relativePath);
+    checkVisible(scope, join(root, requested));
+    const name = posix.basename(requested);
     let parent = await inspectWorkspacePath(root, '', true);
-    for (const part of relativePath.split('/').slice(0, -1)) {
+    for (const part of requested.split('/').slice(0, -1)) {
       const child = posix.join(parent.relativePath, part);
       const existing = await inspectWorkspacePath(root, child).catch(error => {
         if (!isVortexError(error) || error.code !== 'NOT_FOUND') throw error;
       });
       if (!existing) {
+        checkVisible(scope, join(parent.path, part));
         await verifyWorkspacePath(root, parent.relativePath, parent.identity);
         await mkdir(join(parent.path, part)).catch((error: NodeJS.ErrnoException) => {
           if (error.code !== 'EEXIST') throw error;
         });
       }
       parent = existing ?? await inspectWorkspacePath(root, child);
+      checkVisible(scope, parent.path);
       if (!parent.info.isDirectory()) throw readonly('新文件的父路径必须是目录。');
     }
+    const relativePath = posix.join(parent.relativePath, name);
+    if (internalPath(relativePath) || hiddenPath(relativePath)) throw readonly('工作区或 Git 内部路径为只读。');
+    const path = join(parent.path, name);
+    checkVisible(scope, path);
     await verifyWorkspacePath(root, parent.relativePath, parent.identity);
     const file = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
       .catch((error: NodeJS.ErrnoException) => {

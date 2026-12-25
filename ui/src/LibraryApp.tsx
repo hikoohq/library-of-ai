@@ -315,7 +315,9 @@ export function LibraryApp() {
         if (result.issues.length && !options.keepNotice) {
           toast.push({
             tone: "warn",
-            text: `有 ${result.issues.length} 个工作区登记文件读取异常`,
+            text: t("library.toast.registryIssues", "有 {count} 个工作区登记文件读取异常", {
+              count: result.issues.length,
+            }),
           });
         }
         loadedOnceRef.current = true;
@@ -930,7 +932,7 @@ export function LibraryApp() {
     if (selectedRef.current) void refresh({ nextSelected: selectedRef.current });
   }, [refresh]);
   const handleExported = useCallback((count: number) => {
-    setStatus(`已安全导出 ${count} 个文件。`);
+    setStatus(t("library.toast.exportedFiles", "已安全导出 {count} 个文件。", { count }));
   }, [setStatus]);
   const handleConsumeSubTabRequest = useCallback((seq: number) => {
     setRequestedSubTab((prev) => (prev?.seq === seq ? null : prev));
@@ -978,8 +980,13 @@ export function LibraryApp() {
     setUnregisterBusy(true);
     try {
       await bridge.invoke("workspaces.unregister", { workspaceId: unregisterTarget.id });
-      const label = unregisterTarget.rootMissing ? "已移除失效登记" : "已取消工作区登记";
-      const msg = `${label}「${unregisterTarget.name}」（未删除本机磁盘目录）。`;
+      const label = unregisterTarget.rootMissing
+        ? t("library.unregister.removedStale", "已移除失效登记")
+        : t("library.unregister.removed", "已取消工作区登记");
+      const msg = t("library.unregister.removedText", "{label}「{name}」（未删除本机磁盘目录）。", {
+        label,
+        name: unregisterTarget.name,
+      });
       setUnregisterTarget(null);
       setStatus(msg);
       toast.push({ tone: "ok", title: label, text: msg, sound: "thud" });
@@ -988,7 +995,7 @@ export function LibraryApp() {
       const msg = errorText(err);
       setUnregisterTarget(null);
       setStatus(msg, true);
-      toast.push({ tone: "error", title: "无法移除工作区登记", text: msg });
+      toast.push({ tone: "error", title: t("library.unregister.failedTitle", "无法移除工作区登记"), text: msg });
     } finally {
       setUnregisterBusy(false);
     }
@@ -1486,21 +1493,31 @@ export function LibraryApp() {
           setDrawer(null);
           const notice = wasWorktree && res ? worktreeResultNotice(res) : null;
           refreshActionDetail(workspaceId);
-          const summary = notice ? notice.title ?? notice.text : wasWorktree ? "已创建成员 worktree。" : "已创建 Git 分支。";
+          const summary = notice
+            ? notice.title ?? notice.text
+            : wasWorktree
+              ? t("library.git.worktreeCreatedStatus", "已创建成员 worktree。")
+              : t("library.git.branchCreatedStatus", "已创建 Git 分支。");
           setStatus(summary);
           if (wasWorktree && createdTree) {
             const wsName =
               (detail?.id === workspaceId ? detail.name : entries.find((e) => e.id === workspaceId)?.name) ?? workspaceId;
-            const readySummary = `${createdTree.memberId} / ${createdTree.repoId}（分支 ${createdTree.branch}）已就绪`;
-            const toastText = notice?.text ? `${readySummary}。${notice.text}` : readySummary;
+            const readySummary = t("library.git.worktreeReadySummary", "{memberId} / {repoId}（分支 {branch}）已就绪", {
+              memberId: createdTree.memberId,
+              repoId: createdTree.repoId,
+              branch: createdTree.branch,
+            });
+            const toastText = notice?.text
+              ? t("library.git.worktreeReadyJoin", "{summary}。{detail}", { summary: readySummary, detail: notice.text })
+              : readySummary;
             toast.push({
               tone: notice?.tone === "warn" ? "warn" : "ok",
-              title: notice?.title ?? "已创建 worktree",
+              title: notice?.title ?? t("library.git.worktreeCreatedTitle", "已创建 worktree"),
               text: toastText,
               sound: "stamp",
               durationMs: notice?.tone === "warn" ? 7000 : 5500,
               action: {
-                label: "立即启动…",
+                label: t("library.git.launchNow", "立即启动…"),
                 onClick: () => {
                   const currentDetail = detailRef.current;
                   const liveTree =
