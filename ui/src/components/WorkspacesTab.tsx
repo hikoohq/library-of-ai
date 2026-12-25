@@ -1,33 +1,29 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { isHistorianFeatureEnabled } from "@hikoo-core/ai-law-contracts";
 import {
   Button,
+  DraftFlipGhost,
   DualTagStrip,
   EMPTY_FILTER_STATE,
   EmptyState,
   FilterBar,
   ListDetailLayout,
   PaperDraftCard,
-  PopoverPortal,
   WorkbenchList,
+  isReducedMotionActive,
   useCardDensity,
+  useDraftFlipMotion,
   usePaperToast,
   useScrollSnapshot,
   useUiLocale,
   useViewportTier,
+  type DraftPreview,
   type FilterField,
   type FilterSortOption,
   type FilterState,
   type ListDetailMode,
   type WorkbenchCardProps,
 } from "@hikoo-core/ai-weaver-ui/react";
-import {
-  isReducedMotionActive,
-  measureCardTargetRect,
-  type ActiveFlipGhost,
-  type DraftPreview,
-  type PendingFlip,
-} from "../draft-motion.js";
 import { resolveWorkspacesFilterDetailState } from "../../../src/workspace-filter-state.js";
 import { t } from "../i18n.js";
 import {
@@ -178,7 +174,6 @@ export const WorkspacesTab = memo(function WorkspacesTab({
   const [createToken, setCreateToken] = useState(0);
   const [draftPreview, setDraftPreview] = useState<DraftPreview>(defaultDraftPreview);
   const [justCreatedId, setJustCreatedId] = useState<string | null>(null);
-  const [flipGhost, setFlipGhost] = useState<ActiveFlipGhost | null>(null);
   const [readerSession, setReaderSession] = useState<WorkspaceHistoryReaderRequest | null>(null);
   const [editDirty, setEditDirty] = useState(false);
   const [localDiscardSeq, setLocalDiscardSeq] = useState(0);
@@ -209,12 +204,26 @@ export const WorkspacesTab = memo(function WorkspacesTab({
   createOpenRef.current = createOpen;
   const createDirtyRef = useRef(false);
   const editDirtyRef = useRef(false);
+  const editDirtyLabelRef = useRef("");
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
   const createSeqRef = useRef(0);
   const exitTimerRef = useRef<number | null>(null);
   const justCreatedTimerRef = useRef<number | null>(null);
-  const pendingFlipRef = useRef<PendingFlip | null>(null);
   const listWrapRef = useRef<HTMLDivElement | null>(null);
-  const flipGhostRef = useRef<HTMLDivElement | null>(null);
+
+  const { filtered, archivedHiddenMatches } = useMemo(
+    () => filterAndSortWorkspaces(entries, filter, showArchived),
+    [entries, filter, showArchived],
+  );
+
+  const selectedVisible = Boolean(selected && filtered.some((w) => w.id === selected));
+  const { flipGhost, flipGhostRef, stageFlip, clearPendingFlip, resetFlip } = useDraftFlipMotion({
+    listWrapRef,
+    createOpen,
+    selectedId: selected || null,
+    selectedVisible,
+  });
 
   const sortOptions = useMemo<readonly FilterSortOption[]>(
     () => [
@@ -228,11 +237,15 @@ export const WorkspacesTab = memo(function WorkspacesTab({
   useEffect(
     () => () => {
       createSeqRef.current += 1;
-      pendingFlipRef.current = null;
+      clearPendingFlip();
       if (exitTimerRef.current !== null) window.clearTimeout(exitTimerRef.current);
       if (justCreatedTimerRef.current !== null) window.clearTimeout(justCreatedTimerRef.current);
+      createDirtyRef.current = false;
+      editDirtyRef.current = false;
+      editDirtyLabelRef.current = "";
+      onDirtyChangeRef.current(false, "");
     },
-    [],
+    [clearPendingFlip],
   );
 
   const handleCreateDirtyChange = useCallback(
@@ -243,8 +256,6 @@ export const WorkspacesTab = memo(function WorkspacesTab({
     },
     [createToken, onDirtyChange],
   );
-
-  const editDirtyLabelRef = useRef("");
 
   const handleEditDirtyChange = useCallback(
     (dirty: boolean, label?: string) => {
@@ -261,7 +272,7 @@ export const WorkspacesTab = memo(function WorkspacesTab({
   const closeCreatePane = useCallback(
     (after?: () => void) => {
       createSeqRef.current += 1;
-      pendingFlipRef.current = null;
+      clearPendingFlip();
       if (exitTimerRef.current !== null) {
         window.clearTimeout(exitTimerRef.current);
         exitTimerRef.current = null;
@@ -283,7 +294,7 @@ export const WorkspacesTab = memo(function WorkspacesTab({
         finish();
       }, 150);
     },
-    [onDirtyChange],
+    [clearPendingFlip, onDirtyChange],
   );
 
   const guardUnsavedThen = useCallback(
@@ -322,16 +333,15 @@ export const WorkspacesTab = memo(function WorkspacesTab({
       exitTimerRef.current = null;
     }
     createSeqRef.current += 1;
-    pendingFlipRef.current = null;
+    resetFlip();
     setCreateOpen(false);
     setCreateExiting(false);
-    setFlipGhost(null);
     createDirtyRef.current = false;
     editDirtyRef.current = false;
     editDirtyLabelRef.current = "";
     setEditDirty(false);
     onDirtyChange(false, "");
-  }, [discardSignal, onDirtyChange]);
+  }, [discardSignal, onDirtyChange, resetFlip]);
 
   const openCreatePane = useCallback(() => {
     if (createOpen && !createExiting) {
@@ -346,7 +356,7 @@ export const WorkspacesTab = memo(function WorkspacesTab({
       }
       const nextToken = ++createSeqRef.current;
       setCreateToken(nextToken);
-      pendingFlipRef.current = null;
+      clearPendingFlip();
       editDirtyRef.current = false;
       setJustCreatedId(null);
       setDraftPreview(defaultDraftPreview());
@@ -355,7 +365,7 @@ export const WorkspacesTab = memo(function WorkspacesTab({
       if (tier === "mobile") setMobileView("detail");
       else if (desktopMode === "list") setDesktopMode("split");
     });
-  }, [createExiting, createOpen, desktopMode, guardUnsavedThen, tier]);
+  }, [clearPendingFlip, createExiting, createOpen, desktopMode, guardUnsavedThen, tier]);
 
   useEffect(() => {
     if (createRequestSeq === lastCreateReqRef.current) return;
@@ -456,55 +466,6 @@ export const WorkspacesTab = memo(function WorkspacesTab({
     ];
   }, [locale, visibleScopeEntries]);
 
-  const { filtered, archivedHiddenMatches } = useMemo(
-    () => filterAndSortWorkspaces(entries, filter, showArchived),
-    [entries, filter, showArchived],
-  );
-
-  useLayoutEffect(() => {
-    const pending = pendingFlipRef.current;
-    if (!pending || createOpen) return;
-    if (selected !== pending.id) {
-      pendingFlipRef.current = null;
-      return;
-    }
-    if (!filtered.some((w) => w.id === pending.id)) return;
-    pendingFlipRef.current = null;
-    if (isReducedMotionActive()) return;
-    const to = measureCardTargetRect(listWrapRef.current, pending.id);
-    if (!to) return;
-    setFlipGhost({ title: pending.title, meta: pending.meta, from: pending.from, to });
-  }, [createOpen, filtered, selected]);
-
-  useLayoutEffect(() => {
-    if (!flipGhost) return;
-    const el = flipGhostRef.current;
-    if (!el || typeof el.animate !== "function") {
-      setFlipGhost(null);
-      return;
-    }
-    const dx = flipGhost.to.left - flipGhost.from.left;
-    const dy = flipGhost.to.top - flipGhost.from.top;
-    const sx = Math.max(0.25, flipGhost.to.width / Math.max(1, flipGhost.from.width));
-    const sy = Math.max(0.4, flipGhost.to.height / Math.max(1, flipGhost.from.height));
-    const anim = el.animate(
-      [
-        { transform: "translate3d(0, 0, 0) scale(1, 1)", opacity: 0.96 },
-        { transform: `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sy})`, opacity: 0.14 },
-      ],
-      { duration: 300, easing: "cubic-bezier(0.23, 1, 0.32, 1)", fill: "forwards" },
-    );
-    let cancelled = false;
-    void anim.finished.catch(() => undefined).finally(() => {
-      if (!cancelled) setFlipGhost(null);
-    });
-    return () => {
-      cancelled = true;
-      anim.cancel();
-      setFlipGhost(null);
-    };
-  }, [flipGhost]);
-
   const handleCreated = useCallback(
     async (created: WorkspaceCreatedMeta) => {
       const stillActive = () => createSeqRef.current === createToken && createOpenRef.current;
@@ -512,25 +473,18 @@ export const WorkspacesTab = memo(function WorkspacesTab({
         await onCreatedWorkspace(created.id, created.title, stillActive);
         return;
       }
-      if (!isReducedMotionActive() && created.sourceRect && created.sourceRect.width > 0) {
-        pendingFlipRef.current = {
-          id: created.id,
-          title: created.title,
-          meta: created.meta,
-          from: {
-            left: created.sourceRect.left,
-            top: created.sourceRect.top,
-            width: created.sourceRect.width,
-            height: Math.min(created.sourceRect.height, 84),
-          },
-        };
-      }
+      stageFlip({
+        id: created.id,
+        title: created.title,
+        meta: created.meta,
+        sourceRect: created.sourceRect,
+      });
       if (filter.query.trim() || Object.keys(filter.values).length > 0) {
         setFilter((prev) => ({ query: "", values: {}, sort: prev.sort ?? "name" }));
       }
       await onCreatedWorkspace(created.id, created.title, stillActive);
       if (!stillActive()) {
-        if (pendingFlipRef.current?.id === created.id) pendingFlipRef.current = null;
+        clearPendingFlip(created.id);
         return;
       }
       createDirtyRef.current = false;
@@ -541,7 +495,7 @@ export const WorkspacesTab = memo(function WorkspacesTab({
       if (justCreatedTimerRef.current !== null) window.clearTimeout(justCreatedTimerRef.current);
       justCreatedTimerRef.current = window.setTimeout(() => {
         justCreatedTimerRef.current = null;
-        if (pendingFlipRef.current?.id === created.id) pendingFlipRef.current = null;
+        clearPendingFlip(created.id);
         setJustCreatedId(null);
       }, 550);
       if (tier === "mobile") setMobileView("detail");
@@ -554,7 +508,7 @@ export const WorkspacesTab = memo(function WorkspacesTab({
         sound: "stamp",
       });
     },
-    [createToken, desktopMode, filter.query, filter.values, onCreatedWorkspace, onDirtyChange, tier, toast],
+    [clearPendingFlip, createToken, desktopMode, filter.query, filter.values, onCreatedWorkspace, onDirtyChange, stageFlip, tier, toast],
   );
 
   const openItem = (item: WorkspaceListItem) => {
@@ -938,28 +892,7 @@ export const WorkspacesTab = memo(function WorkspacesTab({
           onStatus={onStatus}
         />
       </div>
-      {flipGhost && (
-        <PopoverPortal>
-          <div
-            ref={flipGhostRef}
-            className="library-flip-ghost"
-            style={{
-              left: `${flipGhost.from.left}px`,
-              top: `${flipGhost.from.top}px`,
-              width: `${flipGhost.from.width}px`,
-              height: `${flipGhost.from.height}px`,
-            }}
-          >
-            <PaperDraftCard
-              ghost
-              variant={density}
-              title={flipGhost.title}
-              meta={flipGhost.meta}
-              style={{ position: "static", width: "100%", height: "100%" }}
-            />
-          </div>
-        </PopoverPortal>
-      )}
+      <DraftFlipGhost ghost={flipGhost} ghostRef={flipGhostRef} density={density} />
     </div>
   );
 });

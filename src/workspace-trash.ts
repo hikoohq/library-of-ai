@@ -46,11 +46,11 @@ export function trashActivityBlocker(activity: CleanupActivity, path: string | u
   }
 }
 
-export function archiveBlocker(activity: Awaited<ReturnType<typeof cleanupActivity>>, historianRunning: boolean) {
+export function archiveBlocker(activity: CleanupActivity, historianRunning: boolean): TrashBlocker | undefined {
   const active = activeUse(activity);
-  if (active) return { ...active, code: active.reasonCode === 'RELAY_ACTIVE' ? 'RELAY_ACTIVE' : 'WORKSPACE_ACTIVE_SESSIONS' } as const;
-  if (historianRunning) return { code: 'HISTORIAN_BUSY', kind: 'in_use', reasonCode: 'HISTORIAN_BUSY', reason: '知识沉淀正在运行。' } as const;
-  if (activity.groupActive) return { code: 'WORKSPACE_GROUP_BOUND', kind: 'protected', reasonCode: 'GROUP_ACTIVE', reason: '请先暂停或结项关联项目组。' } as const;
+  if (active) return active;
+  if (historianRunning) return { kind: 'in_use', reasonCode: 'HISTORIAN_BUSY', reason: '知识沉淀正在运行。' };
+  if (activity.groupActive) return { kind: 'protected', reasonCode: 'GROUP_ACTIVE', reason: '请先暂停或结项关联项目组。' };
 }
 
 export const incompleteScanBlocker: TrashBlocker = {

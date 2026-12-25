@@ -6,8 +6,6 @@ import { nonEmptyStringSchema, hikooIdSchema, z } from '@hikoo-core/ai-tide-core
 import { definePlugin, rpcMethod } from '@hikoo-core/ai-tide-core/plugin';
 import { PLUGIN_MANIFEST, type WorkspaceSessionHistory, type WorkspaceSessionsResult, type WorkspaceSessionsListResponse } from './contract.js';
 import { PLUGIN_ERROR_REGISTRY } from './error-registry.js';
-import { WorkspaceArtifacts } from './artifacts.js';
-import { listWorkspaceDocuments, readWorkspaceDocument } from './documents.js';
 import {
   Historian, historianDistillSchema, historianGetSchema, historianJobSchema, historianListSchema, historianReadEntrySchema, historianRunSchema,
   historianSaveEntrySchema, historianSaveSchema,
@@ -15,7 +13,6 @@ import {
 import { Workspaces } from './workspaces.js';
 import { WorkspaceFiles } from './workspace-files.js';
 import { WorkspaceCleanup } from './workspace-cleanup.js';
-import { isId } from './paths.js';
 
 registerErrorRefs(PLUGIN_ERROR_REGISTRY);
 
@@ -77,15 +74,6 @@ const setWorkspaceUserTagsSchema = z.object({
   tags: z.array(z.string()),
 });
 
-const cleanArtifactsSchema = workspaceIdSchema.extend({
-  categories: z.array(z.enum(['worktrees', 'sandboxTmp', 'buildArtifacts'])).optional(),
-  itemIds: z.array(z.string().refine(value => {
-    if (['tmp', 'runs', 'artifacts', 'shortLink'].includes(value)) return true;
-    const match = /^(?:worktrees|dot-hikoo):([^/]+)\/([^/]+)$/.exec(value);
-    return match !== null && isId(match[1]) && isId(match[2]);
-  }, 'Expected a workspace artifact ID.')).optional(),
-}).strict().refine(({ categories, itemIds }) => Boolean(categories?.length || itemIds?.length), 'Select at least one artifact.');
-
 const exportWorkspaceSchema = z.object({
   workspaceId: hikooIdSchema,
   selections: z.array(nonEmptyStringSchema).min(1, 'Select at least one workspace path.'),
@@ -130,7 +118,6 @@ export const createLibraryOfAiPlugin = (
   { historianMode }: { historianMode?: HistorianFeatureMode } = {},
 ): PluginModule => definePlugin(PLUGIN_MANIFEST, async (context, kit) => {
   const service = new Workspaces(resolveHikooHome(context.homeDir), context.host, context.logger);
-  const artifacts = new WorkspaceArtifacts(service);
   const historian = new Historian(service,
     (workspaceId, completion) => kit.events.emit('changed', { workspaceId, historianChanged: true, ...completion }),
     join(context.dataDir, 'historian-jobs'),
@@ -138,7 +125,7 @@ export const createLibraryOfAiPlugin = (
   );
   kit.onDispose(() => historian.dispose());
   const files = new WorkspaceFiles(service);
-  const cleanup = new WorkspaceCleanup(service, artifacts, historian);
+  const cleanup = new WorkspaceCleanup(service, historian);
   const filesChanged = (workspaceId: string, removed = false) => {
     if (typeof context.host.emitEvent !== 'function') return;
     kit.events.emit('changed', removed ? { workspaceId, workspaceChanged: true, removed: true } :
@@ -185,14 +172,6 @@ export const createLibraryOfAiPlugin = (
       'workspaces.sessions.read': rpcMethod({
         access: 'ownUi', input: workspaceHistorySchema,
         handler: p => context.host.callCapability<WorkspaceSessionHistory>('harness.runtime', 'sessions.history', p),
-      }),
-      'workspaces.docs.list': rpcMethod({
-        access: 'ownUi', input: workspaceIdSchema.strict(),
-        handler: async ({ workspaceId }) => listWorkspaceDocuments((await service.location(workspaceId)).root),
-      }),
-      'workspaces.docs.read': rpcMethod({
-        access: 'ownUi', input: workspaceIdSchema.extend({ path: nonEmptyStringSchema }).strict(),
-        handler: async ({ workspaceId, path }) => readWorkspaceDocument((await service.location(workspaceId)).root, path),
       }),
       'workspaces.files.list': rpcMethod({
         access: ownUiOrGroupAccess,
@@ -250,14 +229,6 @@ export const createLibraryOfAiPlugin = (
           if (result.unregistered || result.trashed.length || result.tmpLinkRemoved) filesChanged(input.workspaceId, result.unregistered);
           return result;
         },
-      }),
-      'workspaces.artifacts.inspect': rpcMethod({
-        access: 'ownUi', input: workspaceIdSchema.strict(),
-        handler: ({ workspaceId }) => artifacts.inspect(workspaceId),
-      }),
-      'workspaces.artifacts.clean': rpcMethod({
-        access: 'ownUi', serialize: true, input: cleanArtifactsSchema,
-        handler: (p) => artifacts.clean(p),
       }),
       'workspaces.launchIdentities': rpcMethod({
         access: 'ownUi',
@@ -383,23 +354,6 @@ export const createLibraryOfAiPlugin = (
         serialize: true,
         input: cloneMaterialSchema,
         handler: (p) => service.clone(p),
-      }),
-      'workspaces.cleanup': rpcMethod({
-        access: 'ownUi',
-        serialize: true,
-        input: workspaceIdSchema,
-        handler: async (p) => {
-          historian.suspend(p.workspaceId);
-          try {
-            const result = await service.cleanup(p);
-            historian.forget(p.workspaceId);
-          filesChanged(p.workspaceId, true);
-            return result;
-          } catch (error) {
-            historian.release(p.workspaceId);
-            throw error;
-          }
-        },
       }),
       'workspaces.unregister': rpcMethod({
         access: 'ownUi',

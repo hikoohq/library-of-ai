@@ -91,30 +91,6 @@ export type WorktreeLaunchTree = Pick<Worktree, 'memberId' | 'repoId' | 'path' |
 
 export type ActiveSession = WorkspaceActiveSession;
 
-export type ArtifactCategoryId = 'worktrees' | 'sandboxTmp' | 'buildArtifacts';
-
-export interface ArtifactItem {
-  id: string;
-  label: string;
-  path: string;
-  bytes: number;
-  detail?: string;
-  reclaimable: boolean;
-  blockedReason?: string;
-  worktree?: { memberId: string; repoId: string; branch: string; dirtyCount: number };
-}
-
-export interface ArtifactCategory {
-  id: ArtifactCategoryId;
-  bytes: number;
-  fileCount: number;
-  dirCount: number;
-  lastModified?: string;
-  reclaimable: boolean;
-  blockedReason?: string;
-  items: ArtifactItem[];
-}
-
 export type WorkspaceSandboxInspect = NonNullable<WorkspaceFile['sandbox']> & {
   supported: boolean;
   platform: NodeJS.Platform;
@@ -135,27 +111,6 @@ export type WorkspaceSandboxInspect = NonNullable<WorkspaceFile['sandbox']> & {
     reasonCode: 'enforced' | 'desktop_app' | 'adapter_unadapted' | 'platform_unsupported' | 'full_machine' | 'unresolved';
   }>;
 };
-
-export interface WorkspaceArtifactsInspect {
-  workspaceId: string;
-  categories: ArtifactCategory[];
-  totalBytes: number;
-  activeSessionCount: number;
-  groupCompleted: boolean;
-  tmpLink: { path: string; exists: boolean; valid: boolean; target?: string };
-  externWorktrees: { repoId: string; branch?: string; path: string }[];
-  sandbox: WorkspaceSandboxInspect;
-}
-
-export type ArtifactSkipKind = 'protected' | 'in_use' | 'permission' | 'failed';
-
-export interface WorkspaceArtifactsCleanResult {
-  freedBytes: number;
-  removed: string[];
-  skipped: { id: string; reason: string; kind?: ArtifactSkipKind }[];
-  warnings: string[];
-  tmpLinkRemoved: boolean;
-}
 
 export type WorkspaceRepoDetail = WorkspaceRepo & Partial<WorkspaceRepoProvenance>;
 
@@ -366,9 +321,9 @@ export interface WorkspaceCleanupInspectResponse extends WorkspaceCleanupSummary
   relayActive: boolean;
   historianRunning: boolean;
   categories: CleanupCategorySummary[];
-  tmpLink: WorkspaceArtifactsInspect['tmpLink'];
-  externWorktrees: WorkspaceArtifactsInspect['externWorktrees'];
-  sandbox: WorkspaceArtifactsInspect['sandbox'];
+  tmpLink: { path: string; exists: boolean; valid: boolean; target?: string };
+  externWorktrees: { repoId: string; branch?: string; path: string }[];
+  sandbox: WorkspaceSandboxInspect;
 }
 
 export interface WorkspaceCleanupExecuteInput {
@@ -433,13 +388,6 @@ export interface WorkspaceIdentitySummary {
   id: string;
   name: string;
   ref: CoreIdentityRef;
-}
-
-export interface WorkspaceDocumentSummary {
-  path: string;
-  name: string;
-  size: number;
-  mtime: string;
 }
 
 export type WorkspaceSessionItem = SessionRecordSummary & { predecessorRecordId?: string };

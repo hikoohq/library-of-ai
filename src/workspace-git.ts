@@ -45,10 +45,6 @@ export function isWorkspaceWorktree({ root, document }: Pick<WorkspaceFileScope,
   return source !== undefined && worktrees.some(tree => tree.path === source.canonical && !tree.prunable);
 }
 
-export async function readWorktreeRegistrations(path: string) {
-  return parseWorktreeRegistrations(await git(path, ['worktree', 'list', '--porcelain', '-z'], { requireCompleteOutput: true }));
-}
-
 export const gitIsSafe = ({ summary }: WorkspaceGitRepo) =>
   summary.dirtyCount === 0 && summary.unpushedCount === 0 && summary.hasUpstream && !summary.gitStatusUnknown;
 

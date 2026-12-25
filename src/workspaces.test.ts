@@ -4,7 +4,7 @@ import { realpathSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { DETAIL_CODES, failedPrecondition, forbidden, HISTORIAN_COMING_SOON_CODE, isVortexError, notFound, notSupported, unavailable, type CoreIdentityItem, type HistorianJobSnapshot, type IdentitiesListResult, type PluginHostBridge, type RpcCallContext, type WorkspacePortRange } from '@hikoo-core/ai-law-contracts';
 import { appendEvent, createWorkspace, globalKnowledgeDir, readCatalog, readGroup, readResource, readUserTagsFile, readWorkspaceFile, relayThreadPaths, userTagsPath, workspacePaths, writeGlobalHistorianConfig, writeGroup, writeResource, writeWorkspaceFile } from '@hikoo-core/ai-scroll-spec';
@@ -17,6 +17,7 @@ import { scanWorkspaceGit } from './workspace-git.js';
 import { workspaceFileScope } from './workspace-tree.js';
 import type { HistorianEntryDetail, HistorianEntrySummary, HistorianRunStart, HistorianStateResponse } from './historian.js';
 import { createLibraryOfAiPlugin, libraryOfAiPlugin } from './plugin.js';
+import { WorkspaceCleanup } from './workspace-cleanup.js';
 import { Workspaces } from './workspaces.js';
 
 const host = { callCapability: async () => [] } as unknown as PluginHostBridge;
@@ -821,7 +822,8 @@ test('cleanup preserves Hikoo home and its workspace registration', async t => {
   await writeFile(skill, 'user skill');
   await writeResource(home, 'workspace', 'home', { specVersion: '1', name: 'Home', rootPath: root });
   await writeWorkspaceFile(root, { specVersion: '1', id: 'home', name: 'Home', repos: [] });
-  await assert.rejects(new Workspaces(home, host).cleanup({ workspaceId: 'home' }), /holds the Hikoo home/);
+  const call = await activate(t, home);
+  await assert.rejects(call('workspaces.cleanup.inspect', { workspaceId: 'home' }), { code: 'FORBIDDEN' });
   assert.equal(await readFile(skill, 'utf8'), 'user skill');
   assert.equal((await readResource(home, 'workspace', 'home')).id, 'home');
 });
@@ -832,8 +834,8 @@ test('workspace RPCs enforce the caller matrix before validation', async t => {
   const scopes = [
     ['workspaces.get', ...historian(['get', 'listEntries', 'readEntry'])],
     ['workspaces.create', 'workspaces.updateSandbox', 'branches.create', 'worktrees.create', 'worktrees.list', 'worktrees.remove', ...historian(['run'])],
-    ['workspaces.update', 'workspaces.setUserTags', 'workspaces.export', 'workspaces.clone', 'workspaces.cleanup',
-      'workspaces.sessions.list', 'workspaces.sessions.read', 'workspaces.docs.list', 'workspaces.docs.read',
+    ['workspaces.update', 'workspaces.setUserTags', 'workspaces.export', 'workspaces.clone',
+      'workspaces.sessions.list', 'workspaces.sessions.read',
       'worktrees.openTerminal', 'worktrees.openDesktop', 'workspaces.unregister', 'branches.list',
       ...historian(['save', 'saveEntry', 'distill', 'jobGet', 'jobCancel'])],
   ];
@@ -849,6 +851,16 @@ test('workspace RPCs enforce the caller matrix before validation', async t => {
       for (const method of names) await assert.rejects(call(method, {}, caller),
         { code: index < level ? 'INVALID_ARGUMENT' : 'FORBIDDEN' }, caller.callerKind + '/' + caller.callerId + ' ' + method);
   }
+});
+
+test('workspace plugin does not expose the retired document, artifact and cleanup RPCs', async t => {
+  const home = await temporary(t, tmpdir());
+  const plugin = await enabledPlugin.activate({
+    pluginId: PLUGIN_ID, homeDir: home, dataDir: home, cacheDir: home, configDir: home, host, logger: console,
+  });
+  t.after(() => plugin.dispose?.());
+  for (const method of ['workspaces.docs.list', 'workspaces.docs.read', 'workspaces.artifacts.inspect',
+    'workspaces.artifacts.clean', 'workspaces.cleanup']) assert.equal(plugin.methods![method], undefined, method);
 });
 
 test('workspace settings and group summary survive a moved root', async t => {
@@ -1184,7 +1196,7 @@ test('cleanup blocks active ordinary target copies and releases them after the w
   assert.equal(await readFile(join(notes, 'keep.txt'), 'utf8'), 'original');
 });
 
-test('archiving, unregistering and legacy cleanup reclaim services before removing the registration', async t => {
+test('archiving, unregistering and archive cleanup reclaim services before removing the registration', async t => {
   const base = await temporary(t, tmpdir()), home = join(base, 'home'), trash = join(base, 'trash');
   const calls: unknown[] = [], warnings: string[] = [];
   const service = new Workspaces(home, trashBridge(home, trash, {
@@ -1204,7 +1216,10 @@ test('archiving, unregistering and legacy cleanup reclaim services before removi
   assert.notEqual((await readWorkspaceFile(join(base, 'settings')))?.archived, true);
   assert.equal((await service.update({ workspaceId: 'settings', archived: false })).archived, false);
   assert.deepEqual(await service.unregister({ workspaceId: 'settings' }), { removed: true });
-  assert.deepEqual(await service.cleanup({ workspaceId: 'cleanup' }), { removed: true });
+  const cleanup = new WorkspaceCleanup(service, { isRunning: () => false, suspend() {}, release() {}, forget() {} });
+  const plan = await cleanup.inspect('cleanup');
+  const result = await cleanup.execute({ workspaceId: 'cleanup', planRevision: plan.planRevision, itemIds: ['.hikoo'], confirmChatArchive: true });
+  assert.equal(result.unregistered, true);
   for (const id of ['settings', 'cleanup']) await assert.rejects(readResource(home, 'workspace', id), { code: 'ENOENT' });
   assert.deepEqual(calls, ['settings', 'settings', 'cleanup'].map(workspaceId => ({
     capability: 'hikoo.core', params: { workspaceId, releaseAllPorts: true }, registered: true,
@@ -1368,7 +1383,6 @@ test('worktree isolates source and cache edits and protects dirty and registered
     assert.deepEqual(error.details?.dirtyWorktrees, [{ ...worktree, path: tree.path, files: ['local-drafts/notes.txt'] }]);
     return true;
   };
-  await assert.rejects(service.cleanup({ workspaceId }), blockedByDraft);
   await assert.rejects(service.unregister({ workspaceId }), blockedByDraft);
   await assert.rejects(service.removeWorktree(selection), /uncommitted files/);
   await rm(untrackedDir, { recursive: true });
@@ -1377,14 +1391,13 @@ test('worktree isolates source and cache edits and protects dirty and registered
     await writeFile(join(tree.path, file), 'edited');
     assert.equal(await readFile(join(repo, file), 'utf8'), content);
   }
-  await assert.rejects(service.cleanup({ workspaceId }), /cleanup is blocked/);
   await assert.rejects(service.unregister({ workspaceId }), /未提交的工作树/);
   await assert.rejects(service.removeWorktree(selection), /uncommitted files/);
   assert.equal(await readFile(join(tree.path, 'source.txt'), 'utf8'), 'edited');
   await assert.rejects(service.removeWorktree({ workspaceId, memberId: 'owner', repoId: 'original' }), /Registered repository/);
   const ledger = relayThreadPaths(root, 'thread'), saveRun = (status: string) => writeFile(ledger.subagents, JSON.stringify([{ id: 'run', status, worktreeMemberId: selection.memberId, repoId: selection.repoId }]));
   await mkdir(ledger.dir, { recursive: true }); await saveRun('running');
-  for (const attempt of [() => service.cleanup(selection), () => service.unregister(selection), () => service.removeWorktree(selection)]) await assert.rejects(attempt, error => isVortexError(error) && error.details?.code === 'RELAY_ACTIVE');
+  for (const attempt of [() => service.unregister(selection), () => service.removeWorktree(selection)]) await assert.rejects(attempt, error => isVortexError(error) && error.details?.code === 'RELAY_ACTIVE');
   await saveRun('completed');
   await assert.rejects(call('worktrees.remove', { ...selection, memberId: 'dev' }, groups), { code: 'NOT_FOUND' });
   await git(tree.path, ['restore', 'source.txt']);
@@ -1400,7 +1413,16 @@ test('worktree isolates source and cache edits and protects dirty and registered
       .split('\0\0').find(record => record.split('\0', 1)[0] === disposableRegistration);
   assert.ok(await readDisposableRegistration(), 'Expected the disposable worktree to be registered before cleanup.');
 
-  await service.cleanup({ workspaceId });
+  const cleanup = await activate(t, home, trashBridge(home, join(base, 'trash')));
+  const plan = await cleanup<WorkspaceCleanupInspectResponse>('workspaces.cleanup.inspect', { workspaceId });
+  const item = relative(root, disposable.path).split(sep).join('/');
+  const request = { workspaceId, planRevision: plan.planRevision, itemIds: [item] };
+  const unconfirmed = await cleanup<WorkspaceCleanupExecuteResponse>('workspaces.cleanup.execute', request);
+  assert.deepEqual(unconfirmed.skipped.map(row => [row.id, row.reasonCode]), [[item, 'RISK_UNCONFIRMED']]);
+  assert.ok(await readDisposableRegistration());
+  assert.equal(await readFile(join(disposable.path, 'source.txt'), 'utf8'), 'source');
+  const result = await cleanup<WorkspaceCleanupExecuteResponse>('workspaces.cleanup.execute', { ...request, confirmRiskyIds: [item] });
+  assert.deepEqual(result.trashed.map(row => row.id), [item], JSON.stringify(result.skipped));
   await assert.rejects(lstat(disposable.path), { code: 'ENOENT' });
   assert.equal(await readDisposableRegistration(), undefined, 'Git still registers the disposable worktree after cleanup.');
   await assert.rejects(readFile(join(tree.path, 'source.txt')), { code: 'ENOENT' });
@@ -1431,7 +1453,7 @@ test('workspace creation and the group sandbox RPC save policy fields and clear 
   assert.equal((await readWorkspaceFile(root))?.sandbox?.enabled, true);
 });
 
-test('an unreadable worktree index blocks unregister and cleanup', async t => {
+test('an unreadable worktree index blocks unregister', async t => {
   const base = await temporary(t, tmpdir()), home = join(base, 'home'), repo = join(base, 'repo'), root = join(base, 'workspace');
   await mkdir(root);
   await git(base, ['init', '-q', '-b', 'main', repo]);
@@ -1448,7 +1470,6 @@ test('an unreadable worktree index blocks unregister and cleanup', async t => {
   const statusFailed = (error: unknown) => isVortexError(error) && error.code === 'FAILED_PRECONDITION' &&
     Array.isArray(error.details?.args) && error.details.args.includes('status') && error.details.args.includes('--untracked-files=all');
   await assert.rejects(service.unregister({ workspaceId }), statusFailed);
-  await assert.rejects(service.cleanup({ workspaceId }), statusFailed);
   assert.equal((await readResource(home, 'workspace', workspaceId)).id, workspaceId);
 });
 
@@ -1508,6 +1529,7 @@ test('historian patches global identity, inherits its settings, and archives all
   await Promise.all([mkdir(repo), mkdir(root)]);
   await writeResource(home, 'harness', 'test', { id: 'test', targetId: 'test-cli', entryPath: process.execPath });
   let evidence = /Standalone notes/;
+  let archiveGate: Promise<void> | undefined;
   const bridge = { emitEvent(_: string, event: { status?: string; distillJob?: HistorianJobSnapshot }) {
     if (event.status) events.emit('archived', event);
     if (event.distillJob?.state === 'ready') events.emit('draft', event.distillJob);
@@ -1520,6 +1542,10 @@ test('historian patches global identity, inherits its settings, and archives all
     if (method === 'sessions.open') { assert.deepEqual(params, { harness: 'test', cwd: root, omitTools: true }); return { id: 'temporary' }; }
     if (method === 'harness.send') {
       assert.match(String(params.text), evidence);
+      if (archiveGate) {
+        events.emit('archive-request');
+        await archiveGate;
+      }
       return { accepted: true, complete: true, text: '# Chronicle' };
     }
     if (method === 'workspace.services.stop') {
@@ -1571,18 +1597,29 @@ test('historian patches global identity, inherits its settings, and archives all
     from: 'user', text: 'Fixture transcript', mentions: [], rootUserMessageId: 'chat' });
   await writeFile(join(paths.docs, '001-plan.md'), '# Plan\n\nDocument excerpt');
   evidence = /Fixture transcript[\s\S]*Document excerpt/;
-  const completion = once(events, 'archived'), job = await historian<HistorianRunStart>('run', {}, groups);
-  await assert.rejects(call('workspaces.cleanup', { workspaceId }), { code: 'FAILED_PRECONDITION' });
+  const completion = once(events, 'archived'), archiveRequest = once(events, 'archive-request');
+  let finishArchive!: () => void;
+  archiveGate = new Promise<void>(resolve => { finishArchive = resolve; });
+  const job = await historian<HistorianRunStart>('run', {}, groups);
+  const cleanupArchive = async () => {
+    const { planRevision } = await call<WorkspaceCleanupInspectResponse>('workspaces.cleanup.inspect', { workspaceId });
+    return call<WorkspaceCleanupExecuteResponse>('workspaces.cleanup.execute', { workspaceId, planRevision, itemIds: ['.hikoo'], confirmChatArchive: true });
+  };
+  try {
+    await archiveRequest;
+    const running = await cleanupArchive();
+    assert.equal(running.unregistered, false);
+    assert.deepEqual(running.skipped.map(row => row.reasonCode), ['HISTORIAN_BUSY']);
+  } finally { finishArchive(); }
   assert.deepEqual((await completion)[0], { workspaceId, historianChanged: true, jobId: job.jobId, status: 'completed', entriesCount: 3 });
   const { entries } = await historian<{ entries: HistorianEntrySummary[] }>('listEntries', {}, groups);
   assert.deepEqual(entries.filter(entry => entry.relativePath !== 'note.md').map(entry => entry.tier).sort(), ['global', 'repo', 'workspace']);
   assert.equal((await call<HistorianStateResponse>('workspaces.historian.get', { scope: 'global' }, groups)).tierCounts.global, 1);
   const bound = await readGroup(root);
   assert.ok(bound);
-  await assert.rejects(call('workspaces.cleanup', { workspaceId }),
-    { code: 'FAILED_PRECONDITION', details: { code: 'WORKSPACE_GROUP_BOUND' } });
+  assert.deepEqual((await cleanupArchive()).skipped.map(row => row.reasonCode), ['GROUP_ACTIVE']);
   await writeGroup(root, { ...bound, lifecycle: 'paused' });
-  await call('workspaces.cleanup', { workspaceId });
+  assert.equal((await cleanupArchive()).unregistered, true);
   await assert.rejects(historian('run', {}, groups), { code: 'ENOENT' });
   await assert.rejects(lstat(paths.hikoo), { code: 'ENOENT' });
 });
