@@ -205,6 +205,13 @@ function trashBridge(home: string, trash: string, fallback = host): PluginHostBr
   } };
 }
 
+function useTrashFixtureHome(t: TestContext, path: string) {
+  const os = createRequire(import.meta.url)('node:os') as typeof import('node:os');
+  const mockedHome = t.mock.method(os, 'homedir', () => path);
+  syncBuiltinESMExports();
+  t.after(() => { mockedHome.mock.restore(); syncBuiltinESMExports(); });
+}
+
 test('workspace file RPCs report hidden files and previews, and save only the current text revision', async t => {
   const base = await temporary(t), home = join(base, 'home'), root = join(base, 'workspace'), workspaceId = 'lab';
   await mkdir(root);
@@ -512,6 +519,75 @@ test('large ignored dependency trees leave Git tracking and targeted Trash avail
   assert.doesNotMatch(await git(source, ['worktree', 'list', '--porcelain']), /refs\/heads\/linked/);
 });
 
+test('Trash and Cleanup allow ordinary directories in fresh or dangling-upstream repos', async t => {
+  const base = await realpath(await temporary(t, tmpdir()));
+  useTrashFixtureHome(t, base);
+  const home = join(base, 'home'), root = join(base, 'workspace with spaces'), workspaceId = 'lab';
+  const repos = ['fresh', 'tracking'];
+  for (const repo of repos) {
+    const path = join(root, repo);
+    await mkdir(join(path, 'dist'), { recursive: true });
+    await mkdir(join(path, 'ordinary'));
+    await git(path, ['init', '-q', '-b', 'main']);
+  }
+  const tracking = join(root, 'tracking');
+  await git(tracking, ['-c', 'user.name=Tests', '-c', 'user.email=tests@example.invalid', 'commit', '-qm', 'Initial', '--allow-empty']);
+  await git(tracking, ['remote', 'add', 'origin', join(base, 'unused-origin')]);
+  await git(tracking, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+  await git(tracking, ['branch', '--set-upstream-to=origin/main', 'main']);
+  await git(tracking, ['update-ref', '-d', 'refs/remotes/origin/main']);
+  await createWorkspace(home, { id: workspaceId, name: 'Lab', rootPath: root, ownership: 'managed', repos: [],
+    clonedPaths: repos.map(path => ({ path, clonedFrom: join(base, 'source', path), clonedAt: new Date().toISOString() })) });
+  const call = await activate(t, home, trashBridge(home, join(base, 'trash')));
+  const targetPaths = repos.map(path => path + '/ordinary');
+  const trashed = await call<WorkspaceFilesTrashResponse>('workspaces.files.trash', { workspaceId, paths: targetPaths });
+  assert.deepEqual(trashed.trashed, targetPaths);
+  assert.deepEqual(trashed.skipped, []);
+  const plan = await call<WorkspaceCleanupInspectResponse>('workspaces.cleanup.inspect', { workspaceId });
+  const items = plan.categories.flatMap(category => category.items);
+  for (const path of repos) {
+    const risk = items.find(item => item.id === path)?.risk;
+    assert.equal(risk?.hasUpstream, false);
+    assert.equal(risk?.gitStatusUnknown, undefined);
+  }
+  const itemIds = repos.map(path => path + '/dist');
+  const candidates = items.filter(item => itemIds.includes(item.id));
+  assert.deepEqual(candidates.map(item => [item.id, item.selectable]).sort(), itemIds.map(id => [id, true]));
+  const cleaned = await call<WorkspaceCleanupExecuteResponse>('workspaces.cleanup.execute', { workspaceId, planRevision: plan.planRevision, itemIds });
+  assert.deepEqual(cleaned.trashed.map(item => item.id).sort(), itemIds);
+  assert.deepEqual(cleaned.skipped, []);
+  assert.deepEqual((await readdir(join(base, 'trash'))).sort(), ['0', '1', '2', '3']);
+});
+
+test('incomplete Git scans reach the Trash confirmation and disable the matching Cleanup directory', async t => {
+  const base = await realpath(await temporary(t, tmpdir()));
+  useTrashFixtureHome(t, base);
+  const home = join(base, 'home'), root = join(base, 'workspace'), repo = join(root, 'broken'), workspaceId = 'lab';
+  await mkdir(join(repo, 'ordinary'), { recursive: true });
+  await writeFile(join(repo, '.git'), 'invalid gitfile');
+  await writeFile(join(repo, 'note.txt'), 'unverified data');
+  await createWorkspace(home, { id: workspaceId, name: 'Lab', rootPath: root, repos: [],
+    clonedPaths: [{ path: 'broken', clonedFrom: join(base, 'source'), clonedAt: new Date().toISOString() }] });
+  const call = await activate(t, home, trashBridge(home, join(base, 'trash')));
+  const trash = (path: string) => call<WorkspaceFilesTrashResponse>('workspaces.files.trash', { workspaceId, paths: [path] });
+  for (const path of ['broken/note.txt', 'broken/ordinary']) {
+    await assert.rejects(trash(path), (error: unknown) => {
+      assert.ok(isVortexError(error) && error.details?.code === 'GIT_DIRTY_CONFIRM_REQUIRED');
+      assert.deepEqual(error.details.dirtyRepos, [{ relativePath: 'broken', name: 'broken', branch: undefined, dirtyCount: 0,
+        unpushedCount: 0, hasUpstream: false, gitStatusUnknown: true, sampleFiles: [] }]);
+      return true;
+    });
+  }
+  const plan = await call<WorkspaceCleanupInspectResponse>('workspaces.cleanup.inspect', { workspaceId });
+  const item = plan.categories.flatMap(category => category.items).find(item => item.id === 'broken');
+  assert.deepEqual([item?.selectable, item?.reasonCode], [false, 'SCAN_INCOMPLETE']);
+  assert.equal(item?.risk?.gitStatusUnknown, true);
+  assert.ok(item?.affectedRepos?.some(repo => repo.gitStatusUnknown === true));
+  const blocked = await trash('broken');
+  assert.deepEqual(blocked.skipped.map(item => item.reasonCode), ['SCAN_INCOMPLETE']);
+  assert.equal(await readFile(join(repo, 'note.txt'), 'utf8'), 'unverified data');
+});
+
 test('export filters sensitive paths and fences source and destination', async t => {
   const base = await realpath(await temporary(t, tmpdir()));
   const root = join(base, 'workspace'), home = join(root, 'home'), output = join(base, 'output');
@@ -594,6 +670,40 @@ test('export creates a new destination and preserves shared pnpm relative symlin
     assert.ok((await lstat(join(target, modules, pkg))).isSymbolicLink());
   }
   await assert.rejects(lstat(join(target, modules, 'outside')), { code: 'ENOENT' });
+});
+
+test('export preserves symlink resolution through an intermediate directory link and parent traversal', async t => {
+  const base = await realpath(await temporary(t, tmpdir()));
+  const root = join(base, 'workspace'), target = join(base, 'new export', 'nested');
+  await mkdir(join(root, 'real', 'deep'), { recursive: true });
+  await writeFile(join(root, 'real', 'value'), 'from real parent');
+  await writeFile(join(root, 'value'), 'from lexical parent');
+  await symlink(join('real', 'deep'), join(root, 'alias'), 'dir');
+  await symlink(['alias', '..', 'value'].join(sep), join(root, 'ref'), 'file');
+  const exported = await exportWorkspace(root, join(base, 'home'), ['.'], target);
+  assert.deepEqual(exported.skipped, []);
+  assert.equal((await lstat(join(target, 'ref'))).isSymbolicLink(), true);
+  assert.equal(await readFile(join(target, 'ref'), 'utf8'), await readFile(join(root, 'ref'), 'utf8'));
+});
+
+test('export materializes a selected empty directory reached by an internal symlink', async t => {
+  const base = await realpath(await temporary(t, tmpdir()));
+  const root = join(base, 'workspace'), target = join(base, 'new export', 'nested');
+  await mkdir(join(root, 'docs', 'empty'), { recursive: true });
+  await symlink(join('docs', 'empty'), join(root, 'emptyref'), 'dir');
+  const exported = await exportWorkspace(root, join(base, 'home'), ['.'], target);
+  assert.deepEqual(exported.skipped, []);
+  assert.deepEqual(exported.files, ['emptyref']);
+  assert.equal(await realpath(join(target, 'emptyref')), join(target, 'docs', 'empty'));
+  assert.deepEqual(await readdir(join(target, 'emptyref')), []);
+  const conflict = join(base, 'conflict');
+  await mkdir(join(conflict, 'docs'), { recursive: true });
+  await writeFile(join(conflict, 'docs', 'empty'), 'existing file');
+  await assert.rejects(exportWorkspace(root, join(base, 'home'), ['.'], conflict), {
+    details: { code: DETAIL_CODES.EXPORT_DEST_EXISTS, conflicts: ['docs/empty'] },
+  });
+  assert.equal(await readFile(join(conflict, 'docs', 'empty'), 'utf8'), 'existing file');
+  await assert.rejects(lstat(join(conflict, 'emptyref')), { code: 'ENOENT' });
 });
 
 test('export reports every destination conflict before creating directories or copying files', async t => {

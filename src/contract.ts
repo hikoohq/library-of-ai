@@ -268,6 +268,7 @@ export interface WorkspaceDirtyRepoDetail {
   dirtyCount: number;
   unpushedCount: number;
   hasUpstream: boolean;
+  gitStatusUnknown?: boolean;
   sampleFiles?: string[];
 }
 
@@ -314,6 +315,7 @@ export interface CleanupRiskDetail {
   dirtyCount?: number;
   unpushedCount?: number;
   hasUpstream?: boolean;
+  gitStatusUnknown?: boolean;
   sampleFiles?: string[];
   warningText?: string;
 }

@@ -116,7 +116,8 @@ export class WorkspaceCleanup {
         (!includesPath(chatArchive, path) && !worktree && includesPath(original.relativePath, path) &&
           (clone === undefined || includesPath(clone, original.relativePath))));
       const blocker = (insideOriginal || protectedNodes.some(child => includesPath(path, child.relativePath)) ? mountedSource : undefined) ??
-        (category === 'chatArchive' ? archiveGuard : trashActivityBlocker(activity, path, repos, clonePaths)) ?? trashBlocker(scope, path, repos) ??
+        (category === 'chatArchive' ? archiveGuard : trashActivityBlocker(activity, path, repos, clonePaths)) ??
+        trashBlocker(scope, path, repos, node.info.isDirectory()) ??
         (node.incomplete ? incompleteScanBlocker : undefined);
       const riskRepo = risky[0];
       const risk = category === 'chatArchive' ? { kind: 'chat_archive' as const }

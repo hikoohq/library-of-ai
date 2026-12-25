@@ -31,6 +31,8 @@ function loadBundle() {
           'export { PaperToastProvider, UiBridgeProvider } from "@hikoo-core/ai-weaver-ui/react";',
           'export { WorkspaceSandboxCard } from "./components/WorkspaceSandboxCard.tsx";',
           'export { WorkspaceFilesPane } from "./components/WorkspaceFilesPane.tsx";',
+          'export { WorkspaceFilesConfirmDialogs } from "./components/WorkspaceFilesConfirmDialogs.tsx";',
+          'export { WorkspaceCleanupPanel } from "./components/WorkspaceCleanupPanel.tsx";',
           'export { WorkspaceDetail } from "./components/WorkspaceDetail.tsx";',
         ].join("\n"),
         resolveDir: UI_SRC,
@@ -575,6 +577,261 @@ describe("Library patrol UI fixes (PLG-11 UI & PLG-16)", () => {
         });
         assert.doesNotMatch(container.textContent, /无远端跟踪/, "gitStatusUnknown repo must NOT show 无远端跟踪");
         assert.match(container.textContent, /Git 状态未知/);
+      } finally {
+        await act(async () => { root.unmount(); });
+      }
+    });
+  });
+
+  it("多审-13: WorkspaceFilesConfirmDialogs & WorkspaceCleanupPanel show Git 状态未知 instead of 无上游", async () => {
+    const {
+      PaperToastProvider,
+      UiBridgeProvider,
+      WorkspaceFilesConfirmDialogs,
+      WorkspaceCleanupPanel,
+      i18n,
+    } = await loadBundle();
+    i18n.set("zh-CN");
+    const bridge = {
+      platform: "darwin",
+      nodeId: "local",
+      invoke: async () => ({}),
+      onEvent: () => () => {},
+      getPreferences: async () => DEFAULT_UI_PREFERENCES,
+      setPreferences: async (p) => ({ ...DEFAULT_UI_PREFERENCES, ...p }),
+      onPreferencesChange: () => () => {},
+    };
+
+    // 1) WorkspaceFilesConfirmDialogs: dirtyRepos with gitStatusUnknown=true
+    await withFakeDom(async ({ doc, container }) => {
+      const root = createRoot(container);
+      try {
+        await act(async () => {
+          root.render(
+            createElement(
+              UiBridgeProvider,
+              { bridge, scrollbars: "native" },
+              createElement(WorkspaceFilesConfirmDialogs, {
+                pendingDiscard: null,
+                pendingTrash: {
+                  paths: ["app/note.txt"],
+                  dirtyConfirm: {
+                    confirmToken: "tok-1",
+                    dirtyRepos: [
+                      {
+                        relativePath: "app",
+                        name: "app",
+                        branch: "main",
+                        dirtyCount: 0,
+                        unpushedCount: 0,
+                        hasUpstream: false,
+                        gitStatusUnknown: true,
+                      },
+                    ],
+                  },
+                },
+                trashing: false,
+                selectionCtx: { dirEntries: {}, dirMeta: {}, showHidden: false, onlyChanged: false },
+                onCancelDiscard: () => {},
+                onConfirmDiscard: () => {},
+                onCancelTrash: () => {},
+                onConfirmTrash: () => {},
+              }),
+            ),
+          );
+          await flush();
+        });
+        assert.match(doc.body.textContent, /Git 状态未知/, "confirm dialog must render Git 状态未知");
+        assert.doesNotMatch(
+          doc.body.textContent,
+          /未关联远程 upstream 分支/,
+          "confirm dialog must NOT mislabel gitStatusUnknown as 无上游",
+        );
+      } finally {
+        await act(async () => { root.unmount(); });
+      }
+    });
+
+    // 2) WorkspaceCleanupPanel: risk + affectedRepos with gitStatusUnknown=true vs genuine no-upstream
+    await withFakeDom(async ({ doc, container }) => {
+      const detail = makeDetail();
+      const inspect = {
+        workspaceId: detail.id,
+        rootPath: detail.rootPath,
+        planRevision: "rev-1",
+        totalBytes: 2048,
+        recommendedReclaimBytes: 0,
+        ownership: "hikoo-managed",
+        hikooManagedReclaimBytes: 0,
+        archived: false,
+        groupCompleted: false,
+        hasBoundGroup: false,
+        activeSessionCount: 0,
+        activeSessions: [],
+        relayActive: false,
+        historianRunning: false,
+        tmpLink: { exists: false, valid: false, path: "" },
+        externWorktrees: [],
+        sandbox: detail.workspace.sandbox,
+        categories: [
+          {
+            id: "clonedRepos",
+            bytes: 2048,
+            itemCount: 1,
+            items: [
+              {
+                id: "repo-unknown",
+                categoryId: "clonedRepos",
+                label: "repo-unknown",
+                relativePath: "repo-unknown",
+                bytes: 2048,
+                defaultChecked: false,
+                selectable: true,
+                requiresConfirm: true,
+                risk: {
+                  kind: "dirty_git",
+                  branch: "main",
+                  dirtyCount: 0,
+                  unpushedCount: 0,
+                  hasUpstream: false,
+                  gitStatusUnknown: true,
+                },
+                affectedRepos: [
+                  {
+                    relativePath: "repo-unknown",
+                    name: "repo-unknown",
+                    branch: "main",
+                    dirtyCount: 0,
+                    unpushedCount: 0,
+                    hasUpstream: false,
+                    gitStatusUnknown: true,
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+      const root = createRoot(container);
+      try {
+        await act(async () => {
+          root.render(
+            createElement(
+              UiBridgeProvider,
+              { bridge, scrollbars: "native" },
+              createElement(
+                PaperToastProvider,
+                null,
+                createElement(WorkspaceCleanupPanel, {
+                  detail,
+                  inspect,
+                  loading: false,
+                  error: null,
+                  onRefreshInspect: () => {},
+                  onAfterCleanup: () => {},
+                  onCleaned: () => {},
+                  onUnregister: () => {},
+                  onStatus: () => {},
+                }),
+              ),
+            ),
+          );
+          await flush();
+        });
+        // Open cleanup details tree first, then expand clonedRepos category if collapsed
+        const showTreeBtn = container.findAll(
+          (el) => el.tagName === "BUTTON" && el.textContent.includes("展开明细"),
+        )[0];
+        if (showTreeBtn) {
+          await act(async () => {
+            reactProps(showTreeBtn).onClick?.();
+            await flush();
+          });
+        }
+        const toggleBtn = container.findAll((el) => el.className.includes("library-cleanup-cat-toggle"))[0];
+        assert.ok(toggleBtn, "expected cleanup category toggle");
+        if (toggleBtn.getAttribute("aria-expanded") !== "true") {
+          await act(async () => {
+            reactProps(toggleBtn).onClick?.();
+            await flush();
+          });
+        }
+        assert.match(container.textContent, /Git 状态未知/, "cleanup item risk must render Git 状态未知");
+        assert.doesNotMatch(
+          container.textContent,
+          /未关联远程 upstream 分支/,
+          "cleanup item risk must NOT render 无上游 when gitStatusUnknown=true",
+        );
+
+        // Select the item and open confirm dialog -> exercises formatRepoRiskStats
+        const checkbox = container.findAll(
+          (el) => el.tagName === "INPUT" && (el.type === "checkbox" || el.getAttribute("type") === "checkbox"),
+        )[0];
+        assert.ok(checkbox, "expected item checkbox");
+        await act(async () => {
+          reactProps(checkbox).onChange?.({ target: { checked: true } });
+          await flush();
+        });
+        const executeBtn = container.findAll(
+          (el) => el.tagName === "BUTTON" && el.textContent.includes("移入系统废纸篓"),
+        )[0];
+        assert.ok(executeBtn, "expected cleanup execute button");
+        await act(async () => {
+          reactProps(executeBtn).onClick?.();
+          await flush();
+        });
+        assert.match(doc.body.textContent, /Git 状态未知/, "cleanup confirm dialog must render Git 状态未知");
+        assert.doesNotMatch(
+          doc.body.textContent,
+          /未关联远程 upstream 分支/,
+          "cleanup confirm dialog must NOT render 无上游 when gitStatusUnknown=true",
+        );
+      } finally {
+        await act(async () => { root.unmount(); });
+      }
+    });
+
+    // 3) Negative control: genuine no-upstream repo (gitStatusUnknown=false) still displays 无上游
+    await withFakeDom(async ({ doc, container }) => {
+      const root = createRoot(container);
+      try {
+        await act(async () => {
+          root.render(
+            createElement(
+              UiBridgeProvider,
+              { bridge, scrollbars: "native" },
+              createElement(WorkspaceFilesConfirmDialogs, {
+                pendingDiscard: null,
+                pendingTrash: {
+                  paths: ["local-only/note.txt"],
+                  dirtyConfirm: {
+                    confirmToken: "tok-2",
+                    dirtyRepos: [
+                      {
+                        relativePath: "local-only",
+                        name: "local-only",
+                        branch: "main",
+                        dirtyCount: 0,
+                        unpushedCount: 0,
+                        hasUpstream: false,
+                        gitStatusUnknown: false,
+                      },
+                    ],
+                  },
+                },
+                trashing: false,
+                selectionCtx: { dirEntries: {}, dirMeta: {}, showHidden: false, onlyChanged: false },
+                onCancelDiscard: () => {},
+                onConfirmDiscard: () => {},
+                onCancelTrash: () => {},
+                onConfirmTrash: () => {},
+              }),
+            ),
+          );
+          await flush();
+        });
+        assert.match(doc.body.textContent, /未关联远程 upstream 分支/, "genuine no-upstream repo must still render 无上游");
+        assert.doesNotMatch(doc.body.textContent, /Git 状态未知/, "genuine no-upstream repo must NOT render Git 状态未知");
       } finally {
         await act(async () => { root.unmount(); });
       }

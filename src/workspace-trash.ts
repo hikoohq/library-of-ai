@@ -71,7 +71,7 @@ export function trashBlocker(scope: WorkspaceFileScope, relativePath: string, re
     if (!repo.linked && registeredTrees.some(tree => !inside(path, tree.path)))
       return { kind: 'protected', reasonCode: 'HAS_OTHER_WORKTREES', reason: '该仓库还有其他 Git 工作树。' };
   }
-  if (directory && repos.some(repo => repo.summary.gitStatusUnknown && pathsOverlap(path, repo.path)))
+  if (directory && repos.some(repo => repo.summary.gitStatusUnknown && !repo.revision && includesPath(relativePath, repo.summary.relativePath)))
     return incompleteScanBlocker;
 }
 
@@ -178,7 +178,8 @@ export function trashFailure(error: unknown): { code: 'PROTECTED' | 'NOT_FOUND' 
     if (error.code === 'FORBIDDEN') {
       const reasonCode = error.details?.reasonCode;
       return { kind: 'protected', code: 'PROTECTED', reason: error.message,
-        reasonCode: reasonCode === 'WORKTREE_LOCKED' || reasonCode === 'HAS_OTHER_WORKTREES' ? reasonCode : 'PROTECTED_PATH' };
+        reasonCode: reasonCode === 'WORKTREE_LOCKED' || reasonCode === 'HAS_OTHER_WORKTREES' || reasonCode === 'SCAN_INCOMPLETE'
+          ? reasonCode : 'PROTECTED_PATH' };
     }
     if (error.code === 'NOT_FOUND') return { kind: 'failed', code: 'NOT_FOUND', reasonCode: 'NOT_FOUND', reason: error.message };
     if (error.details?.code === DETAIL_CODES.TRASH_UNAVAILABLE)

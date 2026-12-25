@@ -138,7 +138,9 @@ function formatRepoRiskStats(repo: WorkspaceDirtyRepoDetail): string[] {
   if (repo.unpushedCount > 0) {
     parts.push(t("library.cleanup.riskUnpushedDetail", "{unpushed} 个未推送提交", { unpushed: repo.unpushedCount }));
   }
-  if (!repo.hasUpstream) {
+  if (repo.gitStatusUnknown) {
+    parts.push(t("library.files.repoGitUnknown", "Git 状态未知"));
+  } else if (!repo.hasUpstream) {
     parts.push(t("library.cleanup.riskNoUpstream", "未关联远程 upstream 分支"));
   }
   if (parts.length === 0) {
@@ -165,8 +167,12 @@ function riskSummaryParts(item: CleanupItem): string[] {
   if (r.unpushedCount && r.unpushedCount > 0) {
     parts.push(t("library.cleanup.riskUnpushedDetail", "{unpushed} 个未推送提交", { unpushed: r.unpushedCount }));
   }
-  if (r.kind === "dirty_git" && r.hasUpstream === false) {
-    parts.push(t("library.cleanup.riskNoUpstream", "未关联远程 upstream 分支"));
+  if (r.kind === "dirty_git") {
+    if (r.gitStatusUnknown) {
+      parts.push(t("library.files.repoGitUnknown", "Git 状态未知"));
+    } else if (r.hasUpstream === false) {
+      parts.push(t("library.cleanup.riskNoUpstream", "未关联远程 upstream 分支"));
+    }
   }
   if (r.kind === "mounted_repo" && parts.length === 0) {
     parts.push(t("library.cleanup.confirmMountedRepo", "手动挂载仓（默认保留，需显式确认）"));

@@ -121,8 +121,8 @@ async function inspectGit(path: string, summary: WorkspaceRepoGitSummary, deadli
     const unpushed = head ? await read(['rev-list', 'HEAD', '--branches', '--tags', '--glob=refs/stash', '--not', '--remotes']) : '';
     const commits = unpushed.trim().split('\n').filter(Boolean);
     result.summary.unpushedCount = commits.length;
-    result.summary.gitStatusUnknown = !head || Boolean(tracking && !upstream);
     result.revision = workspaceRevision([status, branch.trim(), head.trim(), upstream, commits.sort(), worktrees]);
+    result.summary.gitStatusUnknown = false;
   } catch {
     result.summary.gitStatusUnknown = true;
   }
@@ -183,7 +183,8 @@ export function gitRisks(repos: WorkspaceGitRepo[], selection: string[]) {
 }
 
 export function dirtyRepoDetail(repo: WorkspaceGitRepo): WorkspaceDirtyRepoDetail {
-  const { relativePath, branch, dirtyCount, unpushedCount, hasUpstream } = repo.summary;
+  const { relativePath, branch, dirtyCount, unpushedCount, hasUpstream, gitStatusUnknown } = repo.summary;
   return { relativePath, name: relativePath.split('/').at(-1) || repo.path.split(/[\\/]/).at(-1) || relativePath,
-    branch, dirtyCount, unpushedCount, hasUpstream, sampleFiles: [...repo.changes.keys()].slice(0, 12) };
+    branch, dirtyCount, unpushedCount, hasUpstream, ...(gitStatusUnknown && { gitStatusUnknown }),
+    sampleFiles: [...repo.changes.keys()].slice(0, 12) };
 }

@@ -93,8 +93,12 @@ export function WorkspaceFilesConfirmDialogs({
                           })}
                         </span>
                       )}
-                      {!repo.hasUpstream && (
-                        <span>{t("library.cleanup.riskNoUpstream", "未关联远程 upstream 分支")}</span>
+                      {repo.gitStatusUnknown ? (
+                        <span>{t("library.files.repoGitUnknown", "Git 状态未知")}</span>
+                      ) : (
+                        !repo.hasUpstream && (
+                          <span>{t("library.cleanup.riskNoUpstream", "未关联远程 upstream 分支")}</span>
+                        )
                       )}
                     </div>
                     {repo.sampleFiles && repo.sampleFiles.length > 0 && (
