@@ -1406,6 +1406,60 @@ test('F-07 Library local restoration updates only completed progress files insid
   assert.deepEqual(JSON.parse(await readFile(outside, 'utf8')), progress);
 });
 
+test('B10 a failed offline restore with tags preserves all three files and can be retried', async t => {
+  const base = await realpath(await temporary(t, tmpdir())), root = join(base, 'workspace'), home = join(base, 'home');
+  const workspaceId = 'lab', pluginId = 'hikoo.as-ai-has-written';
+  await mkdir(root);
+  await createWorkspace(home, { id: workspaceId, name: 'Lab', rootPath: root, repos: [] });
+  await writeWorkspaceFile(root, { ...(await readWorkspaceFile(root))!, archived: true });
+  await writeGroup(root, { specVersion: '1', name: 'Group', leadMemberId: 'lead', rules: '', lifecycle: 'completed',
+    members: [{ id: 'lead', name: 'Lead', role: 'lead', harness: 'local' }] });
+  const { hikoo, workspace, group } = workspacePaths(root), progressFile = join(hikoo, 'progress.json');
+  const progress = { status: 'completed', title: 'Release', items: [{ title: 'Review', done: true }], updatedAt: new Date(0).toISOString() };
+  await writeFile(progressFile, JSON.stringify(progress));
+  const readFiles = () => Promise.all([workspace, group, progressFile].map(file => readFile(file, 'utf8')));
+  const archived = await readFiles();
+  let tagsUnavailable = true;
+  const call = await activate(t, home, { ...host,
+    listCapabilityProviders: name => name === 'groups' ? [{ pluginId, capability: { name, version: 1 } }] : [],
+    async callCapability<T>(capability: string, method: string, params?: Record<string, unknown>, options?: { pluginId?: string }) {
+      if (method === 'workspaces.setArchived') throw notFound('Provider unmounted', { capability });
+      if (method === 'tags.set') {
+        if (tagsUnavailable) throw new Error('Tag write failed');
+        return params?.tags as T;
+      }
+      return host.callCapability<T>(capability, method, params, options);
+    },
+  });
+  const restore = () => call<WorkspaceDetailData>('workspaces.update', { workspaceId, archived: false, userTags: ['demo'] });
+  await assert.rejects(restore(), /Tag write failed/);
+  assert.deepEqual(await readFiles(), archived);
+
+  tagsUnavailable = false;
+  const fs = createRequire(import.meta.url)('node:fs/promises') as typeof import('node:fs/promises');
+  const originalRename = rename;
+  const fault = t.mock.method(fs, 'rename', async (...args: Parameters<typeof rename>) => {
+    if (args[1] === progressFile) throw Object.assign(new Error('Progress write failed'), { code: 'EIO' });
+    return originalRename(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(restore(), /Progress write failed/);
+    assert.deepEqual(await readFiles(), archived);
+  } finally {
+    fault.mock.restore();
+    syncBuiltinESMExports();
+  }
+
+  const restored = await restore();
+  assert.deepEqual([restored.archived, restored.group?.lifecycle, restored.userTags], [false, 'active', ['demo']]);
+  assert.deepEqual([(await readWorkspaceFile(root))?.archived, (await readGroup(root))?.lifecycle], [false, 'active']);
+  const { updatedAt, ...saved } = JSON.parse(await readFile(progressFile, 'utf8'));
+  const { updatedAt: before, ...original } = progress;
+  assert.deepEqual(saved, { ...original, status: 'in_progress' });
+  assert.ok(Date.parse(updatedAt) > Date.parse(before));
+});
+
 test('worktree isolates source and cache edits and protects dirty and registered trees', async t => {
   const base = await temporary(t), root = join(base, 'workspace'), repo = join(base, 'repo'), cache = join(repo, 'cache');
   const original = join(root, 'worktrees', 'owner', 'original'), sibling = join(base, 'sibling');

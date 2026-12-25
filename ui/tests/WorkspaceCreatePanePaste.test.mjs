@@ -271,7 +271,7 @@ test("F-12 (library-of-ai): pasting target path without pressing Enter submits t
   const { React, act, createRoot, PaperToastProvider, UiBridgeProvider, WorkspaceCreatePane } = require(outfile);
   const { document } = installMinimalDom(t);
 
-  async function renderPane(calls) {
+  async function renderPane(calls, { onInspect } = {}) {
     const container = document.createElement("div");
     document.body.appendChild(container);
     const bridge = {
@@ -284,6 +284,7 @@ test("F-12 (library-of-ai): pasting target path without pressing Enter submits t
       invoke: async (method, params) => {
         calls.push({ method, params });
         if (method === "workspaces.inspectTargets") {
+          if (onInspect) await onInspect(params);
           const paths = params.paths ?? [];
           if (paths.some((p) => p.includes("missing-repo"))) {
             return {
@@ -370,7 +371,7 @@ test("F-12 (library-of-ai): pasting target path without pressing Enter submits t
 
       const inspectCalls = calls.filter((c) => c.method === "workspaces.inspectTargets");
       const createCalls = calls.filter((c) => c.method === "workspaces.create");
-      assert.ok(inspectCalls.length >= 1, "must inspect pasted target before creating workspace");
+      assert.equal(inspectCalls.length, 1, "must inspect pasted target exactly once (no concurrent duplicate RPC)");
       assert.equal(createCalls.length, 1, "must call workspaces.create once");
       assert.deepEqual(createCalls[0].params.targets, [{ sourcePath: realDir }]);
       assert.equal(createCalls[0].params.targetMode, "isolated-copy");
@@ -447,6 +448,83 @@ test("F-12 (library-of-ai): pasting target path without pressing Enter submits t
       assert.equal(regCalls[0].params.rootPath, realDir);
     } finally {
       await pane.unmount();
+    }
+  }
+
+  // Case B12: Paste valid path without filling name -> derivedName allows direct creation; manual clear still blocks
+  {
+    const calls = [];
+    const pane = await renderPane(calls);
+    try {
+      const targetInput = pane.container.findAll((el) => el.className.includes("sp-wstargets-add-input"))[0];
+      assert.ok(targetInput);
+      await act(async () => { pasteInput(targetInput, realDir); });
+      const saveBtn = pane.container.findAll((el) => el.tagName === "BUTTON" && el.textContent.includes("创建工作区"))[0];
+      assert.ok(saveBtn);
+      await act(async () => {
+        click(saveBtn);
+        await flush();
+      });
+      const inspectCalls = calls.filter((c) => c.method === "workspaces.inspectTargets");
+      const createCalls = calls.filter((c) => c.method === "workspaces.create");
+      assert.equal(inspectCalls.length, 1, "B12 must inspect once when creating with derived name");
+      assert.equal(createCalls.length, 1, "B12 must allow creating directly using derivedName when name was not edited");
+      assert.ok(createCalls[0].params.name && createCalls[0].params.name.length > 0, "derived name must be non-empty");
+    } finally {
+      await pane.unmount();
+    }
+  }
+
+  // Anti-case B12: User manually types then clears name -> must still block creation with empty name
+  {
+    const calls = [];
+    const pane = await renderPane(calls);
+    try {
+      const targetInput = pane.container.findAll((el) => el.className.includes("sp-wstargets-add-input"))[0];
+      const nameInput = pane.container.findAll((el) => el.tagName === "INPUT" && el.name === "name")[0];
+      assert.ok(targetInput && nameInput);
+      await act(async () => { pasteInput(targetInput, realDir); });
+      await act(async () => { setInput(nameInput, "Custom Name"); });
+      await act(async () => { setInput(nameInput, ""); });
+      const saveBtn = pane.container.findAll((el) => el.tagName === "BUTTON" && el.textContent.includes("创建工作区"))[0];
+      await act(async () => {
+        click(saveBtn);
+        await flush();
+      });
+      assert.equal(calls.filter((c) => c.method === "workspaces.create").length, 0, "manually cleared name must block creation");
+    } finally {
+      await pane.unmount();
+    }
+  }
+
+  // Case B11: While inspectTargets is in flight, mode switch button must be disabled and stale request after unmount must not create
+  {
+    const calls = [];
+    let releaseInspect;
+    const inspectHold = new Promise((resolve) => { releaseInspect = resolve; });
+    const pane = await renderPane(calls, {
+      onInspect: async () => { await inspectHold; },
+    });
+    try {
+      const targetInput = pane.container.findAll((el) => el.className.includes("sp-wstargets-add-input"))[0];
+      const nameInput = pane.container.findAll((el) => el.tagName === "INPUT" && el.name === "name")[0];
+      await act(async () => { pasteInput(targetInput, realDir); });
+      await act(async () => { setInput(nameInput, "InFlight Workspace"); });
+      const saveBtn = pane.container.findAll((el) => el.tagName === "BUTTON" && el.textContent.includes("创建工作区"))[0];
+      await act(async () => {
+        click(saveBtn);
+        await Promise.resolve();
+      });
+      const existingModeBtn = pane.container.findAll((el) => el.tagName === "BUTTON" && el.textContent.includes("登记已有目录"))[0];
+      assert.ok(existingModeBtn, "mode toggle button must exist");
+      assert.equal(existingModeBtn.disabled, true, "B11: mode switch button must be disabled while inspectTargets is in flight");
+      await pane.unmount();
+      releaseInspect();
+      await flush();
+      assert.equal(calls.filter((c) => c.method === "workspaces.create").length, 0, "B11: stale in-flight inspect must not call workspaces.create after unmount");
+      assert.equal(pane.createdMetas.length, 0, "B11: stale in-flight inspect must not trigger onCreated");
+    } finally {
+      releaseInspect?.();
     }
   }
 });
