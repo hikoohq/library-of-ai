@@ -1,7 +1,7 @@
-import { lstat, mkdir, readdir, realpath, stat } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, normalize, sep } from 'node:path';
+import { lstat, mkdir, readdir, readlink, realpath, stat, symlink } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { DETAIL_CODES, failedPrecondition, invalidArgument } from '@hikoo-core/ai-law-contracts';
-import { workspacePaths } from '@hikoo-core/ai-scroll-spec';
+import { canonicalSandboxPath, workspacePaths } from '@hikoo-core/ai-scroll-spec';
 import { copyFileCowBestEffort } from './cow.js';
 import { absent, inside, text } from './paths.js';
 export function exportSelections(values: unknown): string[] {
@@ -68,32 +68,52 @@ export async function exportWorkspace(
   const selections = exportSelections(values);
   const rules = normalizeExportExcludes(extraExcludes);
   if (typeof destination !== 'string' || !isAbsolute(destination)) throw invalidArgument('Destination must be an absolute directory.');
-  const target = await realpath(destination);
+  root = await realpath(root);
+  const target = await canonicalSandboxPath(normalize(destination));
   if (inside(root, target)) throw invalidArgument('Destination must be outside the workspace.', {
     code: 'EXPORT_DEST_INSIDE_WORKSPACE', path: target,
   });
   if (inside(target, root)) throw invalidArgument('Destination must not be an ancestor of the workspace.', {
     code: 'EXPORT_DEST_ANCESTOR_OF_WORKSPACE', path: target,
   });
-  if (!(await stat(target)).isDirectory())
+  const existing = await stat(target).catch(error => { if (!absent(error)) throw error; });
+  if (existing && !existing.isDirectory())
     throw invalidArgument('Destination must be outside the workspace and not its ancestor.');
   const excluded = [workspacePaths(root).harness, join(home, 'browsers')];
   for (const folder of [...excluded]) {
     try { excluded.push(await realpath(folder)); } catch (e) { if (!absent(e)) throw e; }
   }
-  const files = new Map<string, string>(), skipped: string[] = [];
+  const files = new Map<string, { source: string; link?: { type: 'dir' | 'file'; target: string } }>(), skipped: string[] = [];
   async function visit(local: string, parents: string[]): Promise<void> {
     // Export reports relative paths with forward slashes on every platform.
     const normLocal = sep === '/' ? local : local.split(sep).join('/');
-    let path: string;
-    try { path = await realpath(join(root, local)); } catch (e) { if (absent(e)) { skipped.push(normLocal); return; } throw e; }
+    const entry = join(root, local);
+    let path: string, info: Awaited<ReturnType<typeof lstat>>;
+    try {
+      info = await lstat(entry);
+      path = await realpath(entry);
+    } catch (error) {
+      if (!absent(error) && (error as NodeJS.ErrnoException).code !== 'ELOOP') throw error;
+      skipped.push(normLocal);
+      return;
+    }
     if (!mayExport(root, path, excluded)) { skipped.push(normLocal); return; }
     if (rules.some(rule => matchesExportExclude(normLocal, rule))) { skipped.push(normLocal); return; }
-    const info = await stat(path);
+    if (info.isSymbolicLink()) {
+      const linked = await stat(path).catch(error => { if (!absent(error)) throw error; });
+      if (!linked || parents.includes(path) || rules.some(rule => matchesExportExclude(relative(root, path).split(sep).join('/'), rule))) {
+        skipped.push(normLocal);
+      } else if (linked.isDirectory() || linked.isFile()) {
+        const reference = resolve(dirname(entry), await readlink(entry));
+        files.set(local, { source: path, link: { type: linked.isDirectory() ? 'dir' : 'file',
+          target: relative(root, inside(root, reference) ? reference : path) } });
+      } else skipped.push(normLocal);
+      return;
+    }
     if (info.isDirectory()) {
       if (parents.includes(path)) { skipped.push(normLocal); return; }
       for (const child of await readdir(path)) await visit(join(local, child), [...parents, path]);
-    } else if (info.isFile()) files.set(local, path);
+    } else if (info.isFile()) files.set(local, { source: path });
     else skipped.push(normLocal); // sockets, pipes and devices are not workspace content
   }
   for (const selection of selections) await visit(selection, []);
@@ -107,14 +127,22 @@ export async function exportWorkspace(
       code: DETAIL_CODES.EXPORT_DEST_EXISTS, conflicts: [...conflicts].sort(),
     });
   }
-  for (const [local, source] of files) {
+  await mkdir(target, { recursive: true });
+  if (await realpath(target) !== target) throw failedPrecondition('Export destination escapes target directory.', { path: target });
+  for (const [local, { source, link }] of files) {
     let parent = target;
     for (const part of dirname(local).split(sep).filter(part => part !== '.')) {
       const path = join(parent, part);
       try { await mkdir(path); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
       parent = await resolveExportParent(target, path);
     }
-    await copyFileCowBestEffort(source, join(parent, basename(local)));
+    const entry = join(parent, basename(local));
+    if (link) {
+      const reference = join(target, link.target);
+      const linked = await canonicalSandboxPath(reference);
+      if (!inside(target, linked)) { skipped.push(local.split(sep).join('/')); files.delete(local); continue; }
+      await symlink(relative(parent, reference) || '.', entry, link.type);
+    } else await copyFileCowBestEffort(source, entry);
   }
   return { destination: target, files: [...files.keys()], skipped };
 }

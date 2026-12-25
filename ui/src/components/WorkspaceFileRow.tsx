@@ -227,10 +227,16 @@ export const WorkspaceFileRow = memo(function WorkspaceFileRow({
                   {t("library.files.repoUnpushed", "{count} 未推", { count: repoInfo.unpushedCount })}
                 </span>
               )}
-              {repoInfo && !repoInfo.hasUpstream && (
+              {repoInfo && repoInfo.gitStatusUnknown ? (
                 <span className="library-file-tag library-file-tag--warn">
-                  {t("library.files.repoNoUpstream", "无远端跟踪")}
+                  {t("library.files.repoGitUnknown", "Git 状态未知")}
                 </span>
+              ) : (
+                repoInfo && !repoInfo.hasUpstream && (
+                  <span className="library-file-tag library-file-tag--warn">
+                    {t("library.files.repoNoUpstream", "无远端跟踪")}
+                  </span>
+                )
               )}
             </span>
           )}

@@ -1374,10 +1374,16 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                   {t("library.files.repoUnpushed", "{count} 未推", { count: repo.unpushedCount })}
                 </span>
               )}
-              {!repo.hasUpstream && (
+              {repo.gitStatusUnknown ? (
                 <span className="library-files-repo-warn">
-                  {t("library.files.repoNoUpstream", "无远端跟踪")}
+                  {t("library.files.repoGitUnknown", "Git 状态未知")}
                 </span>
+              ) : (
+                !repo.hasUpstream && (
+                  <span className="library-files-repo-warn">
+                    {t("library.files.repoNoUpstream", "无远端跟踪")}
+                  </span>
+                )
               )}
             </span>
           ))}

@@ -57,7 +57,7 @@ export const incompleteScanBlocker: TrashBlocker = {
   kind: 'protected', reasonCode: 'SCAN_INCOMPLETE', reason: '扫描未能确认该目录内的仓库状态。',
 };
 
-export function trashBlocker(scope: WorkspaceFileScope, relativePath: string, repos: WorkspaceGitRepo[]): TrashBlocker | undefined {
+export function trashBlocker(scope: WorkspaceFileScope, relativePath: string, repos: WorkspaceGitRepo[], directory = false): TrashBlocker | undefined {
   const path = join(scope.root, relativePath);
   const registration = scope.registrations.find(other => workspaceLocationPaths(other).some(location => pathsOverlap(path, location)));
   if (registration || scope.protectedPaths.some(other => pathsOverlap(path, other)))
@@ -71,6 +71,8 @@ export function trashBlocker(scope: WorkspaceFileScope, relativePath: string, re
     if (!repo.linked && registeredTrees.some(tree => !inside(path, tree.path)))
       return { kind: 'protected', reasonCode: 'HAS_OTHER_WORKTREES', reason: '该仓库还有其他 Git 工作树。' };
   }
+  if (directory && repos.some(repo => repo.summary.gitStatusUnknown && pathsOverlap(path, repo.path)))
+    return incompleteScanBlocker;
 }
 
 export function blockedTrash({ kind, reason, reasonCode }: TrashBlocker) {
@@ -88,10 +90,13 @@ async function pruneMovedWorktrees(scope: WorkspaceFileScope, repos: WorkspaceGi
         if (!ioMissing(error)) throw error;
       })));
       const knownRoots = [...registered, ...repos.filter(repo => !repo.linked).map(repo => repo.path)];
+      const first = moved.find(repo => repo.commonDir === commonDir)!;
+      const source = first.worktrees?.[0];
+      if (source && !source.prunable && inside(scope.root, source.path) && join(source.path, '.git') === commonDir &&
+          (await lstat(commonDir)).isDirectory()) knownRoots.push(source.path);
       if (!knownRoots.some(root => root && join(root, '.git') === commonDir) ||
           scope.protectedPaths.some(path => inside(path, commonDir)) || await realpath(commonDir) !== commonDir)
         throw forbidden('Git common directory is outside the approved repositories.');
-      const [first] = moved.filter(repo => repo.commonDir === commonDir);
       const missing = new Set(moved.filter(repo => repo.commonDir === commonDir).map(repo => repo.path));
       for (const tree of first.worktrees ?? []) {
         if (missing.has(tree.path) || tree.locked) continue;
@@ -121,7 +126,7 @@ export async function moveWorkspaceItem(service: Workspaces, scope: WorkspaceFil
   const target = await inspectWorkspacePath(scope.root, relativePath);
   if (expectedIdentity !== undefined && target.identity !== expectedIdentity)
     throw failedPrecondition('工作区条目已变化。', { code: 'CLEANUP_PLAN_CHANGED' });
-  const blocker = trashBlocker(scope, relativePath, repos);
+  const blocker = trashBlocker(scope, relativePath, repos, target.info.isDirectory());
   if (blocker) throw forbidden(blocker.reason, { reasonCode: blocker.reasonCode });
   const current = await service.location(scope.entry.id);
   if (current.root !== scope.root) throw forbidden('Workspace root changed.');

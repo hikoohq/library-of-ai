@@ -87,7 +87,7 @@ export class WorkspaceCleanup {
       scanWorkspaceTree(scope, '', 2_500, 100_000), cleanupActivity(this.service, scope), this.artifacts.environment(scope),
       hasManagedArtifactRoot(root, document), snapshotRepoPaths(scope),
     ]);
-    const repos = await scanWorkspaceGit(scope, tree.nodes, tree.deadline);
+    const repos = await scanWorkspaceGit(scope, tree.nodes);
     const historianRunning = this.historian.isRunning(entry.id);
     const archiveGuard = archiveBlocker(activity, historianRunning);
     const groupCompleted = activity.group?.lifecycle === 'completed';
