@@ -47,6 +47,7 @@ import {
   type TextEol,
 } from "../library-validation.js";
 import {
+  ancestorDirsForPath,
   buildCreatedFileReadState,
   classifyWorkspaceFileSaveError,
   filterDirtyWorkspaceRepos,
@@ -951,15 +952,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
 
       readSeqRef.current += 1;
       const nextFile = buildCreatedFileReadState(created, "");
-      const createdAncestorDirs = (() => {
-        const segs = nextFile.relativePath.split("/").filter(Boolean);
-        const dirs: string[] = [];
-        for (let i = 0; i < segs.length - 1; i += 1) {
-          dirs.push(segs.slice(0, i + 1).join("/"));
-        }
-        return dirs;
-      })();
-      const dirsToExpand = createdAncestorDirs.length > 0 ? createdAncestorDirs : validated.ancestorDirs;
+      const dirsToExpand = ancestorDirsForPath(nextFile.relativePath);
       if (dirsToExpand.length > 0) {
         const nextExpanded = { ...expandedDirsRef.current };
         for (const dir of dirsToExpand) nextExpanded[dir] = true;

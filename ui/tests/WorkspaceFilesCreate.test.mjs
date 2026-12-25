@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { describe, it } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -13,6 +14,7 @@ async function loadModelModule() {
     stdin: {
       contents: `
         export {
+          ancestorDirsForPath,
           normalizeNewWorkspaceFilePath,
           isMarkdownRelativePath,
           buildCreatedFileReadState,
@@ -508,10 +510,17 @@ describe("WorkspaceFilesPane new text file helpers & UX (#W1-5)", () => {
   });
 
   it("V18-11 & V18-57: expands canonical created.relativePath ancestor dirs on case-mismatched input and localizes LibraryApp strings in English", async () => {
-    const { readFileSync } = await import("node:fs");
-    const paneSrc = readFileSync(new URL("../src/components/WorkspaceFilesPane.tsx", import.meta.url), "utf8");
-    assert.match(paneSrc, /createdAncestorDirs/);
-    assert.match(paneSrc, /nextFile\.relativePath\.split\("\/"\)/);
+    const model = await loadModelModule();
+    assert.deepEqual(model.ancestorDirsForPath("Docs/Sub/notes.md"), ["Docs", "Docs/Sub"]);
+    assert.deepEqual(model.ancestorDirsForPath("README.md"), []);
+    const createdState = model.buildCreatedFileReadState({
+      relativePath: "Docs/notes.md",
+      name: "notes.md",
+      size: 0,
+      mtime: "2026-12-25T00:00:00Z",
+      etag: "etag-1",
+    });
+    assert.deepEqual(model.ancestorDirsForPath(createdState.relativePath), ["Docs"]);
 
     const resolveDir = fileURLToPath(new URL("../src", import.meta.url));
     const built = await esbuild({

@@ -42,6 +42,15 @@ const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
  *   empty segments, and protected internal segments (`.git`, `.hikoo`, `node_modules`).
  * - Returns ancestor directories (shallowest to deepest) for automatic tree expansion.
  */
+export function ancestorDirsForPath(relativePath: string): string[] {
+  const segments = relativePath.split("/").filter(Boolean);
+  const dirs: string[] = [];
+  for (let i = 0; i < segments.length - 1; i += 1) {
+    dirs.push(segments.slice(0, i + 1).join("/"));
+  }
+  return dirs;
+}
+
 export function normalizeNewWorkspaceFilePath(raw: string): NewWorkspaceFilePathResult {
   const trimmed = raw.trim();
   if (!trimmed) return { ok: false, code: "EMPTY" };
@@ -63,14 +72,11 @@ export function normalizeNewWorkspaceFilePath(raw: string): NewWorkspaceFilePath
       return { ok: false, code: "INTERNAL_PATH" };
     }
   }
-  const ancestorDirs: string[] = [];
-  for (let i = 0; i < segments.length - 1; i += 1) {
-    ancestorDirs.push(segments.slice(0, i + 1).join("/"));
-  }
+  const relativePath = segments.join("/");
   return {
     ok: true,
-    relativePath: segments.join("/"),
-    ancestorDirs,
+    relativePath,
+    ancestorDirs: ancestorDirsForPath(relativePath),
   };
 }
 
