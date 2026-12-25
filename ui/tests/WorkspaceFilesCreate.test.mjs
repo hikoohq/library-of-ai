@@ -87,19 +87,16 @@ describe("WorkspaceFilesPane new text file helpers & UX (#W1-5)", () => {
       ok: true,
       relativePath: "README.md",
       ancestorDirs: [],
-      hasHiddenSegment: false,
     });
     assert.deepEqual(mod.normalizeNewWorkspaceFilePath("docs/specs/notes.md"), {
       ok: true,
       relativePath: "docs/specs/notes.md",
       ancestorDirs: ["docs", "docs/specs"],
-      hasHiddenSegment: false,
     });
     assert.deepEqual(mod.normalizeNewWorkspaceFilePath("src\\.env.local"), {
       ok: true,
       relativePath: "src/.env.local",
       ancestorDirs: ["src"],
-      hasHiddenSegment: true,
     });
 
     // Negative / boundary paths
@@ -322,12 +319,14 @@ describe("WorkspaceFilesPane new text file helpers & UX (#W1-5)", () => {
 
     const createCalls = [];
     const writeCalls = [];
+    const listCalls = [];
     const existingFiles = new Set();
     const bridge = {
       platform: "darwin",
       nodeId: "local",
       invoke: async (method, params) => {
         if (method === "workspaces.files.list") {
+          listCalls.push(params);
           return {
             workspaceId: params.workspaceId,
             relativePath: params.relativePath ?? "",
@@ -468,10 +467,10 @@ describe("WorkspaceFilesPane new text file helpers & UX (#W1-5)", () => {
       assert.match(doc.body.textContent, /同名文件或目录已存在/);
       assert.equal(doc.body.findAll((el) => el.getAttribute("id") === "library-new-file-path").length, 1);
 
-      // Creating a second distinct file and saving sends workspaces.files.write with its exact server etag
+      // Creating a dotfile (".env.local") must NOT flip showHidden to true (BEAR-1) and saving sends server etag
       const pathInput3 = doc.body.findAll((el) => el.tagName === "INPUT" && el.getAttribute("id") === "library-new-file-path")[0];
       await act(async () => {
-        rProps(pathInput3).onChange({ target: { value: "notes-2.txt" } });
+        rProps(pathInput3).onChange({ target: { value: ".env.local" } });
         await flush();
       });
       const confirmCreateBtn3 = doc.body.findAll((el) => el.tagName === "BUTTON" && el.getAttribute("data-action") === "confirm-create-workspace-file")[0];
@@ -479,6 +478,7 @@ describe("WorkspaceFilesPane new text file helpers & UX (#W1-5)", () => {
         rProps(confirmCreateBtn3).onClick();
         await flush();
       });
+      assert.equal(listCalls.some((c) => c.showHidden === true), false, "creating a dotfile must not force showHidden=true");
       const editor2 = doc.body.findAll((el) => el.tagName === "TEXTAREA")[0];
       assert.ok(editor2);
       await act(async () => {
@@ -493,9 +493,9 @@ describe("WorkspaceFilesPane new text file helpers & UX (#W1-5)", () => {
       });
       assert.deepEqual(writeCalls, [{
         workspaceId: "ws-empty",
-        relativePath: "notes-2.txt",
+        relativePath: ".env.local",
         content: "hello world",
-        expectedEtag: "etag:notes-2.txt:1",
+        expectedEtag: "etag:.env.local:1",
       }]);
     } finally {
       await act(async () => { root.unmount(); });

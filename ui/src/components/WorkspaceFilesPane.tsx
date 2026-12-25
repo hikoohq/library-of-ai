@@ -948,8 +948,6 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       }
       const nextOnlyChanged = false;
       if (onlyChanged) setOnlyChanged(false);
-      const nextShowHidden = showHidden || validated.hasHiddenSegment;
-      if (validated.hasHiddenSegment && !showHidden) setShowHidden(true);
 
       if (validated.ancestorDirs.length > 0) {
         const nextExpanded = { ...expandedDirsRef.current };
@@ -984,7 +982,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         keepExpanded: true,
         syncOpenFile: false,
         onlyChanged: nextOnlyChanged,
-        showHidden: nextShowHidden,
+        showHidden,
       });
     } catch (err) {
       if (detailIdRef.current !== createWsId || detailRootPathRef.current !== createRootPath) return;

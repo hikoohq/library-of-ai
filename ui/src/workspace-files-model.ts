@@ -30,7 +30,7 @@ export function splitEntryPath(relativePath: string): { fileName: string; dirPat
 }
 
 export type NewWorkspaceFilePathResult =
-  | { ok: true; relativePath: string; ancestorDirs: string[]; hasHiddenSegment: boolean }
+  | { ok: true; relativePath: string; ancestorDirs: string[] }
   | { ok: false; code: "EMPTY" | "INVALID_PATH" | "INTERNAL_PATH" };
 
 const RESERVED_INTERNAL_SEGMENTS = new Set([".git", ".hikoo", "node_modules"]);
@@ -71,7 +71,6 @@ export function normalizeNewWorkspaceFilePath(raw: string): NewWorkspaceFilePath
     ok: true,
     relativePath: segments.join("/"),
     ancestorDirs,
-    hasHiddenSegment: segments.some((seg) => seg.startsWith(".")),
   };
 }
 
