@@ -1543,6 +1543,7 @@ export function LibraryApp() {
         detail={detail}
         onClose={() => setDrawer(null)}
         onCloned={(workspaceId, res) => {
+          setDrawer(null);
           const notice = cloneResultNotice(res);
           refreshActionDetail(workspaceId);
           setStatus(notice.title ?? notice.text);

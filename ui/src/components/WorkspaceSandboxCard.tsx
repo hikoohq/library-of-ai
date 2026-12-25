@@ -32,6 +32,13 @@ export const MAX_ALLOWED_DOMAINS = 128;
 
 export type SandboxSlice = WorkspaceSandboxDraft;
 
+export interface SandboxPendingFlushResult {
+  ok: boolean;
+  error?: string;
+  focusFieldId?: string;
+  sandbox: SandboxSlice;
+}
+
 export interface WorkspaceSandboxCardProps {
   detail: WorkspaceDetailData;
   sandboxInspect?: WorkspaceSandboxInspect;
@@ -42,6 +49,8 @@ export interface WorkspaceSandboxCardProps {
   embedded?: boolean;
   resetSignal?: number;
   onPatchDraft: (patch: Partial<SandboxSlice>) => void;
+  onPendingChange?: (hasPending: boolean) => void;
+  flushPendingRef?: { current: (() => SandboxPendingFlushResult) | null };
   onRetryInspect?: () => void;
 }
 
@@ -119,6 +128,8 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
   embedded = false,
   resetSignal = 0,
   onPatchDraft,
+  onPendingChange,
+  flushPendingRef,
   onRetryInspect,
 }: WorkspaceSandboxCardProps) {
   const locale = useUiLocale();
@@ -191,23 +202,33 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
     focusFormField(extraDirInputId);
   };
 
+  const validateExtraPath = (
+    raw: string,
+    existing: readonly string[],
+  ): { ok: true; value: string } | { ok: false; error: string } | null => {
+    const normalized = normalizeExtraPath(raw);
+    if (!normalized) return null;
+    if (!isValidAbsolutePath(normalized)) {
+      return { ok: false, error: t("library.sandbox.errInvalidPath", "请输入有效的绝对目录路径（例如 /path/to/cache）。") };
+    }
+    if (existing.includes(normalized)) {
+      return { ok: false, error: t("library.sandbox.errDuplicate", "该目录已在额外允许列表中。") };
+    }
+    if (existing.length >= MAX_EXTRA_WRITE_PATHS) {
+      return { ok: false, error: t("library.sandbox.errMaxPaths", "最多支持配置 32 个额外允许写入目录。") };
+    }
+    return { ok: true, value: normalized };
+  };
+
   const tryAddExtraPath = (raw: string): boolean => {
     setAddPathError(null);
-    const normalized = normalizeExtraPath(raw);
-    if (!normalized) return false;
-    if (!isValidAbsolutePath(normalized)) {
-      failAddPath(t("library.sandbox.errInvalidPath", "请输入有效的绝对目录路径（例如 /path/to/cache）。"));
+    const checked = validateExtraPath(raw, draft.extraWritePaths);
+    if (!checked) return false;
+    if (!checked.ok) {
+      failAddPath(checked.error);
       return false;
     }
-    if (draft.extraWritePaths.includes(normalized)) {
-      failAddPath(t("library.sandbox.errDuplicate", "该目录已在额外允许列表中。"));
-      return false;
-    }
-    if (draft.extraWritePaths.length >= MAX_EXTRA_WRITE_PATHS) {
-      failAddPath(t("library.sandbox.errMaxPaths", "最多支持配置 32 个额外允许写入目录。"));
-      return false;
-    }
-    onPatchDraft({ extraWritePaths: [...draft.extraWritePaths, normalized] });
+    onPatchDraft({ extraWritePaths: [...draft.extraWritePaths, checked.value] });
     setPendingPath("");
     return true;
   };
@@ -222,27 +243,112 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
     focusFormField(portInputId);
   };
 
-  const tryAddLocalPort = (raw: string): boolean => {
-    setAddPortError(null);
+  const validateLocalPort = (
+    raw: string,
+    existing: readonly number[],
+  ): { ok: true; value: number } | { ok: false; error: string } | null => {
     const trimmed = raw.trim();
-    if (!trimmed) return false;
+    if (!trimmed) return null;
     const port = Number(trimmed);
     if (!/^\d+$/.test(trimmed) || !Number.isInteger(port) || port < 1 || port > 65535) {
-      failAddPort(t("library.sandbox.errInvalidPort", "请输入 1–65535 之间的有效本机端口号（例如 5432）。"));
+      return { ok: false, error: t("library.sandbox.errInvalidPort", "请输入 1–65535 之间的有效本机端口号（例如 5432）。") };
+    }
+    if (existing.includes(port)) {
+      return { ok: false, error: t("library.sandbox.errDuplicatePort", "该端口已在白名单中。") };
+    }
+    if (existing.length >= MAX_ALLOWED_LOCAL_PORTS) {
+      return { ok: false, error: t("library.sandbox.errMaxPorts", "最多支持配置 64 个已批准本机端口。") };
+    }
+    return { ok: true, value: port };
+  };
+
+  const tryAddLocalPort = (raw: string): boolean => {
+    setAddPortError(null);
+    const checked = validateLocalPort(raw, draft.allowedLocalPorts);
+    if (!checked) return false;
+    if (!checked.ok) {
+      failAddPort(checked.error);
       return false;
     }
-    if (draft.allowedLocalPorts.includes(port)) {
-      failAddPort(t("library.sandbox.errDuplicatePort", "该端口已在白名单中。"));
-      return false;
-    }
-    if (draft.allowedLocalPorts.length >= MAX_ALLOWED_LOCAL_PORTS) {
-      failAddPort(t("library.sandbox.errMaxPorts", "最多支持配置 64 个已批准本机端口。"));
-      return false;
-    }
-    onPatchDraft({ allowedLocalPorts: [...draft.allowedLocalPorts, port].sort((a, b) => a - b) });
+    onPatchDraft({ allowedLocalPorts: [...draft.allowedLocalPorts, checked.value].sort((a, b) => a - b) });
     setPendingPort("");
     return true;
   };
+
+  const hasPending =
+    !controlsDisabled &&
+    ((draft.fileScope === "workspace-plus" && pendingPath.trim().length > 0) ||
+      (draft.localPortMode === "restricted" && pendingPort.trim().length > 0));
+
+  useEffect(() => {
+    onPendingChange?.(hasPending);
+  }, [hasPending, onPendingChange]);
+
+  useEffect(() => () => {
+    onPendingChange?.(false);
+  }, [onPendingChange]);
+
+  useEffect(() => {
+    if (!flushPendingRef) return;
+    flushPendingRef.current = (): SandboxPendingFlushResult => {
+      if (controlsDisabled) return { ok: true, sandbox: draft };
+      let nextExtraPaths = draft.extraWritePaths;
+      let nextLocalPorts = draft.allowedLocalPorts;
+      let clearPendingPath = false;
+      let clearPendingPort = false;
+      const patch: Partial<SandboxSlice> = {};
+
+      if (draft.fileScope === "workspace-plus" && pendingPath.trim()) {
+        const checked = validateExtraPath(pendingPath, nextExtraPaths);
+        if (checked && !checked.ok) {
+          failAddPath(checked.error);
+          return { ok: false, error: checked.error, focusFieldId: extraDirInputId, sandbox: draft };
+        }
+        if (checked && checked.ok) {
+          nextExtraPaths = [...nextExtraPaths, checked.value];
+          patch.extraWritePaths = nextExtraPaths;
+          clearPendingPath = true;
+        }
+      }
+
+      if (draft.localPortMode === "restricted" && pendingPort.trim()) {
+        const checked = validateLocalPort(pendingPort, nextLocalPorts);
+        if (checked && !checked.ok) {
+          failAddPort(checked.error);
+          return { ok: false, error: checked.error, focusFieldId: portInputId, sandbox: draft };
+        }
+        if (checked && checked.ok) {
+          nextLocalPorts = [...nextLocalPorts, checked.value].sort((a, b) => a - b);
+          patch.allowedLocalPorts = nextLocalPorts;
+          clearPendingPort = true;
+        }
+      }
+
+      if (clearPendingPath || clearPendingPort) {
+        onPatchDraft(patch);
+        if (clearPendingPath) {
+          setPendingPath("");
+          setAddPathError(null);
+        }
+        if (clearPendingPort) {
+          setPendingPort("");
+          setAddPortError(null);
+        }
+      }
+
+      return {
+        ok: true,
+        sandbox: {
+          ...draft,
+          extraWritePaths: nextExtraPaths,
+          allowedLocalPorts: nextLocalPorts,
+        },
+      };
+    };
+    return () => {
+      flushPendingRef.current = null;
+    };
+  });
 
   const handleRemoveLocalPort = (port: number) => {
     setAddPortError(null);
@@ -502,6 +608,9 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
                   onChange={(val) => {
                     setPendingPath(val);
                     if (addPathError) setAddPathError(null);
+                  }}
+                  onPick={(chosen) => {
+                    tryAddExtraPath(chosen);
                   }}
                 />
               </div>

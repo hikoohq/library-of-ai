@@ -203,7 +203,7 @@ export function hasFileEntryBadges(
       entry.kind === "symlink" ||
       entry.gitStatus ||
       (onlyChanged && entry.changeReason === "recent" && !entry.gitStatus) ||
-      (repoInfo && (repoInfo.unpushedCount > 0 || !repoInfo.hasUpstream)),
+      (repoInfo && (repoInfo.unpushedCount > 0 || !repoInfo.hasUpstream || repoInfo.gitStatusUnknown)),
   );
 }
 

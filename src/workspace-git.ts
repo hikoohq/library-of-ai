@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { lstat, realpath } from 'node:fs/promises';
-import { dirname, join, win32 } from 'node:path';
+import { dirname, join, posix, win32 } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { failedPrecondition, timeoutError } from '@hikoo-core/ai-law-contracts';
 import type { WorkspaceDirtyRepoDetail, WorkspaceFileGitStatus, WorkspaceRepoGitSummary } from './contract.js';
@@ -84,10 +84,7 @@ async function inspectGit(path: string, summary: WorkspaceRepoGitSummary, deadli
     return result;
   }
   const read = (args: string[], allowMissing = false) => gitRead(path, args, deadline, allowMissing);
-  const readRef = (ref: string) => read(['rev-parse', '--quiet', '--verify', ref], true).catch(error => {
-    if (performance.now() >= deadline) throw error;
-    return '';
-  });
+  const readRef = (ref: string) => read(['rev-parse', '--quiet', '--verify', ref], true);
   try {
     const marker = await lstat(join(path, '.git'));
     if (!(marker.isDirectory() || marker.isFile())) throw failedPrecondition('Unrecognized Git directory.');
@@ -100,7 +97,10 @@ async function inspectGit(path: string, summary: WorkspaceRepoGitSummary, deadli
     // Index refreshes can invoke filters declared by a discovered repository.
     const filters = configured.split('\0').filter(Boolean);
     const disabledFilters = filters.flatMap(key => ['-c', key + (key.endsWith('.required') ? '=false' : '=')]);
-    const hasWorktrees = result.linked || await lstat(join(result.commonDir, 'worktrees')).then(() => true, () => false);
+    const hasWorktrees = result.linked || await lstat(join(result.commonDir, 'worktrees')).then(() => true, error => {
+      if (!ioMissing(error)) throw error;
+      return false;
+    });
     const [status, branch, head, worktrees] = await Promise.all([
       read([...disabledFilters, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=dirty', '--', '.',
         ':(exclude,top,literal).hikoo/.workspace-artifacts.lock']),
@@ -112,26 +112,31 @@ async function inspectGit(path: string, summary: WorkspaceRepoGitSummary, deadli
     result.summary.dirtyCount = result.changes.size;
     result.worktrees = parseWorktreeRegistrations(worktrees);
     result.summary.branch = branch.trim() || undefined;
-    const upstream = result.summary.branch ? (await readRef('@{upstream}')).trim() : '';
+    const ref = result.summary.branch && 'refs/heads/' + result.summary.branch;
+    const tracking = ref ? (await read(['for-each-ref', '--format=%(refname)%00%(upstream)', ref]))
+      .trimEnd().split('\n').map(row => row.split('\0')).find(([name]) => name === ref)?.[1] : undefined;
+    const upstream = tracking ? (await readRef(tracking)).trim() : '';
     result.summary.hasUpstream = Boolean(upstream);
     // A worktree may be clean while another local branch or a stash is absent from the remotes.
     const unpushed = head ? await read(['rev-list', 'HEAD', '--branches', '--tags', '--glob=refs/stash', '--not', '--remotes']) : '';
     const commits = unpushed.trim().split('\n').filter(Boolean);
     result.summary.unpushedCount = commits.length;
-    result.summary.gitStatusUnknown = !head || !upstream;
     result.revision = workspaceRevision([status, branch.trim(), head.trim(), upstream, commits.sort(), worktrees]);
+    result.summary.gitStatusUnknown = false;
   } catch {
     result.summary.gitStatusUnknown = true;
   }
   return result;
 }
 
-export async function scanWorkspaceGit(scope: WorkspaceFileScope, nodes: ReadonlyMap<string, TreeNode>, deadline: number, start = '') {
+export async function scanWorkspaceGit(scope: WorkspaceFileScope, nodes: ReadonlyMap<string, TreeNode>,
+  deadline = performance.now() + 5_000, start: string | readonly string[] = '') {
   const paths = new Map<string, string | undefined>();
-  const target = join(scope.root, start);
+  const starts = typeof start === 'string' ? [start] : start;
+  const targets = starts.map(path => join(scope.root, path));
   for (const { id, path } of scope.document.repos) {
     const actual = await realpath(path).catch(error => { if (!ioMissing(error)) throw error; });
-    if (actual && inside(scope.root, actual) && pathsOverlap(target, actual) &&
+    if (actual && inside(scope.root, actual) && targets.some(target => pathsOverlap(target, actual)) &&
         !scope.protectedPaths.some(parent => inside(parent, actual))) paths.set(actual, id);
   }
   for (const node of nodes.values()) {
@@ -140,6 +145,20 @@ export async function scanWorkspaceGit(scope: WorkspaceFileScope, nodes: Readonl
     if (relativePath.split('/').filter(part => part === '.git').length !== 1) continue;
     const directory = dirname(node.path);
     if (!paths.has(directory)) paths.set(directory, undefined);
+  }
+  const checked = new Set<string>();
+  for (const path of starts) {
+    for (let rel = path || '.'; !checked.has(rel); rel = posix.dirname(rel)) {
+      checked.add(rel);
+      const directory = join(scope.root, rel), marker = join(directory, '.git');
+      if (paths.has(directory) || scope.protectedPaths.some(parent => inside(parent, marker))) continue;
+      const present = await lstat(marker).then(() => true, error => {
+        if (ioMissing(error)) return false;
+        if (['EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) return true;
+        throw error;
+      });
+      if (present) paths.set(directory, undefined);
+    }
   }
   const entries = [...paths].sort(([a], [b]) => a.localeCompare(b));
   const repos: WorkspaceGitRepo[] = [];
@@ -164,7 +183,8 @@ export function gitRisks(repos: WorkspaceGitRepo[], selection: string[]) {
 }
 
 export function dirtyRepoDetail(repo: WorkspaceGitRepo): WorkspaceDirtyRepoDetail {
-  const { relativePath, branch, dirtyCount, unpushedCount, hasUpstream } = repo.summary;
+  const { relativePath, branch, dirtyCount, unpushedCount, hasUpstream, gitStatusUnknown } = repo.summary;
   return { relativePath, name: relativePath.split('/').at(-1) || repo.path.split(/[\\/]/).at(-1) || relativePath,
-    branch, dirtyCount, unpushedCount, hasUpstream, sampleFiles: [...repo.changes.keys()].slice(0, 12) };
+    branch, dirtyCount, unpushedCount, hasUpstream, ...(gitStatusUnknown && { gitStatusUnknown }),
+    sampleFiles: [...repo.changes.keys()].slice(0, 12) };
 }

@@ -79,7 +79,11 @@ import {
   type WorkspaceHistoryReaderRequest,
   type WorkspaceHistoryResumeResult,
 } from "./WorkspaceHistoryPane.js";
-import { WorkspaceSandboxCard, type SandboxSlice } from "./WorkspaceSandboxCard.js";
+import {
+  WorkspaceSandboxCard,
+  type SandboxPendingFlushResult,
+  type SandboxSlice,
+} from "./WorkspaceSandboxCard.js";
 
 interface RepoDraft {
   uid: number;
@@ -328,6 +332,8 @@ export function WorkspaceDetail({
   const [basicSubmitAttempted, setBasicSubmitAttempted] = useState(false);
   const [reposSubmitAttempted, setReposSubmitAttempted] = useState(false);
   const [sandboxResetSeq, setSandboxResetSeq] = useState(0);
+  const [sandboxHasPending, setSandboxHasPending] = useState(false);
+  const sandboxFlushRef = useRef<(() => SandboxPendingFlushResult) | null>(null);
   const [pendingRelaxConfirm, setPendingRelaxConfirm] = useState<{
     text: string;
     payload: Record<string, unknown>;
@@ -344,6 +350,7 @@ export function WorkspaceDetail({
     setPendingRelaxConfirm(null);
     setAdvConfigOpen(Boolean(detail.rootMissing));
     setAdvMetaOpen(false);
+    setSandboxHasPending(false);
   }, [detail.id, detail.rootMissing]);
   const [cleanupInspect, setCleanupInspect] = useState<WorkspaceCleanupInspectResponse | null>(null);
   const cleanupInspectRef = useRef(cleanupInspect);
@@ -623,7 +630,8 @@ export function WorkspaceDetail({
     JSON.stringify(parsePathList(pageDraft.draft.excludesText)) !==
       JSON.stringify(parsePathList(pageDraft.baseline.excludesText));
   const reposDirty = !rootMissing && !sameRepoRows(pageDraft.draft.repos, pageDraft.baseline.repos);
-  const sandboxDirty = !rootMissing && !sameSandbox(pageDraft.draft.sandbox, pageDraft.baseline.sandbox);
+  const sandboxDirty =
+    !rootMissing && (!sameSandbox(pageDraft.draft.sandbox, pageDraft.baseline.sandbox) || sandboxHasPending);
   const portRangeDirty = !rootMissing && !samePortRangeDraft(pageDraft.draft.portRange, pageDraft.baseline.portRange);
   const livePortRangeError = useMemo(() => {
     if (rootMissing || !portRangeDirty) return null;
@@ -631,7 +639,7 @@ export function WorkspaceDetail({
     return check.ok ? null : check.error;
   }, [pageDraft.draft.portRange.end, pageDraft.draft.portRange.start, portRangeDirty, rootMissing]);
   const overviewConfigDirty = basicDirty || tagsDirty || cowDirty || sandboxDirty;
-  const pageConfigDirty = pageDraft.dirty;
+  const pageConfigDirty = pageDraft.dirty || (!rootMissing && sandboxHasPending);
   const anyDirty = pageConfigDirty || filesEditorDirty || servicesModalDirty;
 
   useEffect(() => {
@@ -953,41 +961,60 @@ export function WorkspaceDetail({
       validatedPortRange = checked.value;
     }
 
+    const flushedSandbox = !rootMissing ? sandboxFlushRef.current?.() : undefined;
+    if (flushedSandbox && !flushedSandbox.ok) {
+      const msg =
+        flushedSandbox.error ??
+        t("library.sandbox.errInvalidPath", "请输入有效的绝对目录路径（例如 /path/to/cache）。");
+      setSaveError(msg);
+      toast.push({ tone: "error", text: msg });
+      jumpToOverviewCard("sandbox");
+      if (flushedSandbox.focusFieldId) {
+        const focusId = flushedSandbox.focusFieldId;
+        window.requestAnimationFrame(() => focusFormField(focusId));
+      }
+      return;
+    }
+    const effectiveSnap: WorkspacePageDraft = flushedSandbox
+      ? { ...snap, sandbox: flushedSandbox.sandbox }
+      : snap;
+    const effectiveSandboxDirty = !rootMissing && !sameSandbox(effectiveSnap.sandbox, base.sandbox);
+
     const payload: Record<string, unknown> = {};
     let rootPathChanged = false;
     if (basicDirty) {
-      if (snap.name.trim() !== base.name.trim()) payload.name = snap.name.trim();
-      if (snap.rootPath.trim() && snap.rootPath.trim() !== base.rootPath.trim()) {
-        payload.rootPath = snap.rootPath.trim();
+      if (effectiveSnap.name.trim() !== base.name.trim()) payload.name = effectiveSnap.name.trim();
+      if (effectiveSnap.rootPath.trim() && effectiveSnap.rootPath.trim() !== base.rootPath.trim()) {
+        payload.rootPath = effectiveSnap.rootPath.trim();
         rootPathChanged = true;
       }
-      if (!rootMissing && snap.description.trim() !== base.description.trim()) {
-        payload.description = snap.description.trim();
+      if (!rootMissing && effectiveSnap.description.trim() !== base.description.trim()) {
+        payload.description = effectiveSnap.description.trim();
       }
     }
     if (tagsDirty) {
-      payload.userTags = [...snap.userTags];
+      payload.userTags = [...effectiveSnap.userTags];
     }
     if (normalizedRepos !== undefined) {
       payload.repos = normalizedRepos;
     }
-    if (sandboxDirty) {
+    if (effectiveSandboxDirty) {
       payload.sandbox = {
-        fileScope: snap.sandbox.fileScope,
-        extraWritePaths: [...snap.sandbox.extraWritePaths],
-        localPortMode: snap.sandbox.localPortMode,
-        allowedLocalPorts: [...snap.sandbox.allowedLocalPorts],
-        egressMode: snap.sandbox.egressMode,
-        allowedDomains: [...snap.sandbox.allowedDomains],
+        fileScope: effectiveSnap.sandbox.fileScope,
+        extraWritePaths: [...effectiveSnap.sandbox.extraWritePaths],
+        localPortMode: effectiveSnap.sandbox.localPortMode,
+        allowedLocalPorts: [...effectiveSnap.sandbox.allowedLocalPorts],
+        egressMode: effectiveSnap.sandbox.egressMode,
+        allowedDomains: [...effectiveSnap.sandbox.allowedDomains],
       };
     }
     if (cowDirty) {
-      if (snap.cowPolicy !== base.cowPolicy) payload.cowPolicy = snap.cowPolicy;
-      const nextClonePaths = parsePathList(snap.clonePathsText);
+      if (effectiveSnap.cowPolicy !== base.cowPolicy) payload.cowPolicy = effectiveSnap.cowPolicy;
+      const nextClonePaths = parsePathList(effectiveSnap.clonePathsText);
       if (JSON.stringify(nextClonePaths) !== JSON.stringify(parsePathList(base.clonePathsText))) {
         payload.defaultClonePaths = nextClonePaths;
       }
-      const nextExcludes = parsePathList(snap.excludesText);
+      const nextExcludes = parsePathList(effectiveSnap.excludesText);
       if (JSON.stringify(nextExcludes) !== JSON.stringify(parsePathList(base.excludesText))) {
         payload.exportExcludes = nextExcludes;
       }
@@ -1004,22 +1031,22 @@ export function WorkspaceDetail({
     const flags = {
       rootPath: rootPathChanged,
       repos: reposDirty,
-      sandbox: sandboxDirty,
+      sandbox: effectiveSandboxDirty,
       portRange: portRangeDirty,
     };
 
-    if (sandboxDirty) {
+    if (effectiveSandboxDirty) {
       const wideningToFullMachine =
-        base.sandbox.fileScope !== "full-machine" && snap.sandbox.fileScope === "full-machine";
+        base.sandbox.fileScope !== "full-machine" && effectiveSnap.sandbox.fileScope === "full-machine";
       const wideningToAllLocal =
-        base.sandbox.localPortMode !== "all-local" && snap.sandbox.localPortMode === "all-local";
+        base.sandbox.localPortMode !== "all-local" && effectiveSnap.sandbox.localPortMode === "all-local";
       const addedExtraCount =
-        snap.sandbox.fileScope === "workspace-plus"
-          ? snap.sandbox.extraWritePaths.filter((p) => !base.sandbox.extraWritePaths.includes(p)).length
+        effectiveSnap.sandbox.fileScope === "workspace-plus"
+          ? effectiveSnap.sandbox.extraWritePaths.filter((p) => !base.sandbox.extraWritePaths.includes(p)).length
           : 0;
       const addedPortCount =
-        snap.sandbox.localPortMode === "restricted"
-          ? snap.sandbox.allowedLocalPorts.filter((p) => !base.sandbox.allowedLocalPorts.includes(p)).length
+        effectiveSnap.sandbox.localPortMode === "restricted"
+          ? effectiveSnap.sandbox.allowedLocalPorts.filter((p) => !base.sandbox.allowedLocalPorts.includes(p)).length
           : 0;
       if (wideningToFullMachine || wideningToAllLocal || addedExtraCount > 0 || addedPortCount > 0) {
         const parts: string[] = [];
@@ -1040,12 +1067,12 @@ export function WorkspaceDetail({
           "即将{actions}，之后新启动或重绑的会话将按新边界生效（密钥库仍受底线保护）。确认保存吗？",
           { actions: parts.join("、") },
         );
-        setPendingRelaxConfirm({ text: relaxDialogText, payload, snap, flags });
+        setPendingRelaxConfirm({ text: relaxDialogText, payload, snap: effectiveSnap, flags });
         return;
       }
     }
 
-    await executeUnifiedSave(payload, snap, flags);
+    await executeUnifiedSave(payload, effectiveSnap, flags);
   };
 
   const handleResetAll = useCallback(() => {
@@ -1054,6 +1081,7 @@ export function WorkspaceDetail({
     setBasicSubmitAttempted(false);
     setReposSubmitAttempted(false);
     setSandboxResetSeq((n) => n + 1);
+    setSandboxHasPending(false);
     resetPageDraft();
   }, [resetPageDraft]);
 
@@ -1488,6 +1516,8 @@ export function WorkspaceDetail({
                         onPatchDraft={(patch) =>
                           pageDraft.setDraft((prev) => ({ ...prev, sandbox: { ...prev.sandbox, ...patch } }))
                         }
+                        onPendingChange={setSandboxHasPending}
+                        flushPendingRef={sandboxFlushRef}
                         onRetryInspect={() => void loadCleanupInspect(detail.id)}
                       />
 

@@ -929,6 +929,7 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.files.badgeDirtyCount": { "zh-CN": "{count} 处改动", en: "{count} changed" },
   "library.files.repoUnpushed": { "zh-CN": "{count} 未推", en: "{count} unpushed" },
   "library.files.repoNoUpstream": { "zh-CN": "无远端跟踪", en: "no upstream" },
+  "library.files.repoGitUnknown": { "zh-CN": "Git 状态未知", en: "Git status unknown" },
   "library.files.backToList": { "zh-CN": "返回文件列表", en: "Back to Files" },
   "library.files.selectPromptTitle": { "zh-CN": "选择左侧文件预览或轻编辑", en: "Select a file to preview or edit" },
   "library.files.selectPromptText": { "zh-CN": "支持文本、代码与 Markdown 原地查看及保存，图片只读预览；所有删除均安全移入系统废纸篓。", en: "Inspect and lightly edit text, code, and Markdown files inline, preview images read-only, and safely move items to system Trash." },

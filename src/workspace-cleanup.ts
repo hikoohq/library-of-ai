@@ -87,7 +87,7 @@ export class WorkspaceCleanup {
       scanWorkspaceTree(scope, '', 2_500, 100_000), cleanupActivity(this.service, scope), this.artifacts.environment(scope),
       hasManagedArtifactRoot(root, document), snapshotRepoPaths(scope),
     ]);
-    const repos = await scanWorkspaceGit(scope, tree.nodes, tree.deadline);
+    const repos = await scanWorkspaceGit(scope, tree.nodes);
     const historianRunning = this.historian.isRunning(entry.id);
     const archiveGuard = archiveBlocker(activity, historianRunning);
     const groupCompleted = activity.group?.lifecycle === 'completed';
@@ -116,7 +116,8 @@ export class WorkspaceCleanup {
         (!includesPath(chatArchive, path) && !worktree && includesPath(original.relativePath, path) &&
           (clone === undefined || includesPath(clone, original.relativePath))));
       const blocker = (insideOriginal || protectedNodes.some(child => includesPath(path, child.relativePath)) ? mountedSource : undefined) ??
-        (category === 'chatArchive' ? archiveGuard : trashActivityBlocker(activity, path, repos, clonePaths)) ?? trashBlocker(scope, path, repos) ??
+        (category === 'chatArchive' ? archiveGuard : trashActivityBlocker(activity, path, repos, clonePaths)) ??
+        trashBlocker(scope, path, repos, node.info.isDirectory()) ??
         (node.incomplete ? incompleteScanBlocker : undefined);
       const riskRepo = risky[0];
       const risk = category === 'chatArchive' ? { kind: 'chat_archive' as const }

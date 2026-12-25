@@ -123,18 +123,11 @@ export class WorkspaceFiles {
     const shallow = input.shallow === true && input.onlyChanged !== true;
     const scanPath = input.onlyChanged ? '' : relativePath;
     const { nodes, rootNode, deadline } = shallow ? await scanWorkspaceShallow(scope, target) : await scanWorkspaceTree(scope, scanPath);
-    // The current directory can sit inside a repository whose marker is outside the lazy subtree.
-    for (let base = shallow ? '' : scanPath; base; ) {
-      const parent = posix.dirname(base);
-      base = parent === '.' ? '' : parent;
-      const rel = base ? base + '/.git' : '.git', path = join(scope.root, rel);
-      const info = await lstat(path).catch(error => { if (!ioMissing(error)) throw error; });
-      if (info && !nodes.has(rel)) nodes.set(rel, { path, relativePath: rel, info, bytes: 0, bytesPartial: true, incomplete: false, protected: false });
-    }
+    const truncated = rootNode.incomplete || performance.now() >= deadline || undefined;
     const direct = [...nodes.values()].filter(node => node.relativePath && node.relativePath !== relativePath &&
       posix.dirname(node.relativePath) === (relativePath || '.') && !node.protected &&
       (node.info.isFile() || node.info.isDirectory() || node.info.isSymbolicLink()));
-    const repos = shallow ? [] : await scanWorkspaceGit(scope, nodes, deadline, scanPath);
+    const repos = shallow ? [] : await scanWorkspaceGit(scope, nodes, undefined, scanPath);
     const clones = new Set(scope.document.clonedPaths?.map(entry => entry.path));
     const changes = changedPaths(repos), gitRoots = shallow ? await directGitMarkers(scope, direct, deadline)
       : new Set(repos.map(repo => repo.summary.relativePath));
@@ -165,7 +158,7 @@ export class WorkspaceFiles {
       hiddenCount: direct.filter(node => hiddenNames.has(basename(node.path).toLowerCase())).length,
       ...(shallow ? { statsPending: true, totalBytesPartial: true }
         : rootNode.relativePath === '' && { totalBytes: rootNode.bytes, totalBytesPartial: rootNode.bytesPartial }),
-      entries, repos: repos.map(repo => repo.summary), truncated: rootNode.incomplete || performance.now() >= deadline || undefined };
+      entries, repos: repos.map(repo => repo.summary), truncated };
   }
 
   async read({ workspaceId, relativePath: supplied }: WorkspaceFileReadInput): Promise<WorkspaceFileReadResponse> {
@@ -305,13 +298,11 @@ export class WorkspaceFiles {
       if (scope.root !== root) throw forbidden('Workspace root changed.');
       const result: WorkspaceFilesTrashResponse = { trashed: [], skipped: [], freedBytes: 0, prunedRepoIds: [] };
       const paths = [...new Set(input.paths.map(path => path === '.' ? path : workspaceRelativePath(path)))];
-      const tree = await scanWorkspaceTree(scope);
-      const repos = await scanWorkspaceGit(scope, tree.nodes, tree.deadline);
       const activity = await cleanupActivity(this.service, scope);
-      const eligible: Array<{ path: string; identity: string; bytes: number }> = [];
+      const eligible: Array<{ path: string; entry: Awaited<ReturnType<typeof inspectWorkspacePath>> }> = [];
       for (const path of paths) {
         const pathKind = internalPath(path);
-        const active = path !== '.' && pathKind !== 'GIT_INTERNAL' ? trashActivityBlocker(activity, path, repos) : undefined;
+        const active = path !== '.' && pathKind !== 'GIT_INTERNAL' ? trashActivityBlocker(activity, path, []) : undefined;
         if (active) {
           result.skipped.push({ path, ...blockedTrash(active) });
           continue;
@@ -320,23 +311,47 @@ export class WorkspaceFiles {
           result.skipped.push({ path, kind: 'protected', code: 'PROTECTED', reasonCode: 'PROTECTED_PATH', reason: '该工作区路径受保护。' });
           continue;
         }
-        const blocked = trashBlocker(scope, path, repos);
+        const blocked = trashBlocker(scope, path, []);
         if (blocked) {
           result.skipped.push({ path, ...blockedTrash(blocked) });
           continue;
         }
-        const node = tree.nodes.get(path);
-        if (node?.incomplete || (!node && tree.rootNode.incomplete)) {
-          result.skipped.push({ path, ...blockedTrash(incompleteScanBlocker) });
-          continue;
-        }
         try {
-          const actual = await inspectWorkspacePath(root, path);
-          if (node && !sameEntry(node.info, actual.info)) throw fileConflict();
-          eligible.push({ path, identity: actual.identity, bytes: node?.bytes ?? actual.info.size });
+          eligible.push({ path, entry: await inspectWorkspacePath(root, path) });
         } catch (error) { result.skipped.push({ path, ...trashFailure(error) }); }
       }
-      const targets = collapsePaths(eligible, item => item.path);
+      const selected = collapsePaths(eligible, item => item.path);
+      if (!selected.length) return result;
+      const nodes = new Map<string, TreeNode>();
+      const measured: Array<{ path: string; identity: string; bytes: number; directory: boolean }> = [];
+      for (const { path, entry } of selected) {
+        const directory = entry.info.isDirectory();
+        let bytes = entry.info.size;
+        if (directory) {
+          try {
+            const tree = await scanWorkspaceTree(scope, path);
+            if (!sameEntry(tree.rootNode.info, entry.info)) throw fileConflict();
+            if (tree.rootNode.incomplete) {
+              result.skipped.push({ path, ...blockedTrash(incompleteScanBlocker) });
+              continue;
+            }
+            for (const [rel, node] of tree.nodes) nodes.set(rel, node);
+            bytes = tree.rootNode.bytes;
+          } catch (error) {
+            result.skipped.push({ path, ...trashFailure(error) });
+            continue;
+          }
+        }
+        measured.push({ path, identity: entry.identity, bytes, directory });
+      }
+      if (!measured.length) return result;
+      const repos = await scanWorkspaceGit(scope, nodes, undefined, measured.map(({ path }) => path));
+      const currentActivity = await cleanupActivity(this.service, scope);
+      const targets = measured.filter(({ path, directory }) => {
+        const blocked = trashActivityBlocker(currentActivity, path, repos) ?? trashBlocker(scope, path, repos, directory);
+        if (blocked) result.skipped.push({ path, ...blockedTrash(blocked) });
+        return !blocked;
+      });
       const risky = gitRisks(repos, targets.map(item => item.path));
       const token = workspaceRevision([input.workspaceId, root, targets.sort((a, b) => a.path.localeCompare(b.path)),
         risky.map(repo => [repo.summary, repo.revision])]);
