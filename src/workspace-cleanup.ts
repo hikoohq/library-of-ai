@@ -18,9 +18,6 @@ const categories: readonly CleanupCategoryId[] = ['clonedRepos', 'clonedMaterial
 const chatArchive = '.hikoo';
 const shortLink = '/short-link';
 const archiveChanged = () => failedPrecondition('清理计划已变化，请重新检查。', { code: 'CLEANUP_PLAN_CHANGED' });
-type ArchiveBlockerCode = 'RELAY_ACTIVE' | 'WORKSPACE_ACTIVE_SESSIONS' | 'HISTORIAN_BUSY' | 'WORKSPACE_GROUP_BOUND';
-const archiveBlockedError = (code: ArchiveBlockerCode, reason: string, trashed?: string[]) =>
-  failedPrecondition(reason, { code, ...(trashed && { trashed }) });
 
 type Candidate = { item: CleanupItem; node?: TreeNode; blocker?: TrashBlocker; affectedRepos?: Set<WorkspaceGitRepo> };
 
