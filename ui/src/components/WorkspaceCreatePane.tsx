@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   resolveDefaultWorkspacesDir,
+  type WorkspaceInspectTargetsResult,
   type WorkspaceTargetMode,
 } from "@hikoo-core/ai-law-contracts";
 import {
@@ -17,9 +18,11 @@ import {
   UserTagEditor,
   WorkspaceTargetsEditor,
   buildWorkspaceCreateTargetsPayload,
+  deriveWorkspaceNameFromTargets,
   focusFormField,
   getTargetsBlockingError,
   resolveEffectiveTargetPreview,
+  resolvePendingTargetInput,
   shouldIgnoreFormEsc,
   usePageDraftState,
   usePaperToast,
@@ -125,10 +128,21 @@ export function WorkspaceCreatePane({
   const [pendingTargetInput, setPendingTargetInput] = useState("");
   const [createAdvOpen, setCreateAdvOpen] = useState(false);
   const [nameEdited, setNameEdited] = useState(false);
+  const [nameManuallyCleared, setNameManuallyCleared] = useState(false);
   const [busy, setBusy] = useState(false);
   const [submitAttempted, setSubmitAttempted] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [defaultDirError, setDefaultDirError] = useState<{ dir: string; reason: string } | null>(null);
+  const submitSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      submitSeqRef.current += 1;
+    };
+  }, []);
 
   const hasPendingTarget = createMode === "new" && pendingTargetInput.trim().length > 0;
   const dirty = createMode === "existing" ? existingRootPath.trim().length > 0 : pageDraft.dirty || hasPendingTarget;
@@ -160,20 +174,36 @@ export function WorkspaceCreatePane({
     });
   }, [effectiveTargetCount, locale, name, onPreviewChange]);
 
-  const pendingTargetMessage = useMemo(() => {
-    void locale;
-    const trimmed = pendingTargetInput.trim();
-    if (!trimmed) return null;
-    return t(
-      "library.create.pendingTargetPath",
-      "目录输入框中尚有未添加的路径「{path}」，请先点击「添加」将其纳入目标目录，或清空后再创建工作区。",
-      { path: trimmed },
-    );
-  }, [locale, pendingTargetInput]);
+  const pendingTargetResolution = useMemo(
+    () =>
+      createMode === "new"
+        ? resolvePendingTargetInput(pendingTargetInput, targetPaths, {
+            homeDir: bridge?.homeDir,
+            platform: bridge?.platform,
+          })
+        : null,
+    [bridge?.homeDir, bridge?.platform, createMode, pendingTargetInput, targetPaths],
+  );
+  const pendingTargetError = pendingTargetResolution?.error ?? null;
+  const pendingEffectivePaths = useMemo(() => {
+    if (createMode !== "new") return targetPaths;
+    if (!pendingTargetResolution || pendingTargetResolution.error || pendingTargetResolution.duplicate) {
+      return targetPaths;
+    }
+    return [...targetPaths, pendingTargetResolution.expanded];
+  }, [createMode, pendingTargetResolution, targetPaths]);
+
+  const pendingDerivedName = useMemo(() => {
+    if (createMode !== "new" || name.trim() || nameEdited || nameManuallyCleared) return "";
+    if (!pendingTargetResolution || pendingTargetResolution.error || pendingTargetResolution.duplicate) return "";
+    return deriveWorkspaceNameFromTargets(pendingEffectivePaths, null, bridge?.platform);
+  }, [bridge?.platform, createMode, name, nameEdited, nameManuallyCleared, pendingEffectivePaths, pendingTargetResolution]);
+
+  const effectiveName = name.trim() || pendingDerivedName;
 
   const nameError = useMemo(() => {
     void locale;
-    const issue = validateWorkspaceName(name);
+    const issue = validateWorkspaceName(effectiveName);
     if (issue === "too_long") {
       return t("library.create.nameTooLong", "工作区名称不能超过 120 个字符。");
     }
@@ -181,7 +211,7 @@ export function WorkspaceCreatePane({
       return t("library.create.nameRequired", "请填写工作区名称。");
     }
     return undefined;
-  }, [locale, name, submitAttempted]);
+  }, [effectiveName, locale, submitAttempted]);
 
   const existingPathError = useMemo(() => {
     void locale;
@@ -218,22 +248,22 @@ export function WorkspaceCreatePane({
       return [];
     }
     const issues: PageSaveValidationIssue[] = [];
-    if (pendingTargetMessage) {
+    if (pendingTargetError) {
       issues.push({
-        fieldId: `${idPrefix}-targets`,
+        fieldId: targetsFieldId,
         label: t("library.create.targetsCard", "目标项目与工作区配置"),
-        message: stripTrail(pendingTargetMessage),
+        message: stripTrail(pendingTargetError),
       });
     }
     const blockingMsg = getTargetsBlockingError(targetInspection, targetPaths.length);
     if (blockingMsg) {
       issues.push({
-        fieldId: `${idPrefix}-targets`,
+        fieldId: targetsFieldId,
         label: t("library.create.targetsCard", "目标项目与工作区配置"),
         message: stripTrail(blockingMsg),
       });
     }
-    const nameIssue = validateWorkspaceName(name);
+    const nameIssue = validateWorkspaceName(effectiveName);
     if (nameIssue === "empty") {
       issues.push({
         fieldId: `${idPrefix}-name`,
@@ -260,7 +290,7 @@ export function WorkspaceCreatePane({
       });
     }
     return issues;
-  }, [createMode, existingRootPath, existingWorkspaceIds, idPrefix, locale, name, pendingTargetMessage, submitAttempted, targetInspection, targetPaths.length, wsId]);
+  }, [createMode, effectiveName, existingRootPath, existingWorkspaceIds, idPrefix, locale, pendingTargetError, submitAttempted, targetInspection, targetPaths.length, targetsFieldId, wsId]);
 
   useEffect(() => {
     if (shellRef.current) shellRef.current.inert = Boolean(exiting);
@@ -288,11 +318,14 @@ export function WorkspaceCreatePane({
         return;
       }
       setBusy(true);
+      const submitSeq = ++submitSeqRef.current;
+      const isStale = () => !mountedRef.current || submitSeqRef.current !== submitSeq;
       const sourceRect = shellRef.current?.getBoundingClientRect() ?? null;
       try {
         const result = await bridge.invoke<{ id: string; rootPath: string }>("workspaces.registerExisting", {
           rootPath: trimmedPath,
         });
+        if (isStale()) return;
         onDirtyChange(false);
         await onCreated({
           id: result.id,
@@ -302,34 +335,41 @@ export function WorkspaceCreatePane({
           sourceRect,
         });
       } catch (err) {
+        if (isStale()) return;
         const msg = errorText(err);
         setSubmitError(msg);
         toast.push({ tone: "error", text: msg });
       } finally {
-        setBusy(false);
+        if (mountedRef.current && submitSeqRef.current === submitSeq) setBusy(false);
       }
       return;
     }
-    const livePending = pendingTargetInput.trim();
-    if (livePending) {
-      const msg = t(
-        "library.create.pendingTargetPath",
-        "目录输入框中尚有未添加的路径「{path}」，请先点击「添加」将其纳入目标目录，或清空后再创建工作区。",
-        { path: livePending },
-      );
-      setSubmitError(msg);
-      toast.push({ tone: "error", text: msg });
-      focusFormField(`${idPrefix}-targets`);
+    let effectiveInspection = targetInspection.result;
+    const pendingRes = pendingTargetResolution;
+    if (pendingRes?.error) {
+      setSubmitError(pendingRes.error);
+      toast.push({ tone: "error", text: pendingRes.error });
+      focusFormField(targetsFieldId);
       return;
     }
-    const blockingMsg = getTargetsBlockingError(targetInspection, targetPaths.length);
-    if (blockingMsg) {
-      setSubmitError(blockingMsg);
-      toast.push({ tone: "error", text: blockingMsg });
-      focusFormField(`${idPrefix}-targets`);
-      return;
+    const addedPending = Boolean(pendingRes && !pendingRes.duplicate);
+    const effectivePaths = pendingEffectivePaths;
+    if (pendingRes?.duplicate) {
+      setPendingTargetInput("");
     }
-    const trimmedName = name.trim();
+
+    if (!addedPending) {
+      const blockingMsg = getTargetsBlockingError(targetInspection, effectivePaths.length);
+      if (blockingMsg) {
+        setSubmitError(blockingMsg);
+        toast.push({ tone: "error", text: blockingMsg });
+        focusFormField(targetsFieldId);
+        return;
+      }
+    }
+
+    const derivedName = pendingDerivedName;
+    const trimmedName = effectiveName.trim();
     const nameIssue = validateWorkspaceName(trimmedName);
     if (nameIssue === "empty") {
       const msg = t("library.create.nameRequired", "请填写工作区名称。");
@@ -358,14 +398,64 @@ export function WorkspaceCreatePane({
     }
 
     setBusy(true);
+    const submitSeq = ++submitSeqRef.current;
+    const isStale = () => !mountedRef.current || submitSeqRef.current !== submitSeq;
+    const commitPendingIntoDraft = () => {
+      if (!addedPending) return;
+      pageDraft.patchDraft({
+        targetPaths: effectivePaths,
+        ...(derivedName ? { name: derivedName } : {}),
+      });
+      setPendingTargetInput("");
+    };
     const sourceRect = shellRef.current?.getBoundingClientRect() ?? null;
     let effectiveStorageParentDir = "";
     try {
+      if (addedPending) {
+        const customStorage = storageParentDir.trim();
+        const inspected = await bridge.invoke<WorkspaceInspectTargetsResult>("workspaces.inspectTargets", {
+          paths: [...effectivePaths],
+          mode: targetMode,
+          ...(customStorage ? { storageParentDir: customStorage } : {}),
+        });
+        if (isStale()) return;
+        const validInspect =
+          Boolean(inspected) &&
+          typeof inspected === "object" &&
+          Array.isArray(inspected.normalizedTargets) &&
+          Array.isArray(inspected.errors) &&
+          Array.isArray(inspected.warnings);
+        if (!validInspect) {
+          const invalidMsg = t("library.create.invalidInspect", "无法校验目标目录状态，请稍后重试。");
+          commitPendingIntoDraft();
+          setTargetInspection({ loading: false, result: null, error: invalidMsg });
+          setSubmitError(invalidMsg);
+          toast.push({ tone: "error", text: invalidMsg });
+          focusFormField(targetsFieldId);
+          return;
+        }
+        const nextInspectState: WorkspaceTargetsInspectionState = {
+          loading: false,
+          result: inspected,
+          error: null,
+        };
+        const blockingMsg = getTargetsBlockingError(nextInspectState, effectivePaths.length);
+        if (blockingMsg) {
+          commitPendingIntoDraft();
+          setTargetInspection(nextInspectState);
+          setSubmitError(blockingMsg);
+          toast.push({ tone: "error", text: blockingMsg });
+          focusFormField(targetsFieldId);
+          return;
+        }
+        effectiveInspection = inspected;
+      }
+
       const trimmedId = wsId.trim();
-      const targets = buildWorkspaceCreateTargetsPayload(targetPaths);
+      const targets = buildWorkspaceCreateTargetsPayload(effectivePaths);
       const { isDirectSingleInPlace } = resolveEffectiveTargetPreview(
-        targetPaths,
-        targetInspection.result,
+        effectivePaths,
+        effectiveInspection,
         targetMode,
       );
       effectiveStorageParentDir = !isDirectSingleInPlace ? storageParentDir.trim() : "";
@@ -377,6 +467,8 @@ export function WorkspaceCreatePane({
         ...(effectiveStorageParentDir ? { storageParentDir: effectiveStorageParentDir } : {}),
         ...(userTags.length ? { tags: userTags } : {}),
       });
+      if (isStale()) return;
+      if (addedPending) setPendingTargetInput("");
       onDirtyChange(false);
       const metaLabel =
         targets.length > 0
@@ -390,6 +482,8 @@ export function WorkspaceCreatePane({
         sourceRect,
       });
     } catch (err) {
+      if (isStale()) return;
+      commitPendingIntoDraft();
       const msg = errorText(err);
       const code = getErrorDetailCode(err);
       const errObj = err as { details?: Record<string, unknown>; message?: string } | null | undefined;
@@ -419,7 +513,7 @@ export function WorkspaceCreatePane({
         toast.push({ tone: "error", text: msg });
       }
     } finally {
-      setBusy(false);
+      if (mountedRef.current && submitSeqRef.current === submitSeq) setBusy(false);
     }
   };
 
@@ -457,7 +551,10 @@ export function WorkspaceCreatePane({
             size="small"
             ariaLabel={t("library.create.title", "新建工作区")}
             value={createMode}
+            disabled={busy || exiting}
             onChange={(next) => {
+              if (busy || exiting) return;
+              submitSeqRef.current += 1;
               setCreateMode(next);
               setSubmitAttempted(false);
               setSubmitError(null);
@@ -509,24 +606,15 @@ export function WorkspaceCreatePane({
           title={t("library.create.targetsCard", "目标项目与工作区配置")}
         >
           <div className="library-config-form">
-            <div
-              data-field-id={targetsFieldId}
-              onChange={(event) => {
-                if (event.target instanceof HTMLInputElement && event.target.id === targetsFieldId) {
-                  const next = event.target.value;
-                  setPendingTargetInput((prev) => (prev === next ? prev : next));
-                }
-              }}
-            >
+            <div data-field-id={targetsFieldId}>
               <WorkspaceTargetsEditor
                 id={targetsFieldId}
                 paths={targetPaths}
                 onPathsChange={(next) => {
                   pageDraft.patchDraft({ targetPaths: next });
-                  if (next.length > targetPaths.length) {
-                    setPendingTargetInput("");
-                  }
                 }}
+                inputValue={pendingTargetInput}
+                onInputValueChange={setPendingTargetInput}
                 targetMode={targetMode}
                 onTargetModeChange={(mode) => {
                   pageDraft.patchDraft({ targetMode: mode });
@@ -539,14 +627,14 @@ export function WorkspaceCreatePane({
                 existingRootPaths={existingRootPaths}
                 onInspectionChange={setTargetInspection}
                 onSuggestedName={(suggested) => {
-                  if (!nameEdited && suggested) {
+                  if (!nameEdited && !nameManuallyCleared && suggested) {
                     pageDraft.patchDraft({ name: suggested });
                   }
                 }}
                 disabled={busy}
               />
-              {pendingTargetMessage && (
-                <Notice tone={submitAttempted ? "error" : "warn"} text={pendingTargetMessage} />
+              {pendingTargetError && (
+                <Notice tone="error" text={pendingTargetError} />
               )}
             </div>
 
@@ -588,7 +676,9 @@ export function WorkspaceCreatePane({
                 onChange={(event) => {
                   const val = event.target.value;
                   pageDraft.patchDraft({ name: val });
-                  setNameEdited(Boolean(val.trim()));
+                  const hasVal = Boolean(val.trim());
+                  setNameEdited(hasVal);
+                  setNameManuallyCleared(!hasVal);
                 }}
               />
             </Field>

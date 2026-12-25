@@ -9,7 +9,7 @@ import { canonicalSandboxPath, countWorkspaceRelayThreads, createWorkspace, crea
   validateDefaultWorkspacesDir, validateWorkspaceFile, validateWorkspaceHistorianConfig, validateWorkspacePortRange, validateWorkspaceSandboxPolicy,
   workspaceLocationPaths, workspacePaths, worktreePath, writeGroup, writeResource, writeWorkspaceFile,
   type Document, type WorkspaceDocumentInput, type WorkspaceEntry, type WorkspaceFile, type WorkspaceRepo } from '@hikoo-core/ai-scroll-spec';
-import { KeyedSerialQueue } from '@hikoo-core/ai-tide-core';
+import { KeyedSerialQueue, readJsonFile, writeJsonAtomic } from '@hikoo-core/ai-tide-core';
 import { cowClone, inspectSourceSymlinks, type SymlinkRewrite } from './cow.js';
 import { absent, checkCloneTargetPath, id, inside, invalidClonePath, text } from './paths.js';
 import { cleanupBlockers, createBranch, createWorktree, git, hasLinkedWorktree, listBranches, listWorktrees,
@@ -23,6 +23,7 @@ import type { ActiveSession, LaunchIdentitiesResponse, LaunchIdentityRouteMode, 
 export type { WorkspaceGroupSummary };
 
 const MAX_WORKSPACE_NAME_LENGTH = 120;
+const GROUPS_PLUGIN = 'hikoo.as-ai-has-written';
 type SandboxPatch = NonNullable<WorkspaceFile['sandbox']>;
 
 function mergeSandboxPolicy(previous: WorkspaceFile['sandbox'], patch: SandboxPatch) {
@@ -130,6 +131,16 @@ function summarizeGroup(group: Awaited<ReturnType<typeof readGroup>>): Workspace
 
 async function readGroupSummary(root: string): Promise<WorkspaceGroupSummary | undefined> {
   return summarizeGroup(await readGroup(root).catch(() => undefined));
+}
+
+async function readCompletedProgress(root: string) {
+  const file = join(workspacePaths(root).hikoo, 'progress.json');
+  const info = await lstat(file).catch(error => { if (!absent(error)) throw error; });
+  if (!info?.isFile()) return;
+  const target = await realpath(file).catch(error => { if (!absent(error)) throw error; });
+  if (!target || !inside(root, target)) return;
+  const progress = await readJsonFile<Document>(target).catch(error => { if (!(error instanceof SyntaxError)) throw error; });
+  if (progress?.status === 'completed') return { target, progress };
 }
 
 async function groupDetail(home: string, root: string, workspace: WorkspaceFile) {
@@ -501,6 +512,32 @@ export class Workspaces {
       return { previous, changes };
     });
   }
+  private restoreLocally(root: string, workspaceId: string) {
+    return this.workspaceWrites.run(workspaceId, async () => {
+      const workspace = await matchingWorkspace(root, workspaceId);
+      const group = await readGroup(root);
+      const completed = group && await readCompletedProgress(root);
+      const undo: Array<() => Promise<void>> = [];
+      try {
+        if (group && group.lifecycle !== 'active') {
+          await writeGroup(root, { ...group, lifecycle: 'active' });
+          undo.push(() => writeGroup(root, group));
+        }
+        if (workspace.archived !== false) {
+          await writeWorkspaceFile(root, { ...workspace, archived: false });
+          undo.push(() => writeWorkspaceFile(root, workspace));
+        }
+        if (completed) {
+          await writeJsonAtomic(completed.target, { ...completed.progress, status: 'in_progress', updatedAt: new Date().toISOString() });
+        }
+      } catch (error) {
+        for (const rollback of undo.reverse()) {
+          await rollback().catch(failure => this.logger.warn('Could not restore workspace archive state.', { workspaceId, error: String(failure) }));
+        }
+        throw error;
+      }
+    });
+  }
   async updateSandbox({ workspaceId, sandbox }: { workspaceId: string; sandbox: SandboxPatch }) {
     const { root } = await this.location(workspaceId);
     const patch = await this.sandboxPatch(sandbox);
@@ -529,7 +566,7 @@ export class Workspaces {
       });
     }
     if (p.description !== undefined) patch.description = p.description.trim() || undefined;
-    if (p.archived !== undefined) patch.archived = p.archived;
+    if (p.archived === true) patch.archived = true;
     if (p.cowPolicy !== undefined) patch.cowPolicy = p.cowPolicy;
     const sandboxPatch = p.sandbox === undefined ? undefined : await this.sandboxPatch(p.sandbox);
     if (p.defaultClonePaths !== undefined) {
@@ -555,16 +592,17 @@ export class Workspaces {
       ...(sandboxPatch && { sandbox: mergeSandboxPolicy(document.sandbox, sandboxPatch) }) });
     const registration = { name, ...(rebound && { rootPath: root }) };
     await this.prepareArchive(p, entry.id, root, rebound);
+    const delegatedRestore = p.archived === false && !rebound && this.hasGroupsProvider() &&
+      Boolean(await readGroup(root).catch(() => undefined)) && await this.setArchivedWithGroups(entry.id, false);
     const { previous, changes } = await this.writeWorkspacePatch(root, entry.id, latest => ({ ...patch,
       ...(sandboxPatch && { sandbox: mergeSandboxPolicy(latest.sandbox, sandboxPatch) }) }));
     const changedFields = Object.keys(changes);
     let savedTags: string[] | undefined;
     let savedRange: WorkspacePortRange | undefined;
     try {
-      if (p.archived !== undefined) {
-        const lifecycle = p.archived ? 'completed' : 'active';
+      if (p.archived === true) {
         const group = await readGroup(root).catch(() => undefined);
-        if (group && group.lifecycle !== lifecycle) await writeGroup(root, { ...group, lifecycle });
+        if (group && group.lifecycle !== 'completed') await writeGroup(root, { ...group, lifecycle: 'completed' });
       }
       if (rebound || name !== entry.name) await writeResource(this.home, 'workspace', entry.id, registration);
       if (userTags !== undefined) savedTags = await this.writeUserTags(entry.id, userTags);
@@ -573,6 +611,7 @@ export class Workspaces {
           'hikoo.core', 'workspace.services.save', { workspaceId: entry.id, portRange }, { pluginId: 'vortex.core' });
         savedRange = result.portRange;
       }
+      if (p.archived === false && !delegatedRestore) await this.restoreLocally(root, entry.id);
     } catch (error) {
       if (changedFields.length) {
         try {
@@ -597,9 +636,8 @@ export class Workspaces {
   private async prepareArchive(p: WorkspaceUpdate, workspaceId: string, root: string, rebound: boolean) {
     if (p.archived !== true) return;
     const confirmedArchive = p.stopActive === true;
-    const delegatedArchive = !rebound && (confirmedArchive ||
-      this.host.listCapabilityProviders?.('groups').some(provider => provider.pluginId === 'hikoo.as-ai-has-written')) &&
-      await this.archiveWithGroups(workspaceId, confirmedArchive);
+    const delegatedArchive = !rebound && (confirmedArchive || this.hasGroupsProvider()) &&
+      await this.setArchivedWithGroups(workspaceId, true, confirmedArchive);
     if (!delegatedArchive) {
       const sessions = await this.active(workspaceId, true);
       if (!Array.isArray(sessions)) throw failedPrecondition('未能确认工作区的活动会话。');
@@ -645,11 +683,16 @@ export class Workspaces {
     }
     return active;
   }
-  private async archiveWithGroups(workspaceId: string, stopActive: boolean) {
+  private hasGroupsProvider() {
+    return this.host.listCapabilityProviders?.('groups').some(provider => provider.pluginId === GROUPS_PLUGIN) === true;
+  }
+
+  private async setArchivedWithGroups(workspaceId: string, archived: boolean, stopActive = false) {
     try {
       const result = await this.host.callCapability<{ workspaceId: string; archived: boolean }>('groups', 'workspaces.setArchived',
-        { workspaceId, archived: true, ...(stopActive && { stopActive }) }, { pluginId: 'hikoo.as-ai-has-written' });
-      if (result?.workspaceId !== workspaceId || result.archived !== true) throw failedPrecondition('未能确认工作区已归档。');
+        { workspaceId, archived, ...(stopActive && { stopActive }) }, { pluginId: GROUPS_PLUGIN });
+      if (result?.workspaceId !== workspaceId || result.archived !== archived)
+        throw failedPrecondition(archived ? '未能确认工作区已归档。' : '未能确认工作区已恢复。');
       return true;
     } catch (error) {
       if (!isVortexError(error) || error.code !== 'NOT_FOUND' || error.details?.capability !== 'groups'
