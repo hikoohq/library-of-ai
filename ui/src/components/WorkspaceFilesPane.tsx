@@ -3,6 +3,8 @@ import {
   ActionableErrorNotice,
   Button,
   EmptyState,
+  Field,
+  LightDialog,
   MarkdownContent,
   Notice,
   StatusBadge,
@@ -20,6 +22,7 @@ import {
   parseDirtyGitConfirmation,
   shortTime,
   type WorkspaceDetailData,
+  type WorkspaceFileCreateResponse,
   type WorkspaceFileEntry,
   type WorkspaceFileReadResponse,
   type WorkspaceFileWriteResponse,
@@ -44,9 +47,11 @@ import {
   type TextEol,
 } from "../library-validation.js";
 import {
+  buildCreatedFileReadState,
   classifyWorkspaceFileSaveError,
   filterDirtyWorkspaceRepos,
   isProtectedWorkspaceFilePath,
+  normalizeNewWorkspaceFilePath,
   pathMatchesDeleted,
   readonlyLabelSpec,
   splitEntryPath,
@@ -134,6 +139,11 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   const [pendingTrash, setPendingTrash] = useState<PendingTrashState | null>(null);
   const [trashing, setTrashing] = useState(false);
   const [pendingDiscard, setPendingDiscard] = useState<PendingDiscardAction | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createPath, setCreatePath] = useState("");
+  const [createError, setCreateError] = useState("");
+  const [creatingFile, setCreatingFile] = useState(false);
+  const editorRef = useRef<HTMLTextAreaElement | null>(null);
   const pendingTrashRootRef = useRef<string | null>(null);
 
   const listSeqRef = useRef(0);
@@ -707,6 +717,10 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     subdirStatsQueueRef.current = [];
 
     const resetTree = () => {
+      setCreateOpen(false);
+      setCreatePath("");
+      setCreateError("");
+      setCreatingFile(false);
       rootDataRef.current = null;
       dirEntriesRef.current = {};
       expandedDirsRef.current = {};
@@ -883,6 +897,104 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     setBatchMode(false);
     setSelectedPaths([]);
   }, []);
+
+  const handleRequestCreateFile = useCallback(() => {
+    if (detail.rootMissing || detailRootMissingRef.current || creatingFile) return;
+    guardEditorThen(() => {
+      setCreatePath("");
+      setCreateError("");
+      setCreateOpen(true);
+    });
+  }, [creatingFile, detail.rootMissing, guardEditorThen]);
+
+  const handleCloseCreateDialog = useCallback(() => {
+    if (creatingFile) return;
+    setCreateOpen(false);
+    setCreateError("");
+  }, [creatingFile]);
+
+  const handleSubmitCreateFile = useCallback(async () => {
+    if (!bridge || creatingFile || detail.rootMissing || detailRootMissingRef.current) return;
+    const validated = normalizeNewWorkspaceFilePath(createPath);
+    if (!validated.ok) {
+      setCreateError(
+        validated.code === "EMPTY"
+          ? t("library.files.newFileErrEmpty", "请输入相对文件路径（例如 README.md 或 docs/notes.md）。")
+          : validated.code === "INTERNAL_PATH"
+            ? t("library.files.newFileErrInternal", "禁止在 .git、.hikoo 或 node_modules 目录内新建文件。")
+            : t("library.files.newFileErrInvalid", "路径不合法：请使用工作区内相对路径，不能包含「..」、绝对路径或以「/」结尾。"),
+      );
+      return;
+    }
+    const createWsId = detail.id;
+    const createRootPath = detailRootPathRef.current;
+    setCreatingFile(true);
+    setCreateError("");
+    selfMutateUntilRef.current = Date.now() + 1500;
+    try {
+      const created = await bridge.invoke<WorkspaceFileCreateResponse>("workspaces.files.create", {
+        workspaceId: createWsId,
+        relativePath: validated.relativePath,
+        content: "",
+      });
+      if (detailIdRef.current !== createWsId || detailRootPathRef.current !== createRootPath) return;
+
+      setCreateOpen(false);
+      setCreatePath("");
+      setCreateError("");
+      if (batchMode) {
+        setBatchMode(false);
+        setSelectedPaths([]);
+      }
+      const nextOnlyChanged = false;
+      if (onlyChanged) setOnlyChanged(false);
+      const nextShowHidden = showHidden || validated.hasHiddenSegment;
+      if (validated.hasHiddenSegment && !showHidden) setShowHidden(true);
+
+      if (validated.ancestorDirs.length > 0) {
+        const nextExpanded = { ...expandedDirsRef.current };
+        for (const dir of validated.ancestorDirs) nextExpanded[dir] = true;
+        expandedDirsRef.current = nextExpanded;
+        setExpandedDirs(nextExpanded);
+      }
+
+      readSeqRef.current += 1;
+      const nextFile = buildCreatedFileReadState(created, "");
+      activePathRef.current = nextFile.relativePath;
+      setActivePath(nextFile.relativePath);
+      activeDeletedRef.current = false;
+      setActiveDeleted(false);
+      fileDataRef.current = nextFile;
+      fileRootPathRef.current = createRootPath;
+      setFileData(nextFile);
+      setFileError(null);
+      setFileLoading(false);
+      setFileEol("\n");
+      setEditDraft("");
+      setEditMode(true);
+      dismissConflictToast();
+
+      const msg = t("library.files.createdToast", "已新建 {path}", { path: nextFile.relativePath });
+      onStatus?.(msg, false);
+      toast.push({ tone: "ok", text: msg, sound: "knock" });
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => editorRef.current?.focus());
+      }
+      void reloadAll({
+        keepExpanded: true,
+        syncOpenFile: false,
+        onlyChanged: nextOnlyChanged,
+        showHidden: nextShowHidden,
+      });
+    } catch (err) {
+      if (detailIdRef.current !== createWsId || detailRootPathRef.current !== createRootPath) return;
+      const msg = errorText(err);
+      setCreateError(msg);
+      onStatus?.(msg, true);
+    } finally {
+      setCreatingFile(false);
+    }
+  }, [batchMode, bridge, createPath, creatingFile, detail.id, detail.rootMissing, dismissConflictToast, onStatus, onlyChanged, reloadAll, showHidden, toast]);
 
   // Escape exits batch delete mode when no confirm dialog is open
   useEffect(() => {
@@ -1322,6 +1434,16 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
           <Button
             size="small"
             variant="quiet"
+            data-action="new-workspace-file"
+            disabled={batchMode || creatingFile}
+            onClick={handleRequestCreateFile}
+          >
+            {t("library.files.newFileBtn", "+ 新建文件")}
+          </Button>
+
+          <Button
+            size="small"
+            variant="quiet"
             busy={rootLoading}
             onClick={() => {
               void reloadAll({ keepExpanded: true, syncOpenFile: true });
@@ -1490,6 +1612,8 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                     ? t("library.files.emptyChangedHint", "所有 Git 仓当前均干净，且没有近期修改的非 Git 文件。")
                     : t("library.files.emptyDirHint", "工作区内的代码仓、文档与产出物都会出现在这里。")
                 }
+                actionLabel={!onlyChanged ? t("library.files.newFileBtn", "+ 新建文件") : undefined}
+                onAction={!onlyChanged ? handleRequestCreateFile : undefined}
               />
             </div>
           ) : (
@@ -1740,6 +1864,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                   />
                 ) : editMode && canEditActiveFile ? (
                   <textarea
+                    ref={editorRef}
                     className="library-files-editor sp-mono"
                     value={editDraft}
                     spellCheck={false}
@@ -1760,6 +1885,64 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
           )}
         </div>
       </div>
+
+      <LightDialog
+        open={createOpen}
+        size="sm"
+        busy={creatingFile}
+        title={t("library.files.newFileTitle", "新建纯文本文件")}
+        footer={
+          <div className="library-new-file-dialog-foot">
+            <Button size="small" variant="quiet" disabled={creatingFile} onClick={handleCloseCreateDialog}>
+              {t("library.action.cancel", "取消")}
+            </Button>
+            <Button
+              size="small"
+              variant="primary"
+              data-action="confirm-create-workspace-file"
+              busy={creatingFile}
+              disabled={creatingFile || !createPath.trim()}
+              onClick={() => void handleSubmitCreateFile()}
+            >
+              {creatingFile
+                ? t("library.files.newFileCreating", "正在创建…")
+                : t("library.files.newFileCreate", "创建并编辑")}
+            </Button>
+          </div>
+        }
+        onClose={handleCloseCreateDialog}
+      >
+        <form
+          className="library-new-file-dialog-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void handleSubmitCreateFile();
+          }}
+        >
+          <Field
+            fieldId="library-new-file-path"
+            htmlFor="library-new-file-path"
+            label={t("library.files.newFilePathLabel", "相对文件路径")}
+            hint={t("library.files.newFilePathHint", "支持子目录（如 docs/notes.md 或 README.md），自动创建缺失父目录，绝不覆盖同名已有文件。")}
+            error={createError || undefined}
+            required
+          >
+            <input
+              id="library-new-file-path"
+              data-drawer-autofocus=""
+              className="sp-input sp-mono"
+              value={createPath}
+              disabled={creatingFile}
+              placeholder={t("library.files.newFilePathPh", "例如 README.md 或 docs/notes.md")}
+              aria-invalid={createError ? "true" : undefined}
+              onChange={(event) => {
+                setCreatePath(event.target.value);
+                if (createError) setCreateError("");
+              }}
+            />
+          </Field>
+        </form>
+      </LightDialog>
 
       <WorkspaceFilesConfirmDialogs
         pendingDiscard={pendingDiscard}

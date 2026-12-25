@@ -395,6 +395,19 @@ body {
   padding: 2px var(--sp-space-2);
 }
 
+.library-new-file-dialog-form {
+  display: grid;
+  gap: var(--sp-space-3);
+  min-width: 0;
+}
+
+.library-new-file-dialog-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-space-2);
+}
+
 @media (max-width: 760px) {
   .library-root {
     padding: var(--sp-space-2) var(--sp-space-2) 0;

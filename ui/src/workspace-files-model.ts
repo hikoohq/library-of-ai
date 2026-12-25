@@ -1,4 +1,5 @@
 import type {
+  WorkspaceFileCreateResponse,
   WorkspaceFileEntry,
   WorkspaceFileReadResponse,
   WorkspaceFileReadonlyReason,
@@ -26,6 +27,78 @@ export function splitEntryPath(relativePath: string): { fileName: string; dirPat
   const idx = relativePath.lastIndexOf("/");
   if (idx < 0) return { fileName: relativePath, dirPath: "" };
   return { fileName: relativePath.slice(idx + 1), dirPath: relativePath.slice(0, idx) };
+}
+
+export type NewWorkspaceFilePathResult =
+  | { ok: true; relativePath: string; ancestorDirs: string[]; hasHiddenSegment: boolean }
+  | { ok: false; code: "EMPTY" | "INVALID_PATH" | "INTERNAL_PATH" };
+
+const RESERVED_INTERNAL_SEGMENTS = new Set([".git", ".hikoo", "node_modules"]);
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+
+/**
+ * Validates and normalizes a relative path entered in the "New File" dialog:
+ * - Rejects empty input, absolute paths, trailing slash, control chars, `.` / `..`,
+ *   empty segments, and protected internal segments (`.git`, `.hikoo`, `node_modules`).
+ * - Returns ancestor directories (shallowest to deepest) for automatic tree expansion.
+ */
+export function normalizeNewWorkspaceFilePath(raw: string): NewWorkspaceFilePathResult {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: false, code: "EMPTY" };
+  if (CONTROL_CHAR_RE.test(trimmed)) return { ok: false, code: "INVALID_PATH" };
+  const normalized = trimmed.replace(/\\/g, "/");
+  if (
+    normalized.startsWith("/") ||
+    normalized.endsWith("/") ||
+    /^[A-Za-z]:/.test(normalized)
+  ) {
+    return { ok: false, code: "INVALID_PATH" };
+  }
+  const segments = normalized.split("/");
+  for (const seg of segments) {
+    if (!seg || seg === "." || seg === "..") {
+      return { ok: false, code: "INVALID_PATH" };
+    }
+    if (RESERVED_INTERNAL_SEGMENTS.has(seg)) {
+      return { ok: false, code: "INTERNAL_PATH" };
+    }
+  }
+  const ancestorDirs: string[] = [];
+  for (let i = 0; i < segments.length - 1; i += 1) {
+    ancestorDirs.push(segments.slice(0, i + 1).join("/"));
+  }
+  return {
+    ok: true,
+    relativePath: segments.join("/"),
+    ancestorDirs,
+    hasHiddenSegment: segments.some((seg) => seg.startsWith(".")),
+  };
+}
+
+export function isMarkdownRelativePath(relativePath: string): boolean {
+  return /\.(?:md|markdown|mdx)$/i.test(relativePath);
+}
+
+/**
+ * Builds an editable `WorkspaceFileReadResponse` from a `workspaces.files.create` response
+ * so the newly created file enters edit mode immediately with its server-issued `etag`.
+ */
+export function buildCreatedFileReadState(
+  created: WorkspaceFileCreateResponse,
+  content = "",
+): WorkspaceFileReadResponse {
+  return {
+    relativePath: created.relativePath,
+    name: created.name || splitEntryPath(created.relativePath).fileName,
+    kind: "text",
+    size: created.size,
+    mtime: created.mtime,
+    etag: created.etag,
+    editable: true,
+    tooLarge: false,
+    isMarkdown: isMarkdownRelativePath(created.relativePath),
+    content,
+  };
 }
 
 export function pathMatchesDeleted(filePath: string, deletedPaths: readonly string[]): boolean {

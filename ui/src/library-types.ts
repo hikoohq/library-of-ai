@@ -171,6 +171,14 @@ export type {
 export type LibraryTabId = "workspaces" | "historian" | "identities" | "cli-workbench" | "settings";
 export type WorkspaceSubTabId = "files" | "history" | "branches" | "services" | "overview";
 
+export interface WorkspaceFileCreateResponse {
+  relativePath: string;
+  name: string;
+  size: number;
+  mtime: string;
+  etag: string;
+}
+
 // 与 src/contract.ts 及 @hikoo-core/ai-law-contracts SandboxPolicy 同步
 export interface WorkspaceSandboxPolicy extends SandboxPolicy {}
 
@@ -706,6 +714,7 @@ const CODE_ERROR_KEYS: Record<string, [string, string]> = {
   HISTORIAN_NO_REPOS: ["library.err.historianNoRepos", "工作区尚未登记仓库。"],
   WORKSPACE_CHANGED: ["library.err.workspaceChanged", "工作区已变更，请重新操作。"],
   FILE_CONFLICT: ["library.err.fileConflict", "文件已在外部被修改，请刷新最新内容后再保存。"],
+  WORKSPACE_FILE_ALREADY_EXISTS: ["library.err.fileAlreadyExists", "同名文件或目录已存在，为避免覆盖已有内容，请更换文件名后再试。"],
   WORKSPACE_FILE_NOT_FOUND: ["library.err.fileNotFound", "原文件已被移动或删除，请先复制保留当前内容再刷新。"],
   REPO_PATH_NOT_FOUND: ["library.err.repoPathNotFound", "仓库目录不存在或无法访问，请检查路径后再试。"],
   EXPORT_DEST_ANCESTOR_OF_WORKSPACE: ["library.err.exportAncestor", "导出目标不能包含当前工作区。"],

@@ -9,7 +9,7 @@ import { test, type TestContext } from 'node:test';
 import { DETAIL_CODES, failedPrecondition, forbidden, HISTORIAN_COMING_SOON_CODE, isVortexError, notFound, notSupported, unavailable, type CoreIdentityItem, type HistorianJobSnapshot, type IdentitiesListResult, type PluginHostBridge, type RpcCallContext, type WorkspacePortRange } from '@hikoo-core/ai-law-contracts';
 import { appendEvent, createWorkspace, globalKnowledgeDir, readCatalog, readGroup, readResource, readUserTagsFile, readWorkspaceFile, relayThreadPaths, userTagsPath, workspacePaths, writeGlobalHistorianConfig, writeGroup, writeResource, writeWorkspaceFile } from '@hikoo-core/ai-scroll-spec';
 import { PLUGIN_ID, type WorkspaceAdapterCapabilities, type WorkspaceCleanupExecuteResponse, type WorkspaceCleanupInspectResponse, type WorkspaceDetailData, type WorkspaceInspectTargetsResult,
-  type WorkspaceFileReadResponse, type WorkspaceFilesListResponse, type WorkspaceFilesTrashResponse, type WorkspaceSessionsListResponse } from './contract.js';
+  type WorkspaceFileCreateResponse, type WorkspaceFileReadResponse, type WorkspaceFilesListResponse, type WorkspaceFilesTrashResponse, type WorkspaceSessionsListResponse } from './contract.js';
 import { cowClone } from './cow.js';
 import { exportWorkspace } from './export.js';
 import { git } from './git.js';
@@ -232,6 +232,96 @@ test('workspace file RPCs report hidden files and previews, and save only the cu
   assert.equal(await readFile(join(root, relativePath), 'utf8'), 'changed');
   const { skipped } = await rpc<WorkspaceFilesTrashResponse>('trash', { paths: ['.hikoo'] });
   assert.equal(skipped[0]?.code, 'PROTECTED');
+});
+
+function useFileTestProfile(t: TestContext, profile: string) {
+  const os = createRequire(import.meta.url)('node:os') as typeof import('node:os');
+  const mock = t.mock.method(os, 'homedir', () => profile);
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+}
+
+test('workspace file creation handles an empty workspace, nested folders, and exclusive names', async t => {
+  const base = await temporary(t, tmpdir()), home = join(base, 'home'), root = join(base, 'workspace'), workspaceId = 'lab';
+  useFileTestProfile(t, base);
+  await mkdir(root);
+  await createWorkspace(home, { id: workspaceId, name: 'Lab', rootPath: root, repos: [] });
+  const changes: unknown[] = [];
+  const call = await activate(t, home, { ...host, emitEvent: (topic, payload) => {
+    if (topic === PLUGIN_ID + '.changed') changes.push(payload);
+  } });
+  const create = (relativePath: string, content?: string) =>
+    call<WorkspaceFileCreateResponse>(
+      'workspaces.files.create', { workspaceId, relativePath, ...(content !== undefined && { content }) });
+  const empty = await create('notes.txt');
+  assert.deepEqual([empty.relativePath, empty.name, empty.size], ['notes.txt', 'notes.txt', 0]);
+  assert.ok(Number.isFinite(Date.parse(empty.mtime)));
+  const nested = await create('docs/drafts/note.md', '记录');
+  const opened = await call<WorkspaceFileReadResponse>('workspaces.files.read', { workspaceId, relativePath: nested.relativePath });
+  assert.deepEqual([opened.content, opened.etag, nested.size], ['记录', nested.etag, 6]);
+  const collision = (path: string) => ({ code: 'ALREADY_EXISTS', details: { code: 'WORKSPACE_FILE_ALREADY_EXISTS', path } });
+  await assert.rejects(create('docs/drafts/note.md', 'do not overwrite'), collision('docs/drafts/note.md'));
+  await assert.rejects(create('docs'), collision('docs'));
+  assert.equal(await readFile(join(root, 'docs/drafts/note.md'), 'utf8'), '记录');
+  const raced = await Promise.allSettled([create('shared/race.txt', 'first'), create('shared/race.txt', 'second')]);
+  const winner = raced.findIndex(result => result.status === 'fulfilled');
+  assert.ok(winner !== -1);
+  const loser = raced[1 - winner];
+  assert.equal(loser.status, 'rejected');
+  assert.equal(loser.reason.code, 'ALREADY_EXISTS');
+  assert.deepEqual(loser.reason.details, collision('shared/race.txt').details);
+  assert.equal(await readFile(join(root, 'shared/race.txt'), 'utf8'), ['first', 'second'][winner]);
+  assert.deepEqual(changes, Array(3).fill({ workspaceId, filesChanged: true }));
+});
+
+test('workspace file creation rejects internal paths, protected locations, links and oversized text', async t => {
+  const base = await temporary(t, tmpdir()), home = join(base, 'home'), root = join(base, 'workspace'), workspaceId = 'lab';
+  useFileTestProfile(t, base);
+  const outside = join(base, 'outside'), other = join(root, 'other'), protectedRoot = join(base, '.ssh', 'workspace');
+  await Promise.all([mkdir(other, { recursive: true }), mkdir(outside), mkdir(protectedRoot, { recursive: true })]);
+  await createWorkspace(home, { id: workspaceId, name: 'Lab', rootPath: root, repos: [] });
+  await createWorkspace(home, { id: 'other', name: 'Other', rootPath: other, repos: [] });
+  await createWorkspace(home, { id: 'protected', name: 'Protected', rootPath: protectedRoot, repos: [] });
+  await symlink(realpathSync.native(outside), join(root, 'link'), 'junction');
+  const call = await activate(t, home);
+  const create = (relativePath: string, content?: string) =>
+    call('workspaces.files.create', { workspaceId, relativePath, ...(content !== undefined && { content }) });
+  await assert.rejects(create('../escape.txt'), { code: 'INVALID_ARGUMENT' });
+  for (const path of ['.git/config', '.hikoo/config', 'nested/node_modules/cache.txt'])
+    await assert.rejects(create(path), { details: { code: 'READONLY_PATH' } });
+  for (const path of ['link/nested/escape.txt', 'other/private.txt'])
+    await assert.rejects(create(path), { code: 'FORBIDDEN' });
+  await assert.rejects(call('workspaces.files.create', { workspaceId: 'protected', relativePath: 'private.txt' }), { code: 'FORBIDDEN' });
+  await assert.rejects(create('link'), { code: 'ALREADY_EXISTS', details: { code: 'WORKSPACE_FILE_ALREADY_EXISTS', path: 'link' } });
+  await assert.rejects(create('oversized/file.txt', '界'.repeat(175_000)), { details: { code: 'FILE_TOO_LARGE' } });
+  assert.deepEqual(await readdir(outside), []);
+  await assert.rejects(lstat(join(root, 'oversized')), { code: 'ENOENT' });
+});
+
+test('workspace file creation removes its incomplete file before allowing retry', async t => {
+  const base = await temporary(t, tmpdir()), home = join(base, 'home'), root = join(base, 'workspace'), workspaceId = 'lab';
+  useFileTestProfile(t, base);
+  await mkdir(root);
+  await createWorkspace(home, { id: workspaceId, name: 'Lab', rootPath: root, repos: [] });
+  const call = await activate(t, home), relativePath = 'note.txt';
+  const fs = createRequire(import.meta.url)('node:fs/promises') as typeof import('node:fs/promises');
+  const original = fs.open, failure = Object.assign(new Error('Fixture disk full'), { code: 'ENOSPC' });
+  const fault = t.mock.method(fs, 'open', async (...args: Parameters<typeof original>) => {
+    const file = await original(...args);
+    if (args[0] === join(await realpath(root), relativePath)) {
+      t.mock.method(file, 'writeFile', async () => { await file.write('partial'); throw failure; });
+    }
+    return file;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { fault.mock.restore(); syncBuiltinESMExports(); });
+  const input = { workspaceId, relativePath, content: 'complete' };
+  await assert.rejects(call('workspaces.files.create', input), error => error === failure);
+  await assert.rejects(lstat(join(root, relativePath)), { code: 'ENOENT' });
+  fault.mock.restore();
+  syncBuiltinESMExports();
+  await call('workspaces.files.create', input);
+  assert.equal(await readFile(join(root, relativePath), 'utf8'), 'complete');
 });
 
 test('workspace clone resolves a symlinked root parent and reports invalid target paths through RPC', async t => {

@@ -1,12 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, lstat, open, realpath, rename, unlink } from 'node:fs/promises';
+import { access, lstat, mkdir, open, realpath, rename, unlink } from 'node:fs/promises';
 import { basename, dirname, extname, join, posix } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { TextDecoder } from 'node:util';
-import { DETAIL_CODES, failedPrecondition, forbidden, invalidArgument, isVortexError, notFound, notSupported } from '@hikoo-core/ai-law-contracts';
+import { DETAIL_CODES, alreadyExists, failedPrecondition, forbidden, invalidArgument, isVortexError, notFound, notSupported } from '@hikoo-core/ai-law-contracts';
 import { acquireWorkspaceArtifactLock, inspectWorkspacePath, verifyWorkspacePath, workspaceRelativePath } from '@hikoo-core/ai-scroll-spec';
-import type { WorkspaceDirtyGitConfirmation, WorkspaceFileEntry, WorkspaceFileReadInput, WorkspaceFileReadResponse, WorkspaceFileRevealInput,
+import type { WorkspaceDirtyGitConfirmation, WorkspaceFileCreateInput, WorkspaceFileCreateResponse, WorkspaceFileEntry, WorkspaceFileReadInput, WorkspaceFileReadResponse, WorkspaceFileRevealInput,
   WorkspaceFileRevealResponse, WorkspaceFilesListInput, WorkspaceFilesListResponse, WorkspaceFilesTrashInput, WorkspaceFilesTrashResponse,
   WorkspaceFileWriteInput, WorkspaceFileWriteResponse } from './contract.js';
 import { blockedTrash, cleanupActivity, collapsePaths, incompleteScanBlocker, moveWorkspaceItem, pruneWorkspaceMetadata,
@@ -238,6 +238,56 @@ export class WorkspaceFiles {
       const info = await file.stat().catch(() => undefined);
       const left = await lstat(temporary).catch(() => undefined);
       if (info && left && sameEntry(info, left)) await unlink(temporary).catch(() => undefined);
+      await file.close();
+    }
+  }
+
+  async create({ workspaceId, relativePath: supplied, content = '' }: WorkspaceFileCreateInput): Promise<WorkspaceFileCreateResponse> {
+    const relativePath = workspaceRelativePath(supplied);
+    if (internalPath(relativePath) || hiddenPath(relativePath)) throw readonly('工作区或 Git 内部路径为只读。');
+    const bytes = Buffer.from(content, 'utf8');
+    if (bytes.length > previewBytes) throw failedPrecondition('文本超过 512 KiB。', { code: 'FILE_TOO_LARGE' });
+    if (parseText(bytes) === undefined) throw readonly('只有有效的 UTF-8 文本可创建。');
+    const scope = await workspaceFileScope(this.service, workspaceId), { root } = scope;
+    const path = join(root, relativePath);
+    checkVisible(scope, path);
+    const name = posix.basename(relativePath);
+    let parent = await inspectWorkspacePath(root, '', true);
+    for (const part of relativePath.split('/').slice(0, -1)) {
+      const child = posix.join(parent.relativePath, part);
+      const existing = await inspectWorkspacePath(root, child).catch(error => {
+        if (!isVortexError(error) || error.code !== 'NOT_FOUND') throw error;
+      });
+      if (!existing) {
+        await verifyWorkspacePath(root, parent.relativePath, parent.identity);
+        await mkdir(join(parent.path, part)).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== 'EEXIST') throw error;
+        });
+      }
+      parent = existing ?? await inspectWorkspacePath(root, child);
+      if (!parent.info.isDirectory()) throw readonly('新文件的父路径必须是目录。');
+    }
+    await verifyWorkspacePath(root, parent.relativePath, parent.identity);
+    const file = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
+      .catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'EEXIST' || error.code === 'EISDIR' || error.code === 'ELOOP')
+          throw alreadyExists('已存在同名文件或目录。', { code: 'WORKSPACE_FILE_ALREADY_EXISTS', path: relativePath });
+        throw error;
+      });
+    try {
+      await verifyWorkspacePath(root, parent.relativePath, parent.identity);
+      const created = await inspectWorkspacePath(root, relativePath);
+      if (!sameEntry(created.info, await file.stat())) throw fileConflict();
+      await file.writeFile(bytes);
+      await file.sync();
+      const { info } = await verifyWorkspacePath(root, relativePath, created.identity);
+      return { relativePath, name, size: info.size, mtime: mtime(info), etag: etag(bytes) };
+    } catch (error) {
+      const [owned, current] = await Promise.all([file.stat().catch(() => undefined),
+        inspectWorkspacePath(root, relativePath).catch(() => undefined)]);
+      if (owned && current && sameEntry(owned, current.info)) await unlink(path).catch(() => undefined);
+      throw error;
+    } finally {
       await file.close();
     }
   }

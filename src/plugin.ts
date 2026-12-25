@@ -205,6 +205,15 @@ export const createLibraryOfAiPlugin = (
         input: workspaceIdSchema.extend({ relativePath: nonEmptyStringSchema }).strict(),
         handler: input => files.read(input),
       }),
+      'workspaces.files.create': rpcMethod({
+        access: ownUiOrGroupAccess, serialize: true,
+        input: workspaceIdSchema.extend({ relativePath: nonEmptyStringSchema, content: z.string().optional() }).strict(),
+        handler: async input => {
+          const result = await files.create(input);
+          filesChanged(input.workspaceId);
+          return result;
+        },
+      }),
       'workspaces.files.write': rpcMethod({
         access: ownUiOrGroupAccess, serialize: true,
         input: workspaceIdSchema.extend({ relativePath: nonEmptyStringSchema, content: z.string(), expectedEtag: nonEmptyStringSchema }).strict(),

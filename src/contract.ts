@@ -261,6 +261,15 @@ export interface WorkspaceFileWriteResponse {
   etag: string;
 }
 
+export interface WorkspaceFileCreateInput {
+  workspaceId: string;
+  relativePath: string;
+  content?: string;
+}
+export interface WorkspaceFileCreateResponse extends WorkspaceFileWriteResponse {
+  name: string;
+}
+
 export interface WorkspaceDirtyRepoDetail {
   relativePath: string;
   name: string;

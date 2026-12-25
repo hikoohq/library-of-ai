@@ -36,6 +36,7 @@ export const PLUGIN_ERROR_REGISTRY: readonly ErrorRegistryEntry[] = [
   { code: 'TARGETS_OVERLAP', ref: 'LB-1262', categories: ['INVALID_ARGUMENT'], retryable: false },
   { code: 'WORKSPACE_ACTIVE_SESSIONS', ref: 'LB-1144', categories: ['FAILED_PRECONDITION'], retryable: false },
   { code: 'WORKSPACE_CHANGED', ref: 'LB-1154', categories: ['FAILED_PRECONDITION'], retryable: false },
+  { code: 'WORKSPACE_FILE_ALREADY_EXISTS', ref: 'LB-1381', categories: ['ALREADY_EXISTS'], retryable: false },
   { code: 'WORKSPACE_GROUP_BOUND', ref: 'LB-1160', categories: ['FAILED_PRECONDITION'], retryable: false },
   { code: 'WORKSPACE_NAME_TOO_LONG', ref: 'LB-1340', categories: ['INVALID_ARGUMENT'], retryable: false },
   { code: 'WORKTREE_NOT_FOUND', ref: 'LB-1171', categories: ['NOT_FOUND'], retryable: false },

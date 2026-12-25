@@ -19,6 +19,7 @@
         "workspaces.get",
         "workspaces.files.list",
         "workspaces.files.read",
+        "workspaces.files.create",
         "workspaces.files.write",
         "workspaces.files.trash",
         "workspaces.files.reveal",
