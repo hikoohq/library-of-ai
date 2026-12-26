@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { build as esbuild } from "esbuild";
@@ -360,5 +363,52 @@ describe("#152 WorkspaceSandboxCard honest seat write-boundary coverage (M01/B4/
     assert.match(cssNoComments, /@media\s*\(max-width:\s*480px\)[\s\S]*\.library-sandbox-coverage-seat\s*\{[\s\S]*flex:\s*0\s+0\s+auto/);
     assert.doesNotMatch(cssNoComments, /#[0-9a-fA-F]{3,8}\b/, "library-ux17.css must contain 0 hardcoded hex colors");
     assert.doesNotMatch(cssNoComments, /transition\s*:\s*all/i, "library-ux17.css must contain 0 transition:all");
+  });
+
+  it("W3-25: delegates extra write-path Enter solely to DirectoryPickerField.onEnter without wrapper keydown hijack (real host path)", async () => {
+    const realDir = mkdtempSync(join(tmpdir(), "hikoo-w3-25-ws-"));
+    try {
+      const { ReactStub, WeaverStub, i18n, WorkspaceSandboxCard } = await loadSandboxCardHarness();
+      WeaverStub.__setLocale("zh-CN");
+      i18n.set("zh-CN");
+      ReactStub.__reset();
+      let draft = { ...BASE_DRAFT, fileScope: "workspace-plus" };
+      const render = () => {
+        ReactStub.__beginRender();
+        return WorkspaceSandboxCard({
+          detail: { id: "ws-w3-25", name: "W3-25", root: realDir, rootMissing: false },
+          sandboxInspect: { supported: true, enabled: true, defaultWritePaths: [realDir], extraWritePaths: [], cacheWritePaths: [] },
+          inspectLoading: false,
+          inspectError: null,
+          draft,
+          dirty: false,
+          embedded: true,
+          onPatchDraft: (patch) => {
+            draft = { ...draft, ...patch };
+          },
+        });
+      };
+
+      const tree1 = render();
+      const wrapper = findElements(tree1, (el) => el.props?.className === "library-sandbox-add-picker")[0];
+      assert.ok(wrapper, "expected .library-sandbox-add-picker wrapper");
+      assert.equal(
+        wrapper.props.onKeyDown,
+        undefined,
+        "W3-25: wrapper div must NOT capture bubbling Enter from Choose Directory button",
+      );
+
+      const picker = findElements(tree1, (el) => el.type === "DirectoryPickerField")[0];
+      assert.ok(picker, "expected DirectoryPickerField");
+      assert.equal(typeof picker.props.onEnter, "function", "W3-25: must wire onEnter directly to DirectoryPickerField");
+
+      picker.props.onChange(realDir);
+      const tree2 = render();
+      const picker2 = findElements(tree2, (el) => el.type === "DirectoryPickerField")[0];
+      picker2.props.onEnter(realDir);
+      assert.deepEqual(draft.extraWritePaths, [realDir]);
+    } finally {
+      rmSync(realDir, { recursive: true, force: true });
+    }
   });
 });
