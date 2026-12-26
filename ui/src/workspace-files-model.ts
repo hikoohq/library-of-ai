@@ -159,8 +159,8 @@ export function readonlyLabelSpec(
       return ["library.files.readonlySymlink", "符号链接 · 只读"];
     case "TOO_LARGE":
       return kind === "image"
-        ? ["library.files.readonlyImageTooLarge", "超过 10 MiB · 只读"]
-        : ["library.files.readonlyTooLarge", "超过 512 KiB · 只读"];
+        ? ["library.files.readonlyImageTooLarge", "超过 10 MB · 只读"]
+        : ["library.files.readonlyTooLarge", "超过 512 KB · 只读"];
     case "BINARY":
       return ["library.files.readonlyBinary", "二进制 · 只读"];
     default:

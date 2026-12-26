@@ -3,9 +3,12 @@ import { isMacShortcutPlatform } from "@hikoo-core/ai-weaver-ui";
 import {
   ActionableErrorNotice,
   Button,
+  canOfferSystemDefaultOpen,
   EmptyState,
   Field,
+  isUnrecognizedKeyRpcError,
   LightDialog,
+  LocalFileFallbackActions,
   LocalMediaPlayer,
   MarkdownContent,
   Notice,
@@ -98,6 +101,8 @@ export interface WorkspaceFilesPaneProps {
   onStatus?: (text: string, isError?: boolean) => void;
 }
 
+const LEGACY_WORKSPACE_FILE_READ_KEYS = ["includeMedia", "includeMediaStream"] as const;
+
 export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   active,
   detail,
@@ -120,16 +125,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
 
   const [onlyChanged, setOnlyChanged] = useState(false);
   const [showHidden, setShowHidden] = useState(false);
-  const [openingFile, setOpeningFile] = useState(false);
   const [imageErrorKey, setImageErrorKey] = useState<string | null>(null);
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
 
   const [rootData, setRootData] = useState<(WorkspaceFilesListResponse & { statsPending?: boolean }) | null>(null);
   const [rootLoading, setRootLoading] = useState(false);
@@ -468,12 +464,24 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       setFileLoading(true);
       setFileError(null);
       try {
-        const res = await bridge.invoke<WorkspaceFileReadResponse>("workspaces.files.read", {
-          workspaceId,
-          relativePath,
-          includeMedia: true,
-          includeMediaStream: isLocalRuntime,
-        });
+        let res: WorkspaceFileReadResponse;
+        try {
+          res = await bridge.invoke<WorkspaceFileReadResponse>("workspaces.files.read", {
+            workspaceId,
+            relativePath,
+            includeMedia: true,
+            includeMediaStream: isLocalRuntime,
+          });
+        } catch (err) {
+          if (isUnrecognizedKeyRpcError(err, LEGACY_WORKSPACE_FILE_READ_KEYS)) {
+            res = await bridge.invoke<WorkspaceFileReadResponse>("workspaces.files.read", {
+              workspaceId,
+              relativePath,
+            });
+          } else {
+            throw err;
+          }
+        }
         if (seq !== readSeqRef.current) return;
         if (detailIdRef.current !== workspaceId || activePathRef.current !== relativePath) return;
         if (preserveEditMode && editorDirtyRef.current) return;
@@ -1056,42 +1064,39 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
 
   const handleReveal = useCallback(
     async (relativePath?: string) => {
-      if (!bridge) return;
+      if (!bridge || !canNativeDesktopOpen) return;
       try {
         await bridge.invoke("workspaces.files.reveal", {
           workspaceId: detail.id,
           ...(relativePath ? { relativePath } : {}),
         });
-        onStatus?.(t("library.files.revealed", "已在文件管理器中定位。"), false);
+        onStatus?.(t("shared.localMedia.revealed", "已在文件管理器中定位。"), false);
       } catch (err) {
         const msg = errorText(err);
         onStatus?.(msg, true);
         toast.push({ tone: "error", text: msg });
       }
     },
-    [bridge, detail.id, onStatus, toast],
+    [bridge, canNativeDesktopOpen, detail.id, onStatus, toast],
   );
 
   const handleOpenDefaultApp = useCallback(
     async (relativePath: string) => {
-      if (!bridge || !canNativeDesktopOpen || !relativePath || openingFile) return;
+      if (!bridge || !canNativeDesktopOpen || !relativePath) return;
       if (fileRootPathRef.current && fileRootPathRef.current !== detailRootPathRef.current) return;
-      setOpeningFile(true);
       try {
         await bridge.invoke("workspaces.files.open", {
           workspaceId: detail.id,
           relativePath,
         });
-        onStatus?.(t("library.files.openedDefaultApp", "已使用系统默认应用打开。"), false);
+        onStatus?.(t("shared.localMedia.openedDefaultApp", "已使用系统默认应用打开。"), false);
       } catch (err) {
         const msg = errorText(err);
         onStatus?.(msg, true);
         toast.push({ tone: "error", text: msg });
-      } finally {
-        if (mountedRef.current) setOpeningFile(false);
       }
     },
-    [bridge, canNativeDesktopOpen, detail.id, onStatus, openingFile, toast],
+    [bridge, canNativeDesktopOpen, detail.id, onStatus, toast],
   );
 
   const handleSave = useCallback(async () => {
@@ -1340,6 +1345,8 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
           depth={depth}
           onlyChanged={onlyChanged}
           batchMode={batchMode}
+          canReveal={canNativeDesktopOpen}
+          isMac={isMac}
           isActive={activePath === entry.relativePath}
           isExpanded={isExpanded}
           checked={checkState.checked}
@@ -1402,65 +1409,55 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   const showRootStatsUnavailable = Boolean(!onlyChanged && !rootStatsPending && rootStatsFailed);
   const totalBytesText =
     rootData?.totalBytes !== undefined ? formatByteSize(rootData.totalBytes, rootData.totalBytesPartial) : "";
-  const roSpec = readonlyLabelSpec(fileData?.readonlyReason, fileData?.kind);
+  const currentFileData = activePath && fileData?.relativePath === activePath ? fileData : null;
+  const roSpec = readonlyLabelSpec(currentFileData?.readonlyReason, currentFileData?.kind);
   const roBadge = roSpec ? t(roSpec[0], roSpec[1]) : null;
   const viewerOpen = Boolean(activePath);
   const activeFileRootMismatch = Boolean(
     fileRootPathRef.current && fileRootPathRef.current !== detail.rootPath,
   );
+  const isSymlinkActive = currentFileData?.readonlyReason === "SYMLINK";
+  const activeTargetPath = currentFileData?.relativePath ?? activePath ?? "";
+  const activeDisplayName = currentFileData?.name || activeTargetPath;
+  const symlinkParentDir = activeTargetPath ? splitEntryPath(activeTargetPath).dirPath || undefined : undefined;
   const canTrashActive =
     !activeDeleted &&
     !activeFileRootMismatch &&
-    !isProtectedWorkspaceFilePath(activePath, fileData?.readonlyReason);
+    !isProtectedWorkspaceFilePath(activePath, currentFileData?.readonlyReason);
   const canOpenActive = Boolean(
     canNativeDesktopOpen &&
-      activePath &&
+      currentFileData &&
       !activeDeleted &&
       !activeFileRootMismatch &&
-      !isProtectedWorkspaceFilePath(activePath, fileData?.readonlyReason) &&
-      fileData?.readonlyReason !== "SYMLINK",
+      !isProtectedWorkspaceFilePath(currentFileData.relativePath, currentFileData.readonlyReason) &&
+      !isSymlinkActive,
   );
-  const openDefaultLabel = openingFile
-    ? t("library.files.opening", "正在打开…")
-    : t("library.files.openDefaultApp", "用系统默认应用打开");
+  const canOfferOpen = canOpenActive && canOfferSystemDefaultOpen(activeDisplayName);
   const revealLabel = isMac
-    ? t("library.files.revealFinder", "在访达中显示")
-    : t("library.files.revealFileManager", "在文件管理器中显示");
+    ? t("shared.localMedia.revealFinder", "在访达中显示")
+    : t("shared.localMedia.revealFileManager", "在文件管理器中显示");
   const activeImageKey =
-    activePath && fileData?.kind === "image"
-      ? `${detail.id}\0${activePath}\0${fileData.imageDataUrl ?? ""}`
+    currentFileData?.kind === "image"
+      ? `${detail.id}\0${currentFileData.relativePath}\0${currentFileData.imageDataUrl ?? ""}`
       : "";
   const imageDecodeError = Boolean(activeImageKey && imageErrorKey === activeImageKey);
+  const showingCardReveal = Boolean(
+    currentFileData &&
+      (isSymlinkActive ||
+        currentFileData.kind === "binary" ||
+        currentFileData.tooLarge ||
+        (currentFileData.kind === "image" &&
+          (currentFileData.imageTooLarge || !currentFileData.imageDataUrl || imageDecodeError))),
+  );
   const fallbackActions =
-    activePath && canOpenActive ? (
-      <>
-        <Button
-          size="small"
-          variant="primary"
-          busy={openingFile}
-          data-workspace-file-action="open-default"
-          onClick={() => void handleOpenDefaultApp(activePath)}
-        >
-          {openDefaultLabel}
-        </Button>
-        <Button
-          size="small"
-          variant="default"
-          data-workspace-file-action="reveal"
-          onClick={() => void handleReveal(activePath)}
-        >
-          {revealLabel}
-        </Button>
-      </>
-    ) : activePath && canNativeDesktopOpen ? (
-      <Button
-        size="small"
-        variant="primary"
-        data-workspace-file-action="reveal"
-        onClick={() => void handleReveal(activePath)}
-      >
-        {revealLabel}
-      </Button>
+    canNativeDesktopOpen && currentFileData ? (
+      <LocalFileFallbackActions
+        fileName={activeDisplayName}
+        onOpenDefaultApp={
+          canOpenActive ? () => handleOpenDefaultApp(currentFileData.relativePath) : undefined
+        }
+        onRevealInFolder={() => handleReveal(currentFileData.relativePath)}
+      />
     ) : undefined;
 
   const effectiveSelectedCount = selectionIndex.effectivePaths.length;
@@ -1517,9 +1514,11 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
             </Button>
           )}
 
-          <Button size="small" variant="quiet" onClick={() => void handleReveal()}>
-            {t("library.files.revealRoot", "在访达显示")}
-          </Button>
+          {canNativeDesktopOpen && (
+            <Button size="small" variant="quiet" onClick={() => void handleReveal()}>
+              {revealLabel}
+            </Button>
+          )}
 
           <Button
             size="small"
@@ -1746,10 +1745,18 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                     className="library-files-mobile-back"
                     onClick={() =>
                       guardEditorThen(() => {
+                        readSeqRef.current += 1;
+                        activePathRef.current = null;
+                        activeDeletedRef.current = false;
+                        fileDataRef.current = null;
+                        fileRootPathRef.current = null;
                         setActivePath(null);
                         setActiveDeleted(false);
                         setFileData(null);
+                        setFileError(null);
+                        setFileLoading(false);
                         setEditMode(false);
+                        setEditDraft("");
                       })
                     }
                   >
@@ -1763,10 +1770,10 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                 </div>
 
                 <div className="library-files-viewer-meta">
-                  {fileData && (
+                  {currentFileData && (
                     <>
-                      <span className="sp-mono">{formatByteSize(fileData.size) || "0 B"}</span>
-                      {fileData.mtime && <span>{shortTime(fileData.mtime)}</span>}
+                      <span className="sp-mono">{formatByteSize(currentFileData.size) || "0 B"}</span>
+                      {currentFileData.mtime && <span>{shortTime(currentFileData.mtime)}</span>}
                     </>
                   )}
                   {activeDeleted && <StatusBadge tone="error">D</StatusBadge>}
@@ -1836,19 +1843,21 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                     </>
                   )}
 
-                  <Button
-                    size="small"
-                    variant="quiet"
-                    disabled={activeDeleted}
-                    title={
-                      activeDeleted
-                        ? t("library.files.deletedDisabled", "该文件已在工作区删除（Git 待提交删除）")
-                        : undefined
-                    }
-                    onClick={() => void handleReveal(activePath)}
-                  >
-                    {t("library.files.revealRoot", "在访达显示")}
-                  </Button>
+                  {canNativeDesktopOpen && !showingCardReveal && (
+                    <Button
+                      size="small"
+                      variant="quiet"
+                      disabled={activeDeleted}
+                      title={
+                        activeDeleted
+                          ? t("library.files.deletedDisabled", "该文件已在工作区删除（Git 待提交删除）")
+                          : undefined
+                      }
+                      onClick={() => void handleReveal(activeTargetPath)}
+                    >
+                      {revealLabel}
+                    </Button>
+                  )}
 
                   <Button
                     size="small"
@@ -1882,7 +1891,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                       "该文件已在工作区删除（Git 待提交删除），磁盘上已不存在，无法预览、定位或移入废纸篓。",
                     )}
                   />
-                ) : fileLoading && !fileData ? (
+                ) : fileLoading && !currentFileData ? (
                   <div className="library-files-placeholder">
                     <span className="sp-meta">{t("library.files.reading", "正在读取文件…")}</span>
                   </div>
@@ -1893,122 +1902,144 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                     overrides={libraryErrorOverrides()}
                     onRetry={activePath ? () => void openFile(detail.id, activePath) : undefined}
                   />
-                ) : !fileData ? null : fileData.readonlyReason === "SYMLINK" ? (
+                ) : !currentFileData ? null : isSymlinkActive ? (
                   <EmptyState
                     center
                     title={t("library.files.symlinkTitle", "符号链接不跟随预览")}
                     text={t(
                       "library.files.symlinkText",
-                      "为防止越界读取工作区外文件，符号链接暂不支持在线预览或编辑，可在访达中定位查看。",
+                      "为防止越界读取工作区外文件，符号链接暂不支持在线预览或编辑，可在文件管理器中打开所在目录查看。",
                     )}
                     actions={
                       canNativeDesktopOpen ? (
-                        <Button
-                          size="small"
-                          variant="primary"
-                          data-workspace-file-action="reveal"
-                          onClick={() => void handleReveal(activePath)}
-                        >
-                          {revealLabel}
-                        </Button>
+                        <LocalFileFallbackActions
+                          revealParentFolder
+                          onRevealInFolder={() => handleReveal(symlinkParentDir)}
+                        />
                       ) : undefined
                     }
                   />
-                ) : fileData.kind === "video" || fileData.kind === "audio" ? (
+                ) : currentFileData.kind === "video" || currentFileData.kind === "audio" ? (
                   <LocalMediaPlayer
-                    kind={fileData.kind}
-                    src={isLocalRuntime ? fileData.mediaStreamUrl : undefined}
-                    mimeType={fileData.mediaMimeType}
-                    fileName={fileData.name || activePath}
-                    fileSize={fileData.size}
+                    kind={currentFileData.kind}
+                    src={isLocalRuntime ? currentFileData.mediaStreamUrl : undefined}
+                    mimeType={currentFileData.mediaMimeType}
+                    fileName={activeDisplayName}
                     unavailableReason={
-                      !isLocalRuntime ? "remote" : !fileData.mediaStreamUrl ? "unsupported" : undefined
+                      !isLocalRuntime ? "remote" : !currentFileData.mediaStreamUrl ? "unsupported" : undefined
                     }
-                    onOpenDefaultApp={canOpenActive ? () => handleOpenDefaultApp(activePath) : undefined}
-                    onRevealInFolder={canNativeDesktopOpen ? () => handleReveal(activePath) : undefined}
+                    onOpenDefaultApp={
+                      canOpenActive ? () => handleOpenDefaultApp(currentFileData.relativePath) : undefined
+                    }
+                    onRevealInFolder={
+                      canNativeDesktopOpen ? () => handleReveal(currentFileData.relativePath) : undefined
+                    }
                   />
-                ) : fileData.kind === "binary" ? (
+                ) : currentFileData.kind === "binary" ? (
                   <EmptyState
                     center
-                    title={t("library.files.binaryTitle", "二进制文件暂不支持文本预览")}
+                    title={t("library.files.binaryTitle", "二进制文件暂不支持预览")}
                     text={
-                      canNativeDesktopOpen
+                      canOfferOpen
                         ? t(
-                            "library.files.binaryText",
-                            "文件大小 {size}，可在系统文件管理器中用默认应用打开。",
-                            { size: formatByteSize(fileData.size) || "0 B" },
+                            "shared.localMedia.binaryFallbackText",
+                            "大小为 {size}，可使用系统默认应用打开或在文件管理器中查看。",
+                            { size: formatByteSize(currentFileData.size) || "0 B" },
                           )
-                        : t(
-                            "library.files.remoteFallbackText",
-                            "文件大小 {size}。当前为远端或网页环境，暂不支持直接调用本机默认应用打开。",
-                            { size: formatByteSize(fileData.size) || "0 B" },
-                          )
+                        : canNativeDesktopOpen
+                          ? t(
+                              "shared.localMedia.binaryUnsafeFallbackText",
+                              "大小为 {size}。出于安全保护，此类文件不支持直接用系统默认应用打开，可在文件管理器中定位查看。",
+                              { size: formatByteSize(currentFileData.size) || "0 B" },
+                            )
+                          : t(
+                              "shared.localMedia.remoteFallbackText",
+                              "大小为 {size}。当前为远端或网页环境，暂不支持直接调用本机应用打开。",
+                              { size: formatByteSize(currentFileData.size) || "0 B" },
+                            )
                     }
                     actions={fallbackActions}
                   />
-                ) : fileData.kind === "image" ? (
-                  fileData.imageTooLarge || !fileData.imageDataUrl ? (
+                ) : currentFileData.kind === "image" ? (
+                  currentFileData.imageTooLarge || !currentFileData.imageDataUrl ? (
                     <EmptyState
                       center
-                      title={t("library.files.imageTooLargeTitle", "图片超过 10 MiB 预览上限")}
+                      title={t("library.files.imageTooLargeTitle", "图片超过 10 MB 预览上限")}
                       text={
-                        canNativeDesktopOpen
+                        canOfferOpen
                           ? t(
-                              "library.files.binaryText",
-                              "文件大小 {size}，可在系统文件管理器中用默认应用打开。",
-                              { size: formatByteSize(fileData.size) || "0 B" },
+                              "shared.localMedia.binaryFallbackText",
+                              "大小为 {size}，可使用系统默认应用打开或在文件管理器中查看。",
+                              { size: formatByteSize(currentFileData.size) || "0 B" },
                             )
-                          : t(
-                              "library.files.remoteFallbackText",
-                              "文件大小 {size}。当前为远端或网页环境，暂不支持直接调用本机默认应用打开。",
-                              { size: formatByteSize(fileData.size) || "0 B" },
-                            )
+                          : canNativeDesktopOpen
+                            ? t(
+                                "shared.localMedia.binaryUnsafeFallbackText",
+                                "大小为 {size}。出于安全保护，此类文件不支持直接用系统默认应用打开，可在文件管理器中定位查看。",
+                                { size: formatByteSize(currentFileData.size) || "0 B" },
+                              )
+                            : t(
+                                "shared.localMedia.remoteFallbackText",
+                                "大小为 {size}。当前为远端或网页环境，暂不支持直接调用本机应用打开。",
+                                { size: formatByteSize(currentFileData.size) || "0 B" },
+                              )
                       }
                       actions={fallbackActions}
                     />
                   ) : imageDecodeError ? (
                     <EmptyState
                       center
-                      title={t("library.files.imageDecodeErrorTitle", "图片无法渲染")}
+                      title={t("shared.localMedia.imageDecodeErrorTitle", "图片无法渲染")}
                       text={
-                        canNativeDesktopOpen
+                        canOfferOpen
                           ? t(
-                              "library.files.imageDecodeErrorText",
+                              "shared.localMedia.imageDecodeErrorText",
                               "该图片可能已损坏，可尝试使用系统默认应用打开或在文件管理器中查看。",
                             )
-                          : t(
-                              "library.files.imageDecodeErrorRemoteText",
-                              "该图片可能已损坏；当前为远端或网页环境，暂不支持调用本机应用打开。",
-                            )
+                          : canNativeDesktopOpen
+                            ? t(
+                                "shared.localMedia.imageDecodeErrorNoOpenText",
+                                "该图片可能已损坏，可在文件管理器中定位查看。",
+                              )
+                            : t(
+                                "shared.localMedia.imageDecodeErrorRemoteText",
+                                "该图片可能已损坏；当前为远端或网页环境，暂不支持调用本机应用打开。",
+                              )
                       }
                       actions={fallbackActions}
                     />
                   ) : (
                     <div className="library-files-image-stage">
                       <img
-                        src={fileData.imageDataUrl}
-                        alt={fileData.name}
+                        src={currentFileData.imageDataUrl}
+                        alt={currentFileData.name}
                         className="library-files-image"
                         onError={() => setImageErrorKey(activeImageKey)}
                       />
                     </div>
                   )
-                ) : fileData.tooLarge ? (
+                ) : currentFileData.tooLarge ? (
                   <EmptyState
                     center
-                    title={t("library.files.tooLargeTitle", "文件过大，暂不内嵌展开")}
+                    title={t("library.files.tooLargeTitle", "文件超过 512 KB，暂不内嵌展开")}
                     text={
-                      canNativeDesktopOpen
+                      canOfferOpen
                         ? t(
-                            "library.files.tooLargeText",
-                            "该文件大小为 {size}（超过 512 KiB 限制），建议在系统文件管理器或专业编辑器中打开。",
-                            { size: formatByteSize(fileData.size) || "0 B" },
+                            "shared.localMedia.binaryFallbackText",
+                            "大小为 {size}，可使用系统默认应用打开或在文件管理器中查看。",
+                            { size: formatByteSize(currentFileData.size) || "0 B" },
                           )
-                        : t(
-                            "library.files.remoteFallbackText",
-                            "文件大小 {size}。当前为远端或网页环境，暂不支持直接调用本机默认应用打开。",
-                            { size: formatByteSize(fileData.size) || "0 B" },
-                          )
+                        : canNativeDesktopOpen
+                          ? t(
+                              "shared.localMedia.binaryUnsafeFallbackText",
+                              "大小为 {size}。出于安全保护，此类文件不支持直接用系统默认应用打开，可在文件管理器中定位查看。",
+                              { size: formatByteSize(currentFileData.size) || "0 B" },
+                            )
+                          : t(
+                              "shared.localMedia.remoteFallbackText",
+                              "大小为 {size}。当前为远端或网页环境，暂不支持直接调用本机应用打开。",
+                              { size: formatByteSize(currentFileData.size) || "0 B" },
+                            )
                     }
                     actions={fallbackActions}
                   />
@@ -2021,13 +2052,13 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                     aria-label={activePath}
                     onChange={(e) => setEditDraft(e.target.value)}
                   />
-                ) : !(fileData.content ?? "") ? (
+                ) : !(currentFileData.content ?? "") ? (
                   <span className="sp-meta">{t("library.files.emptyFile", "（空文件）")}</span>
-                ) : fileData.isMarkdown ? (
-                  <MarkdownContent text={fileData.content ?? ""} variant="doc" />
+                ) : currentFileData.isMarkdown ? (
+                  <MarkdownContent text={currentFileData.content ?? ""} variant="doc" />
                 ) : (
                   <pre className="library-files-code sp-mono">
-                    <code>{fileData.content}</code>
+                    <code>{currentFileData.content}</code>
                   </pre>
                 )}
               </div>

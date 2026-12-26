@@ -71,7 +71,7 @@ function TriStateCheckbox({
 export interface WorkspaceFileRowActions {
   select: (entry: WorkspaceFileEntry) => void;
   toggleCheck: (relativePath: string, checked: boolean) => void;
-  reveal: (relativePath: string) => void;
+  reveal: (relativePath?: string) => void;
   trash: (paths: string[]) => void;
 }
 
@@ -80,6 +80,8 @@ interface WorkspaceFileRowProps {
   depth: number;
   onlyChanged: boolean;
   batchMode: boolean;
+  canReveal: boolean;
+  isMac: boolean;
   isActive: boolean;
   isExpanded: boolean;
   checked: boolean;
@@ -99,6 +101,8 @@ export const WorkspaceFileRow = memo(function WorkspaceFileRow({
   depth,
   onlyChanged,
   batchMode,
+  canReveal,
+  isMac,
   isActive,
   isExpanded,
   checked,
@@ -249,20 +253,42 @@ export const WorkspaceFileRow = memo(function WorkspaceFileRow({
 
       {!batchMode && (
         <span className="library-file-row-actions">
-          <button
-            type="button"
-            className="library-file-icon-btn"
-            disabled={isDeleted}
-            title={
-              isDeleted
-                ? t("library.files.deletedDisabled", "该文件已在工作区删除（Git 待提交删除）")
-                : t("library.files.revealItem", "在访达中显示")
-            }
-            aria-label={`${t("library.files.revealItem", "在访达中显示")} ${entry.name}`}
-            onClick={() => actions.current?.reveal(entry.relativePath)}
-          >
-            <svg className="icon"><use href="#i-external" /></svg>
-          </button>
+          {canReveal && (
+            <button
+              type="button"
+              className="library-file-icon-btn"
+              disabled={isDeleted}
+              title={
+                isDeleted
+                  ? t("library.files.deletedDisabled", "该文件已在工作区删除（Git 待提交删除）")
+                  : entry.kind === "symlink"
+                    ? isMac
+                      ? t("shared.localMedia.revealParentFinder", "在访达中打开所在目录")
+                      : t("shared.localMedia.revealParentFileManager", "在文件管理器中打开所在目录")
+                    : isMac
+                      ? t("shared.localMedia.revealFinder", "在访达中显示")
+                      : t("shared.localMedia.revealFileManager", "在文件管理器中显示")
+              }
+              aria-label={`${
+                entry.kind === "symlink"
+                  ? isMac
+                    ? t("shared.localMedia.revealParentFinder", "在访达中打开所在目录")
+                    : t("shared.localMedia.revealParentFileManager", "在文件管理器中打开所在目录")
+                  : isMac
+                    ? t("shared.localMedia.revealFinder", "在访达中显示")
+                    : t("shared.localMedia.revealFileManager", "在文件管理器中显示")
+              } ${entry.name}`}
+              onClick={() =>
+                actions.current?.reveal(
+                  entry.kind === "symlink"
+                    ? splitEntryPath(entry.relativePath).dirPath || undefined
+                    : entry.relativePath,
+                )
+              }
+            >
+              <svg className="icon"><use href="#i-external" /></svg>
+            </button>
+          )}
           <button
             type="button"
             className="library-file-icon-btn is-danger"
