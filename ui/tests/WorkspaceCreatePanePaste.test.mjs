@@ -227,8 +227,8 @@ async function flush() {
   for (let i = 0; i < 6; i++) await Promise.resolve();
 }
 
-test("F-12 (library-of-ai): pasting target path without pressing Enter submits target after inspectTargets, and handles error/blank/existing anti-cases", async (t) => {
-  const tmpRoot = await mkdtemp(join(tmpdir(), "lib-f12-"));
+async function setupWorkspaceCreateHarness(t) {
+  const tmpRoot = await mkdtemp(join(tmpdir(), "lib-ws-create-"));
   const realDir = await realpath(tmpRoot);
   t.after(() => rm(tmpRoot, { recursive: true, force: true }));
 
@@ -271,7 +271,7 @@ test("F-12 (library-of-ai): pasting target path without pressing Enter submits t
   const { React, act, createRoot, PaperToastProvider, UiBridgeProvider, WorkspaceCreatePane } = require(outfile);
   const { document } = installMinimalDom(t);
 
-  async function renderPane(calls, { onInspect } = {}) {
+  async function renderPane(calls, { onInspect, chooseDirectory } = {}) {
     const container = document.createElement("div");
     document.body.appendChild(container);
     const bridge = {
@@ -281,6 +281,7 @@ test("F-12 (library-of-ai): pasting target path without pressing Enter submits t
       getPreferences: async () => ({ locale: "zh-CN", theme: "day", density: "compact", motion: "reduced", sound: false }),
       onPreferencesChange: () => () => {},
       onEvent: () => () => {},
+      ...(chooseDirectory ? { chooseDirectory } : {}),
       invoke: async (method, params) => {
         calls.push({ method, params });
         if (method === "workspaces.inspectTargets") {
@@ -296,7 +297,7 @@ test("F-12 (library-of-ai): pasting target path without pressing Enter submits t
           return {
             normalizedTargets: paths.map((p) => ({
               sourcePath: p,
-              suggestedName: "real-repo",
+              suggestedName: p.split("/").pop() || "real-repo",
               isGitRepo: true,
               relation: "standalone",
             })),
@@ -305,7 +306,7 @@ test("F-12 (library-of-ai): pasting target path without pressing Enter submits t
           };
         }
         if (method === "workspaces.create") {
-          return { id: "ws-created", rootPath: join(realDir, "ws-created") };
+          return { id: "ws-created", rootPath: join(params.storageParentDir ?? realDir, "ws-created") };
         }
         if (method === "workspaces.registerExisting") {
           return { id: "ws-existing", rootPath: params.rootPath };
@@ -346,6 +347,12 @@ test("F-12 (library-of-ai): pasting target path without pressing Enter submits t
       },
     };
   }
+
+  return { realDir, act, renderPane };
+}
+
+test("F-12 (library-of-ai): pasting target path without pressing Enter submits target after inspectTargets, and handles error/blank/existing anti-cases", async (t) => {
+  const { realDir, act, renderPane } = await setupWorkspaceCreateHarness(t);
 
   // Case 1 (Original bug): Paste real path without pressing Enter, enter name, click "创建工作区"
   {
@@ -527,104 +534,41 @@ test("F-12 (library-of-ai): pasting target path without pressing Enter submits t
       releaseInspect?.();
     }
   }
+});
 
-  // F-03: removing last in-place target must atomically reset targetMode to isolated-copy and preserve storageParentDir
+test("F-03 (library-of-ai): removing last in-place target resets targetMode to isolated-copy while preserving storageParentDir", async (t) => {
+  const { realDir, act, renderPane } = await setupWorkspaceCreateHarness(t);
+  const dirA = join(realDir, "repo-a");
+  const dirB = join(realDir, "repo-b");
+  const customStorage = join(realDir, "custom-storage");
+
+  // Case 1: Set custom storageParentDir, add dirA, switch to in-place, remove dirA, paste dirB without Enter and submit
   {
-    const dirA = join(realDir, "repo-a");
-    const dirB = join(realDir, "repo-b");
-    const customStorage = join(realDir, "custom-storage");
     const calls = [];
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const bridge = {
-      pluginId: "hikoo.library-of-ai",
-      homeDir: realDir,
-      platform: process.platform,
-      getPreferences: async () => ({ locale: "zh-CN", theme: "day", density: "compact", motion: "reduced", sound: false }),
-      onPreferencesChange: () => () => {},
-      onEvent: () => () => {},
-      chooseDirectory: async () => customStorage,
-      invoke: async (method, params) => {
-        calls.push({ method, params });
-        if (method === "workspaces.inspectTargets") {
-          return {
-            normalizedTargets: (params.paths ?? []).map((p) => ({
-              sourcePath: p,
-              suggestedName: p.split("/").pop() || "repo",
-              isGitRepo: true,
-              relation: "standalone",
-            })),
-            warnings: [],
-            errors: [],
-          };
-        }
-        if (method === "workspaces.create") {
-          return { id: "ws-f03", rootPath: join(customStorage, "ws-f03") };
-        }
-        return {};
-      },
-    };
-    const root = createRoot(container);
+    const pane = await renderPane(calls, { chooseDirectory: async () => customStorage });
     try {
-      await act(async () => {
-        root.render(
-          React.createElement(
-            UiBridgeProvider,
-            { bridge, scrollbars: "native" },
-            React.createElement(
-              PaperToastProvider,
-              null,
-              React.createElement(WorkspaceCreatePane, {
-                existingWorkspaceIds: new Set(),
-                existingRootPaths: [],
-                allUserTags: [],
-                onCancel: () => {},
-                onDirtyChange: () => {},
-                onPreviewChange: () => {},
-                onCreated: () => {},
-              }),
-            ),
-          ),
-        );
-        await flush();
-      });
-
-      // Set custom storageParentDir, add dirA, switch to in-place, remove dirA, then paste dirB without Enter and submit
-      const changeStorageBtn = container.findAll((el) => el.getAttribute("data-action") === "change-workspace-storage")[0];
+      const changeStorageBtn = pane.container.findAll((el) => el.getAttribute("data-action") === "change-workspace-storage")[0];
       assert.ok(changeStorageBtn);
-      await act(async () => {
-        click(changeStorageBtn);
-        await flush();
-      });
-      const targetInput = container.findAll((el) => el.className.includes("sp-wstargets-add-input"))[0];
-      const addBtn = container.findAll((el) => el.getAttribute("data-action") === "add-workspace-target")[0];
-      await act(async () => { setInput(targetInput, dirA); });
-      await act(async () => {
-        click(addBtn);
-        await flush();
-      });
-      const inPlaceBtn = container.findAll((el) => el.getAttribute("data-ws-target-mode") === "in-place")[0];
-      assert.ok(inPlaceBtn);
-      await act(async () => {
-        click(inPlaceBtn);
-        await flush();
-      });
-      const removeBtn = container.findAll((el) => el.className.includes("sp-wstargets-remove"))[0];
-      assert.ok(removeBtn);
-      await act(async () => {
-        click(removeBtn);
-        await flush();
-      });
+      await act(async () => { click(changeStorageBtn); await flush(); });
 
-      // Paste dirB without pressing Enter and submit directly -> must use isolated-copy + preserved customStorage
+      const targetInput = pane.container.findAll((el) => el.className.includes("sp-wstargets-add-input"))[0];
+      const addBtn = pane.container.findAll((el) => el.getAttribute("data-action") === "add-workspace-target")[0];
+      await act(async () => { setInput(targetInput, dirA); });
+      await act(async () => { click(addBtn); await flush(); });
+
+      const inPlaceBtn = pane.container.findAll((el) => el.getAttribute("data-ws-target-mode") === "in-place")[0];
+      assert.ok(inPlaceBtn);
+      await act(async () => { click(inPlaceBtn); await flush(); });
+
+      const removeBtn = pane.container.findAll((el) => el.className.includes("sp-wstargets-remove"))[0];
+      assert.ok(removeBtn);
+      await act(async () => { click(removeBtn); await flush(); });
+
       await act(async () => { pasteInput(targetInput, dirB); });
-      const nameInput = container.findAll((el) => el.tagName === "INPUT" && el.name === "name")[0];
+      const nameInput = pane.container.findAll((el) => el.tagName === "INPUT" && el.name === "name")[0];
       await act(async () => { setInput(nameInput, "Repo B Clean"); });
-      const saveBtn = container.findAll((el) => el.tagName === "BUTTON" && el.textContent.includes("创建工作区"))[0];
-      await act(async () => {
-        click(saveBtn);
-        await flush();
-      });
+      const saveBtn = pane.container.findAll((el) => el.tagName === "BUTTON" && el.textContent.includes("创建工作区"))[0];
+      await act(async () => { click(saveBtn); await flush(); });
 
       const inspectCalls = calls.filter((c) => c.method === "workspaces.inspectTargets");
       const createCalls = calls.filter((c) => c.method === "workspaces.create");
@@ -635,87 +579,36 @@ test("F-12 (library-of-ai): pasting target path without pressing Enter submits t
       assert.equal(createCalls[0].params.storageParentDir, customStorage);
       assert.deepEqual(createCalls[0].params.targets, [{ sourcePath: dirB }]);
     } finally {
-      await act(async () => { root.unmount(); });
-      document.body.removeChild(container);
+      await pane.unmount();
     }
+  }
 
-    // Regression: explicitly adding dirB and choosing in-place still submits in-place without storageParentDir
-    const calls2 = [];
-    const container2 = document.createElement("div");
-    document.body.appendChild(container2);
-    const bridge2 = {
-      ...bridge,
-      invoke: async (method, params) => {
-        calls2.push({ method, params });
-        if (method === "workspaces.inspectTargets") {
-          return {
-            normalizedTargets: (params.paths ?? []).map((p) => ({
-              sourcePath: p,
-              suggestedName: p.split("/").pop() || "repo",
-              isGitRepo: true,
-              relation: "standalone",
-            })),
-            warnings: [],
-            errors: [],
-          };
-        }
-        if (method === "workspaces.create") {
-          return { id: "ws-f03-inplace", rootPath: dirB };
-        }
-        return {};
-      },
-    };
-    const root2 = createRoot(container2);
+  // Case 2 (Regression): Explicitly adding dirB and choosing in-place still submits in-place without storageParentDir
+  {
+    const calls = [];
+    const pane = await renderPane(calls, { chooseDirectory: async () => customStorage });
     try {
-      await act(async () => {
-        root2.render(
-          React.createElement(
-            UiBridgeProvider,
-            { bridge: bridge2, scrollbars: "native" },
-            React.createElement(
-              PaperToastProvider,
-              null,
-              React.createElement(WorkspaceCreatePane, {
-                existingWorkspaceIds: new Set(),
-                existingRootPaths: [],
-                allUserTags: [],
-                onCancel: () => {},
-                onDirtyChange: () => {},
-                onPreviewChange: () => {},
-                onCreated: () => {},
-              }),
-            ),
-          ),
-        );
-        await flush();
-      });
-      const targetInput2 = container2.findAll((el) => el.className.includes("sp-wstargets-add-input"))[0];
-      const addBtn2 = container2.findAll((el) => el.getAttribute("data-action") === "add-workspace-target")[0];
-      await act(async () => { setInput(targetInput2, dirB); });
-      await act(async () => {
-        click(addBtn2);
-        await flush();
-      });
-      const inPlaceBtn2 = container2.findAll((el) => el.getAttribute("data-ws-target-mode") === "in-place")[0];
-      await act(async () => {
-        click(inPlaceBtn2);
-        await flush();
-      });
-      const nameInput2 = container2.findAll((el) => el.tagName === "INPUT" && el.name === "name")[0];
-      await act(async () => { setInput(nameInput2, "Repo B InPlace"); });
-      const saveBtn2 = container2.findAll((el) => el.tagName === "BUTTON" && el.textContent.includes("创建工作区"))[0];
-      await act(async () => {
-        click(saveBtn2);
-        await flush();
-      });
-      const createCalls2 = calls2.filter((c) => c.method === "workspaces.create");
-      assert.equal(createCalls2.length, 1);
-      assert.equal(createCalls2[0].params.targetMode, "in-place");
-      assert.equal(createCalls2[0].params.storageParentDir, undefined);
-      assert.deepEqual(createCalls2[0].params.targets, [{ sourcePath: dirB }]);
+      const targetInput = pane.container.findAll((el) => el.className.includes("sp-wstargets-add-input"))[0];
+      const addBtn = pane.container.findAll((el) => el.getAttribute("data-action") === "add-workspace-target")[0];
+      await act(async () => { setInput(targetInput, dirB); });
+      await act(async () => { click(addBtn); await flush(); });
+
+      const inPlaceBtn = pane.container.findAll((el) => el.getAttribute("data-ws-target-mode") === "in-place")[0];
+      assert.ok(inPlaceBtn);
+      await act(async () => { click(inPlaceBtn); await flush(); });
+
+      const nameInput = pane.container.findAll((el) => el.tagName === "INPUT" && el.name === "name")[0];
+      await act(async () => { setInput(nameInput, "Repo B InPlace"); });
+      const saveBtn = pane.container.findAll((el) => el.tagName === "BUTTON" && el.textContent.includes("创建工作区"))[0];
+      await act(async () => { click(saveBtn); await flush(); });
+
+      const createCalls = calls.filter((c) => c.method === "workspaces.create");
+      assert.equal(createCalls.length, 1);
+      assert.equal(createCalls[0].params.targetMode, "in-place");
+      assert.equal(createCalls[0].params.storageParentDir, undefined);
+      assert.deepEqual(createCalls[0].params.targets, [{ sourcePath: dirB }]);
     } finally {
-      await act(async () => { root2.unmount(); });
-      document.body.removeChild(container2);
+      await pane.unmount();
     }
   }
 });
