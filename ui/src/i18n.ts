@@ -47,6 +47,7 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.action.removeWorktree": { "zh-CN": "移除工作树", en: "Remove Worktree" },
   "library.action.removeInvalid": { "zh-CN": "移除失效登记", en: "Remove Stale Entry" },
   "library.action.unregisterOnly": { "zh-CN": "仅取消登记…", en: "Unregister Only…" },
+  "library.action.moreWorkspaceActions": { "zh-CN": "更多工作区操作", en: "More workspace actions" },
   "library.action.cleanup": { "zh-CN": "清理工作区…", en: "Clean Workspace…" },
   "library.action.checkCleanup": { "zh-CN": "核对清理", en: "Check Cleanup" },
   "library.action.resetFilter": { "zh-CN": "重置筛选", en: "Reset Filters" },

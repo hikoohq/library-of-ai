@@ -8,6 +8,7 @@ import {
 } from "@hikoo-core/ai-law-contracts";
 import type { WorkspaceCowPolicy } from "@hikoo-core/ai-scroll-spec";
 import {
+  ActionMenu,
   ActionableErrorNotice,
   AdvancedSection,
   Button,
@@ -36,6 +37,7 @@ import {
   useUiEvent,
   useUiLocale,
   validateHikooIdInput,
+  type ActionMenuItem,
   type AdvancedSummaryItem,
   type PageSaveBarDirtySection,
   type PageSaveValidationIssue,
@@ -1146,6 +1148,29 @@ export function WorkspaceDetail({
   })();
 
   const panelClass = `spc-panel library-detail-cards${justCreated ? " spc-unlock-enter" : ""}`;
+  const workspaceMoreItems: ActionMenuItem[] = [
+    {
+      id: "unregister",
+      label: t("library.action.unregisterOnly", "仅取消登记…"),
+      icon: (
+        <svg className="icon" aria-hidden="true">
+          <use href="#i-trash" />
+        </svg>
+      ),
+      danger: true,
+      disabled: Boolean(detail.group),
+      description: detail.group
+        ? t(
+            "library.cleanup.unregisterBoundHint",
+            "当前工作区绑定了项目组，请先在项目组中解绑后再取消登记。",
+          )
+        : undefined,
+      onSelect: () => {
+        if (detail.group) return;
+        onUnregister({ id: detail.id, name: detail.name, rootMissing: false });
+      },
+    },
+  ];
 
   return (
     <div className="sp-inspector library-workspace-detail" key={detail.id}>
@@ -1213,6 +1238,10 @@ export function WorkspaceDetail({
                 >
                   {t("library.action.launchIdentity", "启动身份…")}
                 </Button>
+                <ActionMenu
+                  ariaLabel={t("library.action.moreWorkspaceActions", "更多工作区操作")}
+                  items={workspaceMoreItems}
+                />
               </>
             )}
           </>
