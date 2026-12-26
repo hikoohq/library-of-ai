@@ -645,6 +645,8 @@ const CODE_ERROR_KEYS: Record<string, [string, string]> = {
   READONLY_PATH: ["library.err.readonlyPath", "该路径为系统或只读目录，禁止在线修改。"],
   TRASH_UNAVAILABLE: ["library.err.trashUnavailable", "当前环境无法调用系统废纸篓，未删除任何文件；请通过桌面端运行或在访达中手动删除。"],
   REVEAL_UNAVAILABLE: ["library.err.revealUnavailable", "当前环境暂不支持在文件管理器中打开该路径。"],
+  OPEN_PATH_UNAVAILABLE: ["library.err.openPathUnavailable", "当前环境暂不支持调用系统默认应用打开该文件，请在文件管理器中手动查看。"],
+  UNSAFE_OPEN_BLOCKED: ["library.err.unsafeOpenBlocked", "出于安全保护，禁止直接用系统默认应用打开可执行程序、脚本或无后缀文件，请在文件管理器中查看。"],
   CLEANUP_PLAN_CHANGED: ["library.err.cleanupPlanChanged", "工作区文件或 Git 状态已变化，已重新盘点，请核对后再试。"],
   GIT_DIRTY_CONFIRM_REQUIRED: ["library.err.gitDirtyConfirm", "所选目录包含未提交改动或未推送提交，需确认风险后再移入废纸篓。"],
 };

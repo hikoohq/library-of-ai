@@ -26,6 +26,7 @@
 @import "@hikoo-core/ai-weaver-ui/styles/config-card.css";
 @import "@hikoo-core/ai-weaver-ui/styles/declutter-primitives.css";
 @import "@hikoo-core/ai-weaver-ui/styles/workspace-services.css";
+@import "@hikoo-core/ai-weaver-ui/styles/local-media.css";
 @import "@hikoo-core/ai-weaver-ui/styles/responsive.css";
 @import "./styles/library-ux17.css";
 @import "./styles/library-subtabs.css";

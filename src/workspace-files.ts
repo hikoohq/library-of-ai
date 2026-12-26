@@ -4,9 +4,11 @@ import { access, lstat, mkdir, open, realpath, rename, unlink } from 'node:fs/pr
 import { basename, dirname, extname, join, posix } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { TextDecoder } from 'node:util';
-import { DETAIL_CODES, alreadyExists, failedPrecondition, forbidden, invalidArgument, isVortexError, notFound, notSupported } from '@hikoo-core/ai-law-contracts';
+import { DETAIL_CODES, LOCAL_MEDIA_HEADER_BYTES, alreadyExists, detectLocalMediaFormat, failedPrecondition, forbidden, invalidArgument,
+  isSupportedLocalMediaExtension, isVortexError, notFound, notSupported, type LocalMediaStreamResponse } from '@hikoo-core/ai-law-contracts';
 import { acquireWorkspaceArtifactLock, inspectWorkspacePath, verifyWorkspacePath, workspaceRelativePath } from '@hikoo-core/ai-scroll-spec';
-import type { WorkspaceDirtyGitConfirmation, WorkspaceFileCreateInput, WorkspaceFileCreateResponse, WorkspaceFileEntry, WorkspaceFileReadInput, WorkspaceFileReadResponse, WorkspaceFileRevealInput,
+import type { WorkspaceDirtyGitConfirmation, WorkspaceFileCreateInput, WorkspaceFileCreateResponse, WorkspaceFileEntry,
+  WorkspaceFileOpenInput, WorkspaceFileOpenResponse, WorkspaceFileReadInput, WorkspaceFileReadResponse, WorkspaceFileRevealInput,
   WorkspaceFileRevealResponse, WorkspaceFilesListInput, WorkspaceFilesListResponse, WorkspaceFilesTrashInput, WorkspaceFilesTrashResponse,
   WorkspaceFileWriteInput, WorkspaceFileWriteResponse } from './contract.js';
 import { blockedTrash, cleanupActivity, collapsePaths, incompleteScanBlocker, moveWorkspaceItem, pruneWorkspaceMetadata,
@@ -161,7 +163,7 @@ export class WorkspaceFiles {
       entries, repos: repos.map(repo => repo.summary), truncated };
   }
 
-  async read({ workspaceId, relativePath: supplied }: WorkspaceFileReadInput): Promise<WorkspaceFileReadResponse> {
+  async read({ workspaceId, relativePath: supplied, includeMedia, includeMediaStream }: WorkspaceFileReadInput): Promise<WorkspaceFileReadResponse> {
     const scope = await workspaceFileScope(this.service, workspaceId);
     const relativePath = workspaceRelativePath(supplied);
     const prefix = posix.dirname(relativePath);
@@ -172,6 +174,21 @@ export class WorkspaceFiles {
     if (link?.isSymbolicLink()) return { relativePath, name: basename(path), kind: 'binary', size: link.size,
       mtime: mtime(link), editable: false, readonlyReason: 'SYMLINK' };
     const target = await inspectWorkspacePath(scope.root, relativePath);
+    if (isSupportedLocalMediaExtension(target.path)) {
+      const { bytes, info } = await readRegular(target, LOCAL_MEDIA_HEADER_BYTES);
+      const media = detectLocalMediaFormat(target.path, bytes);
+      if (media) {
+        const meta = { relativePath, name: basename(target.path), size: info.size, mtime: mtime(info), editable: false };
+        if (includeMedia !== true) return { ...meta, kind: 'binary', readonlyReason: 'BINARY' };
+        const stream = includeMediaStream === false || internalPath(relativePath) ? undefined :
+          await this.service.host.callCapability<LocalMediaStreamResponse>('hikoo.core', 'media.issueWorkspaceStream', { workspaceId, relativePath })
+            .catch(error => {
+              if (!isVortexError(error) || !['NOT_SUPPORTED', 'NOT_FOUND', 'FORBIDDEN'].includes(error.code)) throw error;
+              return undefined;
+            });
+        return { ...meta, kind: media.kind, mediaMimeType: media.mimeType, ...(stream?.streamUrl && { mediaStreamUrl: stream.streamUrl }) };
+      }
+    }
     const picture = pictureExtensions.has(extname(target.path).toLowerCase());
     const { bytes, info } = await readRegular(target, picture ? pictureBytes : previewBytes);
     const meta = { relativePath, name: basename(target.path), size: info.size, mtime: mtime(info) };
@@ -207,6 +224,7 @@ export class WorkspaceFiles {
     });
     checkVisible(scope, target.path);
     const original = await readRegular(target, previewBytes).catch(error => { checkMissing(error); throw error; });
+    if (detectLocalMediaFormat(target.path, original.bytes)) throw readonly('音视频文件只能预览，不能按文本编辑。');
     if (original.info.size > previewBytes) throw failedPrecondition('文本超过 512 KiB。', { code: 'FILE_TOO_LARGE' });
     if (parseText(original.bytes) === undefined || parseText(bytes) === undefined || imageMime(target.path, original.bytes))
       throw readonly('只有有效的 UTF-8 文本可编辑。');
@@ -293,6 +311,11 @@ export class WorkspaceFiles {
   reveal({ workspaceId, relativePath }: WorkspaceFileRevealInput): Promise<WorkspaceFileRevealResponse> {
     return this.service.host.callCapability('hikoo.core', 'locations.revealInFileManager',
       { workspaceId, ...(relativePath !== undefined && { relativePath: workspaceRelativePath(relativePath, true) }) });
+  }
+
+  open({ workspaceId, relativePath }: WorkspaceFileOpenInput): Promise<WorkspaceFileOpenResponse> {
+    return this.service.host.callCapability('hikoo.core', 'locations.openWorkspaceFile',
+      { workspaceId, relativePath: workspaceRelativePath(relativePath) });
   }
 
   async trash(input: WorkspaceFilesTrashInput): Promise<WorkspaceFilesTrashResponse> {

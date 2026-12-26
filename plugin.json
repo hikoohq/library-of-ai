@@ -23,6 +23,7 @@
         "workspaces.files.write",
         "workspaces.files.trash",
         "workspaces.files.reveal",
+        "workspaces.files.open",
         "workspaces.cleanup.inspect",
         "workspaces.inspectTargets",
         "workspaces.create",

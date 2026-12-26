@@ -9,6 +9,7 @@ import {
   type KnowledgeEntryDetail,
   type KnowledgeEntrySummary,
   type KnowledgeTier,
+  type LocalMediaMimeType,
   type PluginManifest,
   type SessionRecordSummary,
   type WorkspaceActiveSession,
@@ -125,6 +126,13 @@ export interface WorkspaceFilesListInput {
 export interface WorkspaceFileReadInput {
   workspaceId: string;
   relativePath: string;
+  includeMedia?: boolean;
+  includeMediaStream?: boolean;
+}
+
+export type WorkspaceFileOpenInput = Pick<WorkspaceFileReadInput, 'workspaceId' | 'relativePath'>;
+export interface WorkspaceFileOpenResponse {
+  opened: true;
 }
 
 export interface WorkspaceFileRevealInput {
@@ -189,7 +197,7 @@ export interface WorkspaceFilesListResponse {
 export interface WorkspaceFileReadResponse {
   relativePath: string;
   name: string;
-  kind: 'text' | 'image' | 'binary';
+  kind: 'text' | 'image' | 'video' | 'audio' | 'binary';
   size: number;
   mtime: string;
   editable: boolean;
@@ -201,6 +209,8 @@ export interface WorkspaceFileReadResponse {
   etag?: string;
   imageDataUrl?: string;
   imageTooLarge?: boolean;
+  mediaMimeType?: LocalMediaMimeType;
+  mediaStreamUrl?: string;
 }
 
 export interface WorkspaceFileWriteInput {

@@ -429,6 +429,14 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.err.readonlyPath": { "zh-CN": "该路径为系统或只读目录，禁止在线修改。", en: "This path is read-only or protected and cannot be edited inline." },
   "library.err.trashUnavailable": { "zh-CN": "当前环境无法调用系统废纸篓，未删除任何文件；请通过桌面端运行或在访达中手动删除。", en: "System Trash is unavailable in this environment; nothing was deleted. Open via desktop app or delete manually in your file manager." },
   "library.err.revealUnavailable": { "zh-CN": "当前环境暂不支持在文件管理器中打开该路径。", en: "Opening in the system file manager is not available in this environment." },
+  "library.err.openPathUnavailable": {
+    "zh-CN": "当前环境暂不支持调用系统默认应用打开该文件，请在文件管理器中手动查看。",
+    en: "Opening files with the system default app is unavailable in this environment. Reveal the file in your file manager instead.",
+  },
+  "library.err.unsafeOpenBlocked": {
+    "zh-CN": "出于安全保护，禁止直接用系统默认应用打开可执行程序、脚本或无后缀文件，请在文件管理器中查看。",
+    en: "For safety, executables, scripts, and extensionless files cannot be opened directly with the system default app. Reveal the file in your file manager instead.",
+  },
   "library.err.cleanupPlanChanged": { "zh-CN": "工作区文件或 Git 状态已变化，已重新盘点，请核对后再试。", en: "Workspace files or Git status changed since inspection. Re-scanned — please review and retry." },
   "library.err.gitDirtyConfirm": { "zh-CN": "所选目录包含未提交改动或未推送提交，需确认风险后再移入废纸篓。", en: "Selection includes uncommitted changes or unpushed commits; confirm risk before moving to Trash." },
 
@@ -825,7 +833,10 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.files.repoGitUnknown": { "zh-CN": "Git 状态未知", en: "Git status unknown" },
   "library.files.backToList": { "zh-CN": "返回文件列表", en: "Back to Files" },
   "library.files.selectPromptTitle": { "zh-CN": "选择左侧文件预览或轻编辑", en: "Select a file to preview or edit" },
-  "library.files.selectPromptText": { "zh-CN": "支持文本、代码与 Markdown 原地查看及保存，图片只读预览；所有删除均安全移入系统废纸篓。", en: "Inspect and lightly edit text, code, and Markdown files inline, preview images read-only, and safely move items to system Trash." },
+  "library.files.selectPromptText": {
+    "zh-CN": "支持文本、代码与 Markdown 原地查看及保存，图片与本地音视频只读预览；所有删除均安全移入系统废纸篓。",
+    en: "Inspect and lightly edit text, code, and Markdown files inline, preview images and local media read-only, and safely move items to system Trash.",
+  },
   "library.files.reading": { "zh-CN": "正在读取文件…", en: "Reading file…" },
   "library.files.readFailed": { "zh-CN": "读取文件失败", en: "Failed to read file" },
   "library.files.modePreview": { "zh-CN": "预览", en: "Preview" },
@@ -856,8 +867,26 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.files.tooLargeTitle": { "zh-CN": "文件过大，暂不内嵌展开", en: "File is too large for inline preview" },
   "library.files.tooLargeText": { "zh-CN": "该文件大小为 {size}（超过 512 KiB 限制），建议在系统文件管理器或专业编辑器中打开。", en: "This file is {size} (above the 512 KiB limit). Reveal it in your file manager to open externally." },
   "library.files.imageTooLargeTitle": { "zh-CN": "图片超过 10 MiB 预览上限", en: "Image exceeds the 10 MiB preview limit" },
+  "library.files.imageDecodeErrorTitle": { "zh-CN": "图片无法渲染", en: "Image cannot be rendered" },
+  "library.files.imageDecodeErrorText": {
+    "zh-CN": "该图片可能已损坏，可尝试使用系统默认应用打开或在文件管理器中查看。",
+    en: "This image may be damaged. Try opening it with your system default app or revealing it in your file manager.",
+  },
+  "library.files.imageDecodeErrorRemoteText": {
+    "zh-CN": "该图片可能已损坏；当前为远端或网页环境，暂不支持调用本机应用打开。",
+    en: "This image may be damaged. Opening with a local system app is unavailable in remote or web mode.",
+  },
   "library.files.binaryTitle": { "zh-CN": "二进制文件暂不支持文本预览", en: "Binary file cannot be previewed as text" },
   "library.files.binaryText": { "zh-CN": "文件大小 {size}，可在系统文件管理器中用默认应用打开。", en: "Size: {size}. Reveal in your file manager to open with its default app." },
+  "library.files.remoteFallbackText": {
+    "zh-CN": "文件大小 {size}。当前为远端或网页环境，暂不支持直接调用本机默认应用打开。",
+    en: "Size: {size}. Opening with a local default app is unavailable in remote or web mode.",
+  },
+  "library.files.openDefaultApp": { "zh-CN": "用系统默认应用打开", en: "Open with Default App" },
+  "library.files.opening": { "zh-CN": "正在打开…", en: "Opening…" },
+  "library.files.openedDefaultApp": { "zh-CN": "已使用系统默认应用打开。", en: "Opened with default app." },
+  "library.files.revealFinder": { "zh-CN": "在访达中显示", en: "Show in Finder" },
+  "library.files.revealFileManager": { "zh-CN": "在文件管理器中显示", en: "Show in File Manager" },
   "library.files.emptyFile": { "zh-CN": "（空文件）", en: "(Empty file)" },
   "library.files.discardConfirmTitle": { "zh-CN": "放弃「{name}」的未保存改动？", en: "Discard unsaved changes to “{name}”?" },
   "library.files.discardConfirmText": { "zh-CN": "继续切换将丢失当前未保存的编辑内容，确定放弃吗？", en: "Unsaved edits will be lost if you continue." },

@@ -1,7 +1,8 @@
 import { strict as assert } from 'node:assert';
+import { createHash } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { realpathSync } from 'node:fs';
-import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, symlink, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -240,6 +241,86 @@ test('workspace file RPCs report hidden files and previews, and save only the cu
   assert.equal(await readFile(join(root, relativePath), 'utf8'), 'changed');
   const { skipped } = await rpc<WorkspaceFilesTrashResponse>('trash', { paths: ['.hikoo'] });
   assert.equal(skipped[0]?.code, 'PROTECTED');
+});
+
+test('workspace media is a bounded preview, opt-in for existing clients and unavailable remotely', async t => {
+  const base = await realpath(await temporary(t, tmpdir())), home = join(base, 'home'), root = join(base, 'workspace');
+  useFileTestProfile(t, base);
+  const workspaceId = 'lab', relativePath = '本机 视频 # %.MP4', size = 64 * 1024 * 1024;
+  const path = join(root, relativePath);
+  await mkdir(root);
+  await createWorkspace(home, { id: workspaceId, name: 'Lab', rootPath: root, repos: [] });
+  await writeFile(path, Buffer.from('000000186674797069736f6d', 'hex'));
+  await truncate(path, size);
+  await symlink(path, join(root, 'link.mp4'), 'file');
+  await writeFile(join(root, 'recording.ogg'), 'OggS');
+  await writeFile(join(root, 'spoof.mp4'), '<html><script>');
+  await writeFile(join(root, 'spoof.mp3'), 'ID3 hello world');
+
+  const reads: number[] = [];
+  const fs = createRequire(import.meta.url)('node:fs/promises') as typeof import('node:fs/promises');
+  const open = fs.open;
+  const observed = t.mock.method(fs, 'open', async (...args: Parameters<typeof open>) => {
+    const file = await open(...args);
+    if (args[0] === path) {
+      const read = file.read.bind(file);
+      file.read = (async (buffer: Buffer, offset: number, length: number, position: number) => {
+        const result = await read(buffer, offset, length, position);
+        reads.push(result.bytesRead);
+        return result;
+      }) as typeof file.read;
+    }
+    return file;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { observed.mock.restore(); syncBuiltinESMExports(); });
+  const calls: unknown[][] = [];
+  let available = true;
+  const streamUrl = 'http://127.0.0.1:1/media/fixture';
+  const call = await activate(t, home, { ...host, async callCapability<T>(capability: string, method: string, params?: Record<string, unknown>) {
+    calls.push([capability, method, params]);
+    if (method === 'media.issueWorkspaceStream' && !available) throw notSupported('Host has no media stream endpoint.');
+    return (method === 'media.issueWorkspaceStream' ? { streamUrl } : { opened: true }) as T;
+  } });
+  const read = (patch: Record<string, unknown> = {}, caller = ui) => call<WorkspaceFileReadResponse>('workspaces.files.read',
+    { workspaceId, relativePath, ...patch }, caller);
+  const legacy = await read();
+  assert.deepEqual(legacy, { relativePath, name: relativePath, kind: 'binary', readonlyReason: 'BINARY',
+    editable: false, size, mtime: legacy.mtime });
+  assert.deepEqual(await read({ includeMedia: false, includeMediaStream: true }), legacy);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(reads.splice(0), [64, 64]);
+  const start = performance.now();
+  const result = await read({ includeMedia: true, includeMediaStream: true }, groups);
+  assert.deepEqual(result, { relativePath, name: relativePath, kind: 'video', mediaMimeType: 'video/mp4',
+    mediaStreamUrl: streamUrl, editable: false, size, mtime: legacy.mtime });
+  assert.deepEqual(reads, [64]);
+  t.diagnostic(`Read ${reads[0]} bytes of ${size} in ${(performance.now() - start).toFixed(2)} ms.`);
+  assert.deepEqual(calls, [['hikoo.core', 'media.issueWorkspaceStream', { workspaceId, relativePath }]]);
+
+  const remote: RpcCallContext = { ...ui, terminalPeer: { connectionId: 'remote:fixture' } };
+  const noStream = await read({ includeMedia: true, includeMediaStream: false });
+  assert.equal(Object.hasOwn(noStream, 'mediaStreamUrl'), false);
+  assert.deepEqual(await read({ includeMedia: true, includeMediaStream: true }, remote), noStream);
+  assert.deepEqual(await read({ includeMedia: true }, { callerKind: 'host', callerId: 'secretary-delegate' }), noStream);
+  for (const [method, code] of [['open', DETAIL_CODES.OPEN_PATH_UNAVAILABLE], ['reveal', DETAIL_CODES.REVEAL_UNAVAILABLE]]) {
+    await assert.rejects(call('workspaces.files.' + method, { workspaceId, relativePath }, remote),
+      { code: 'NOT_SUPPORTED', details: { code } });
+  }
+  assert.equal((await read({ relativePath: 'link.mp4', includeMedia: true })).readonlyReason, 'SYMLINK');
+  for (const [name, content] of [['spoof.mp4', '<html><script>'], ['spoof.mp3', 'ID3 hello world']]) {
+    const spoof = await read({ relativePath: name, includeMedia: true });
+    assert.equal(spoof.kind, 'text');
+    assert.equal(spoof.content, content);
+  }
+  await assert.rejects(call('workspaces.files.write', { workspaceId, relativePath: 'recording.ogg', content: 'replace',
+    expectedEtag: createHash('sha256').update('OggS').digest('hex') }), { code: 'FAILED_PRECONDITION', details: { code: 'READONLY_PATH' } });
+  assert.equal(await readFile(join(root, 'recording.ogg'), 'utf8'), 'OggS');
+  assert.equal(calls.length, 1);
+  available = false;
+  assert.deepEqual(await read({ includeMedia: true }), noStream);
+  assert.deepEqual(await call('workspaces.files.open', { workspaceId, relativePath }, groups), { opened: true });
+  assert.deepEqual(calls[2], ['hikoo.core', 'locations.openWorkspaceFile', { workspaceId, relativePath }]);
 });
 
 function useFileTestProfile(t: TestContext, profile: string) {

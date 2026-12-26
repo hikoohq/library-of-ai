@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { registerErrorRefs, SANDBOX_EGRESS_MODES, SANDBOX_FILE_SCOPES, SANDBOX_LOCAL_PORT_MODES,
+import { DETAIL_CODES, assertLocalMediaConnection, isRemoteRpcCaller, registerErrorRefs, SANDBOX_EGRESS_MODES, SANDBOX_FILE_SCOPES, SANDBOX_LOCAL_PORT_MODES,
   type HistorianFeatureMode, type PluginModule } from '@hikoo-core/ai-law-contracts';
 import { MAX_WORKSPACE_CLONED_PATHS, readCatalog, resolveHikooHome, type Harness, type Identity } from '@hikoo-core/ai-scroll-spec';
 import { nonEmptyStringSchema, hikooIdSchema, z } from '@hikoo-core/ai-tide-core';
@@ -181,8 +181,10 @@ export const createLibraryOfAiPlugin = (
       }),
       'workspaces.files.read': rpcMethod({
         access: ownUiOrGroupAccess,
-        input: workspaceIdSchema.extend({ relativePath: nonEmptyStringSchema }).strict(),
-        handler: input => files.read(input),
+        input: workspaceIdSchema.extend({ relativePath: nonEmptyStringSchema, includeMedia: z.boolean().optional(),
+          includeMediaStream: z.boolean().optional() }).strict(),
+        handler: (input, caller) => files.read(isRemoteRpcCaller(caller) || caller?.callerId === 'secretary-delegate'
+          ? { ...input, includeMediaStream: false } : input),
       }),
       'workspaces.files.create': rpcMethod({
         access: ownUiOrGroupAccess, serialize: true,
@@ -214,7 +216,17 @@ export const createLibraryOfAiPlugin = (
       }),
       'workspaces.files.reveal': rpcMethod({
         access: ownUiOrGroupAccess, input: workspaceIdSchema.extend({ relativePath: z.string().optional() }).strict(),
-        handler: input => files.reveal(input),
+        handler: (input, caller) => {
+          assertLocalMediaConnection(caller, DETAIL_CODES.REVEAL_UNAVAILABLE);
+          return files.reveal(input);
+        },
+      }),
+      'workspaces.files.open': rpcMethod({
+        access: ownUiOrGroupAccess, input: workspaceIdSchema.extend({ relativePath: nonEmptyStringSchema }).strict(),
+        handler: (input, caller) => {
+          assertLocalMediaConnection(caller);
+          return files.open(input);
+        },
       }),
       'workspaces.cleanup.inspect': rpcMethod({
         access: ownUiOrGroupAccess, input: workspaceIdSchema.strict(),
