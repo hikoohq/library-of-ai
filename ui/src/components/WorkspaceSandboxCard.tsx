@@ -588,15 +588,7 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
             )}
 
             <div className="library-sandbox-add-row">
-              <div
-                className="library-sandbox-add-picker"
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && pendingPath.trim()) {
-                    e.preventDefault();
-                    tryAddExtraPath(pendingPath);
-                  }
-                }}
-              >
+              <div className="library-sandbox-add-picker">
                 <DirectoryPickerField
                   id={extraDirInputId}
                   invalid={Boolean(addPathError)}
@@ -608,6 +600,9 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
                   onChange={(val) => {
                     setPendingPath(val);
                     if (addPathError) setAddPathError(null);
+                  }}
+                  onEnter={(val) => {
+                    if (val.trim()) tryAddExtraPath(val);
                   }}
                   onPick={(chosen) => {
                     tryAddExtraPath(chosen);
