@@ -203,12 +203,20 @@ function worktreeRepoMismatch(repoId: string, memberIds: string[]) {
 }
 
 async function validateWorktreeRepos(root: string, repos: WorkspaceRepo[]) {
-  const trees = await listWorktrees(root, { includeUntracked: true });
-  for (const repoId of new Set(trees.map(tree => tree.repoId))) {
-    const attached = trees.filter(tree => tree.repoId === repoId);
+  const trees = new Map<string, Array<{ memberId: string; commonDir: string }>>();
+  for (const { path, repoId, memberId } of await scanWorktreePaths(root)) {
+    const tree = await linkedWorktreeInfo(path).catch(error => {
+      if (!absent(error) && !(isVortexError(error) && error.details?.code === 'GIT_NOT_REPO')) throw error;
+    });
+    if (!tree) continue;
+    const attached = trees.get(repoId) ?? [];
+    attached.push({ memberId, commonDir: tree.commonDir });
+    trees.set(repoId, attached);
+  }
+  for (const [repoId, attached] of trees) {
     const repo = repos.find(row => row.id === repoId);
     const common = repo && await resolveRepoCommonDir(repo.path);
-    if (!common || !(await Promise.all(attached.map(tree => realpath(tree.commonDir)))).every(dir => dir === common)) {
+    if (!common || attached.some(tree => tree.commonDir !== common)) {
       throw worktreeRepoMismatch(repoId, [...new Set(attached.map(tree => tree.memberId))].sort());
     }
   }
@@ -613,6 +621,7 @@ export class Workspaces {
     const { name } = validateWorkspaceFile({ ...document, ...patch,
       ...(sandboxPatch && { sandbox: mergeSandboxPolicy(document.sandbox, sandboxPatch) }) });
     const registration = { name, ...(rebound && { rootPath: root }) };
+    if (p.archived !== undefined && patch.repos) await validateWorktreeRepos(root, patch.repos);
     await this.prepareArchive(p, entry.id, root, rebound);
     const delegatedRestore = p.archived === false && !rebound && this.hasGroupsProvider() &&
       Boolean(await readGroup(root).catch(() => undefined)) && await this.setArchivedWithGroups(entry.id, false);
@@ -813,7 +822,7 @@ export class Workspaces {
     if (!tree)
       throw notFound('未找到可启动的 Git 工作树。', { code: 'WORKTREE_NOT_FOUND', workspaceId, memberId, repoId });
     const repo = document.repos.find(row => row.id === repoId);
-    if (!repo || await resolveRepoCommonDir(repo.path) !== await realpath(tree.commonDir))
+    if (!repo || await resolveRepoCommonDir(repo.path) !== tree.commonDir)
       throw worktreeRepoMismatch(repoId, [memberId]);
     return this.host.callCapability('hikoo.core', method, {
       workspaceId, worktree: { memberId, repoId }, ...(identity !== undefined ? { identity } : { harness }),

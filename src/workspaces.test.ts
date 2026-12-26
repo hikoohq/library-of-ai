@@ -19,6 +19,7 @@ import { workspaceFileScope } from './workspace-tree.js';
 import type { HistorianEntryDetail, HistorianEntrySummary, HistorianRunStart, HistorianStateResponse } from './historian.js';
 import { createLibraryOfAiPlugin, libraryOfAiPlugin } from './plugin.js';
 import { WorkspaceCleanup } from './workspace-cleanup.js';
+import { moveWorkspaceItem } from './workspace-trash.js';
 import { Workspaces } from './workspaces.js';
 
 const host = { callCapability: async () => [] } as unknown as PluginHostBridge;
@@ -1823,6 +1824,144 @@ test('W4-29 restoring a trashed linked worktree preserves its staged and untrack
   assert.deepEqual(moved.trashed, [relativePath]);
 });
 
+test('BULL-01 a restored worktree keeps detached HEAD and staged blobs after the source prunes them', async t => {
+  const base = await realpath(await temporary(t, tmpdir())), home = join(base, 'home'), root = join(base, 'Lab Workspace');
+  const repo = join(base, 'Repo With Spaces'), trash = join(base, 'trash'), workspaceId = 'lab';
+  const item = 'worktrees/dev/app', path = join(root, item);
+  useTrashFixtureHome(t, base);
+  await initFixtureRepo(repo);
+  await mkdir(root);
+  await createWorkspace(home, { id: workspaceId, name: 'Lab', rootPath: root, ownership: 'managed', repos: [{ id: 'app', path: repo }] });
+  await git(repo, ['worktree', 'add', '-q', '--detach', path, 'HEAD']);
+  await writeFile(join(path, 'detached.txt'), 'reachable only from the detached HEAD\n');
+  await git(path, ['add', 'detached.txt']);
+  await git(path, ['-c', 'user.name=Tests', '-c', 'user.email=tests@example.invalid', 'commit', '-qm', 'Detached commit']);
+  const head = (await git(path, ['rev-parse', 'HEAD'])).trim();
+  await writeFile(join(path, 'tracked.txt'), 'only in the index\n');
+  await git(path, ['add', 'tracked.txt']);
+  await writeFile(join(path, 'tracked.txt'), 'worktree edits\n');
+  await git(path, ['update-index', '--add', '--cacheinfo', `160000,${'f'.repeat(head.length)},gitlink`]);
+  const blob = (await git(path, ['rev-parse', ':tracked.txt'])).trim();
+  const diff = await git(path, ['diff', '--cached']);
+  const status = await git(path, ['status', '-sb']);
+  const call = await activate(t, home, trashBridge(home, trash));
+  const { planRevision } = await call<WorkspaceCleanupInspectResponse>('workspaces.cleanup.inspect', { workspaceId });
+  const result = await call<WorkspaceCleanupExecuteResponse>('workspaces.cleanup.execute', {
+    workspaceId, planRevision, itemIds: [item], confirmRiskyIds: [item],
+  });
+  assert.deepEqual(result.trashed.map(row => row.id), [item]);
+  assert.deepEqual(result.warnings, []);
+  await git(repo, ['reflog', 'expire', '--expire=now', '--expire-unreachable=now', '--all']);
+  await git(repo, ['gc', '--prune=now']);
+  await assert.rejects(git(repo, ['cat-file', '-e', head]));
+  await assert.rejects(git(repo, ['cat-file', '-e', blob]));
+  await rename(join(trash, '0'), path);
+  assert.equal(await git(path, ['show', ':tracked.txt']), 'only in the index\n');
+  assert.equal(await git(path, ['show', 'HEAD:detached.txt']), 'reachable only from the detached HEAD\n');
+  assert.equal(await git(path, ['diff', '--cached']), diff);
+  assert.equal(await git(path, ['status', '-sb']), status);
+  assert.equal(await readFile(join(path, 'tracked.txt'), 'utf8'), 'worktree edits\n');
+  await assert.rejects(lstat(join(path, '.git', 'commondir')), { code: 'ENOENT' });
+  assert.equal(await readFile(join(path, '.git', 'objects', 'info', 'alternates'), 'utf8'), join(repo, '.git', 'objects') + '\n');
+  const scope = await workspaceFileScope(new Workspaces(home, host), workspaceId);
+  const restored = await scanWorkspaceGit(scope, new Map(), undefined, item);
+  assert.equal(restored.find(row => row.path === path)?.kind, 'detached');
+  await assert.rejects(call('workspaces.clone', { workspaceId, sourcePath: path, targetPath: 'snapshot-copy' }),
+    { details: { code: 'TARGET_GIT_POINTER', path } });
+});
+
+test('BULL-05 both trash entry points release every branch when removing two worktrees from one repository', async t => {
+  for (const entryPoint of ['cleanup', 'files'] as const) await t.test(entryPoint, async t => {
+    const base = await realpath(await temporary(t, tmpdir())), home = join(base, 'home'), root = join(base, 'workspace');
+    const repo = join(base, 'repo'), workspaceId = 'lab';
+    useTrashFixtureHome(t, base);
+    await mkdir(root);
+    await initFixtureRepo(repo);
+    await createWorkspace(home, { id: workspaceId, name: 'Lab', rootPath: root, ownership: 'managed', repos: [{ id: 'app', path: repo }] });
+    const branches = ['alpha', 'beta'], paths = branches.map(branch => `worktrees/${branch}/app`);
+    for (const [index, path] of paths.entries()) await git(repo, ['worktree', 'add', '-qb', branches[index], join(root, path)]);
+    const call = await activate(t, home, trashBridge(home, join(base, 'trash')));
+    if (entryPoint === 'cleanup') {
+      const { planRevision } = await call<WorkspaceCleanupInspectResponse>('workspaces.cleanup.inspect', { workspaceId });
+      const result = await call<WorkspaceCleanupExecuteResponse>('workspaces.cleanup.execute', {
+        workspaceId, planRevision, itemIds: paths, confirmRiskyIds: paths,
+      });
+      assert.deepEqual(result.trashed.map(row => row.id), paths);
+      assert.deepEqual(result.warnings, []);
+    } else {
+      const request = { workspaceId, paths };
+      const confirm = await call('workspaces.files.trash', request).catch(error => error);
+      assert.ok(isVortexError(confirm) && confirm.details?.code === 'GIT_DIRTY_CONFIRM_REQUIRED');
+      const result = await call<WorkspaceFilesTrashResponse>('workspaces.files.trash', {
+        ...request, confirmDirtyGit: true, confirmToken: confirm.details.confirmToken,
+      });
+      assert.deepEqual(result.trashed, paths);
+      assert.deepEqual(result.skipped, []);
+    }
+    assert.doesNotMatch(await git(repo, ['worktree', 'list', '--porcelain']), /refs\/heads\/(alpha|beta)|prunable/);
+    for (const branch of branches) await git(repo, ['checkout', '-q', branch]);
+  });
+});
+
+test('BEAR-01 trash stages registered bare worktrees and warns for an unregistered external worktree', async t => {
+  const base = await realpath(await temporary(t, tmpdir())), home = join(base, 'home'), root = join(base, 'workspace');
+  const repo = join(base, 'external'), bare = join(base, 'bare.git'), trash = join(base, 'trash'), workspaceId = 'lab';
+  useTrashFixtureHome(t, base);
+  await mkdir(root);
+  await initFixtureRepo(repo);
+  await git(base, ['clone', '-q', '--bare', repo, bare]);
+  await createWorkspace(home, { id: workspaceId, name: 'Lab', rootPath: root, ownership: 'managed', repos: [{ id: 'app', path: bare }] });
+  const registered = 'worktrees/dev/app', external = 'external-copy';
+  await git(bare, ['worktree', 'add', '-qb', 'from-bare', join(root, registered)]);
+  await git(repo, ['worktree', 'add', '-qb', 'from-external', join(root, external)]);
+  const call = await activate(t, home, trashBridge(home, trash));
+  const request = { workspaceId, paths: [registered, external] };
+  const confirm = await call('workspaces.files.trash', request).catch(error => error);
+  assert.ok(isVortexError(confirm) && confirm.details?.code === 'GIT_DIRTY_CONFIRM_REQUIRED');
+  const result = await call<WorkspaceFilesTrashResponse>('workspaces.files.trash', {
+    ...request, confirmDirtyGit: true, confirmToken: confirm.details.confirmToken,
+  });
+  assert.deepEqual(result.trashed, [external, registered]);
+  assert.deepEqual(result.skipped.map(row => [row.path, row.reasonCode]), [[external, 'FAILED']]);
+  assert.match(result.skipped[0]?.reason ?? '', /已移入废纸篓/);
+  assert.match(await git(repo, ['worktree', 'list', '--porcelain']), /refs\/heads\/from-external/);
+  assert.doesNotMatch(await git(bare, ['worktree', 'list', '--porcelain']), /refs\/heads\/from-bare/);
+  assert.ok((await lstat(join(trash, '0', '.git'))).isFile());
+  assert.ok((await lstat(join(trash, '1', '.git'))).isDirectory());
+  await rename(join(trash, '1'), join(root, registered));
+  assert.equal(await git(join(root, registered), ['status', '--porcelain']), '');
+});
+
+test('BEAR-02 a workspace occupied during service reclaim never stages its Git directory', async t => {
+  const base = await realpath(await temporary(t, tmpdir())), home = join(base, 'home'), root = join(base, 'workspace');
+  const repo = join(base, 'repo'), workspaceId = 'lab', item = 'worktrees/dev/app', path = join(root, item);
+  useTrashFixtureHome(t, base);
+  await mkdir(root);
+  await initFixtureRepo(repo);
+  await createWorkspace(home, { id: workspaceId, name: 'Lab', rootPath: root, ownership: 'managed', repos: [{ id: 'app', path: repo }] });
+  await git(repo, ['worktree', 'add', '-qb', 'review', path]);
+  const before = await readFile(join(path, '.git'));
+  let occupied = false;
+  const markers: boolean[] = [];
+  const bridge = { ...host, async callCapability<T>(_: string, method: string) {
+    if (method === 'workspace.services.stop') occupied = true;
+    if (occupied && method === 'sessions.activeInWorkspace') {
+      markers.push((await lstat(join(path, '.git'))).isFile());
+      return [{ recordId: 'pending', cwd: path }] as T;
+    }
+    assert.notEqual(method, 'locations.trashItem');
+    return [] as T;
+  } };
+  const call = await activate(t, home, bridge);
+  const { planRevision } = await call<WorkspaceCleanupInspectResponse>('workspaces.cleanup.inspect', { workspaceId });
+  const result = await call<WorkspaceCleanupExecuteResponse>('workspaces.cleanup.execute', {
+    workspaceId, planRevision, itemIds: [item], confirmRiskyIds: [item],
+  });
+  assert.deepEqual(result.skipped.map(row => [row.id, row.reasonCode]), [[item, 'ACTIVE_SESSION']]);
+  assert.deepEqual(markers, [true]);
+  assert.deepEqual(await readFile(join(path, '.git')), before);
+});
+
 test('W4-30 cloning nested external Git worktrees rejects the pointer and accepts a full repository', async t => {
   const base = await realpath(await temporary(t, tmpdir())), home = join(base, 'home'), root = join(base, 'workspace');
   const source = join(base, 'source'), repo = join(base, 'repo'), nested = join(source, 'nested-wt'), workspaceId = 'lab';
@@ -1847,6 +1986,22 @@ test('W4-30 cloning nested external Git worktrees rejects the pointer and accept
   await initFixtureRepo(join(source, 'standalone'));
   await clone();
   assert.equal(await git(join(root, 'copy', 'standalone'), ['status', '--porcelain']), '');
+});
+
+test('BULL-03 clone rewrites absolute links inside .git so new branches stay in the copy', async t => {
+  const base = await realpath(await temporary(t, tmpdir())), home = join(base, 'home'), root = join(base, 'workspace');
+  const source = join(base, 'source'), repo = join(source, 'nested'), refs = join(source, 'my-refs'), workspaceId = 'lab';
+  await initFixtureRepo(repo);
+  await rename(join(repo, '.git', 'refs'), refs);
+  await symlink(refs, join(repo, '.git', 'refs'), 'dir');
+  await mkdir(root);
+  await createWorkspace(home, { id: workspaceId, name: 'Lab', rootPath: root, repos: [] });
+  const call = await activate(t, home);
+  await call('workspaces.clone', { workspaceId, sourcePath: source, targetPath: 'copy' });
+  const copy = join(root, 'copy', 'nested');
+  await git(copy, ['branch', 'copy-only']);
+  assert.equal(await git(repo, ['branch', '--list', 'copy-only']), '');
+  assert.equal(await realpath(join(copy, '.git', 'refs')), join(root, 'copy', 'my-refs'));
 });
 
 test('W4-31 attached worktrees block repo ID reassignment and refuse to open stale checkouts', async t => {
@@ -1874,6 +2029,89 @@ test('W4-31 attached worktrees block repo ID reassignment and refuse to open sta
   await assert.rejects(open(), mismatch);
 });
 
+test('BULL-08 an archive with a mismatched repository fails before stopping services', async t => {
+  const base = await realpath(await temporary(t, tmpdir())), home = join(base, 'home'), root = join(base, 'workspace');
+  const repoA = join(base, 'repo-a'), repoB = join(base, 'repo-b'), workspaceId = 'lab';
+  await Promise.all([initFixtureRepo(repoA), initFixtureRepo(repoB), mkdir(root)]);
+  await createWorkspace(home, { id: workspaceId, name: 'Lab', rootPath: root, repos: [{ id: 'app', path: repoA }] });
+  await git(repoA, ['worktree', 'add', '-qb', 'review', join(root, 'worktrees', 'dev', 'app')]);
+  const stops: unknown[] = [];
+  const call = await activate(t, home, { ...host, async callCapability<T>(_: string, method: string, params?: Record<string, unknown>) {
+    if (method === 'workspace.services.stop') stops.push(params);
+    return [] as T;
+  } });
+  await assert.rejects(call('workspaces.update', { workspaceId, archived: true, repos: [{ id: 'app', path: repoB }] }),
+    { code: 'FAILED_PRECONDITION', details: { code: 'REPO_WORKTREE_COMMON_DIR_MISMATCH', repoId: 'app', memberIds: ['dev'] } });
+  assert.deepEqual(stops, []);
+  assert.equal((await readWorkspaceFile(root))?.repos[0].path, repoA);
+});
+
+test('BEAR-04 an unrelated worktree index failure does not prevent saving repository metadata', async t => {
+  const base = await realpath(await temporary(t, tmpdir())), home = join(base, 'home'), root = join(base, 'workspace');
+  const repo = join(base, 'repo'), newRepo = join(base, 'new-repo'), workspaceId = 'lab';
+  const path = join(root, 'worktrees', 'dev', 'app');
+  await Promise.all([initFixtureRepo(repo), initFixtureRepo(newRepo), mkdir(root)]);
+  const registered = { id: 'app', path: repo };
+  await createWorkspace(home, { id: workspaceId, name: 'Lab', rootPath: root, repos: [registered] });
+  await git(repo, ['worktree', 'add', '-qb', 'review', path]);
+  const index = (await git(path, ['rev-parse', '--path-format=absolute', '--git-path', 'index'])).trim();
+  await writeFile(index, 'invalid index');
+  await assert.rejects(git(path, ['status', '--porcelain']));
+  const call = await activate(t, home);
+  const added = { id: 'extra', path: newRepo };
+  await call('workspaces.update', { workspaceId, repos: [registered, added] });
+  assert.deepEqual((await readWorkspaceFile(root))?.repos, [registered, added]);
+});
+
+test('BULL-02 all cleanup entry points protect a cwd whose symlink exits its worktree', async t => {
+  const base = await realpath(await temporary(t, tmpdir())), home = join(base, 'home'), root = join(base, 'workspace');
+  const repo = join(base, 'repo'), workspaceId = 'lab', item = 'worktrees/dev/app', path = join(root, item);
+  const cwd = `${item}/api`;
+  useTrashFixtureHome(t, base);
+  await mkdir(join(root, 'shared'), { recursive: true });
+  await initFixtureRepo(repo);
+  await createWorkspace(home, { id: workspaceId, name: 'Lab', rootPath: root, ownership: 'managed', repos: [{ id: 'app', path: repo }] });
+  await git(repo, ['worktree', 'add', '-qb', 'review', path]);
+  await symlink('../../../shared', join(root, cwd), 'dir');
+  await git(path, ['add', 'api']);
+  await git(path, ['-c', 'user.name=Tests', '-c', 'user.email=tests@example.invalid', 'commit', '-qm', 'Track workdir link']);
+  await git(repo, ['remote', 'add', 'origin', repo]);
+  await git(repo, ['update-ref', 'refs/remotes/origin/review', 'review']);
+  await git(repo, ['branch', '--set-upstream-to=origin/review', 'review']);
+  const lead = { id: 'lead', name: 'Lead', role: 'lead', harness: 'local', cwd };
+  const group = { specVersion: '1', name: 'Group', leadMemberId: 'lead', rules: '', lifecycle: 'completed', members: [lead] };
+  await writeGroup(root, group);
+  const bridge = trashBridge(home, join(base, 'trash'));
+  const call = await activate(t, home, bridge);
+  const plan = await call<WorkspaceCleanupInspectResponse>('workspaces.cleanup.inspect', { workspaceId });
+  const rows = plan.categories.flatMap(row => row.items);
+  const selected = rows.find(row => row.id === item);
+  assert.deepEqual([selected?.selectable, selected?.defaultChecked, selected?.reasonCode], [false, false, 'MEMBER_WORKDIR']);
+  assert.ok(!rows.some(row => row.id === 'worktrees' || row.id === 'worktrees/dev'));
+  const ancestors = ['worktrees', 'worktrees/dev', item];
+  const execute = await call<WorkspaceCleanupExecuteResponse>('workspaces.cleanup.execute', {
+    workspaceId, planRevision: plan.planRevision, itemIds: ancestors, confirmRiskyIds: ancestors,
+  });
+  assert.deepEqual(execute.skipped.map(row => [row.id, row.reasonCode]), ancestors.map(path => [path, 'MEMBER_WORKDIR']));
+  const trash = await call<WorkspaceFilesTrashResponse>('workspaces.files.trash', { workspaceId, paths: ancestors });
+  assert.deepEqual(trash.skipped.map(row => [row.path, row.reasonCode]), ancestors.map(path => [path, 'MEMBER_WORKDIR']));
+  const service = new Workspaces(home, bridge);
+  const scope = await workspaceFileScope(service, workspaceId);
+  await assert.rejects(moveWorkspaceItem(service, scope, 'worktrees/dev', []), { code: 'FORBIDDEN', details: { reasonCode: 'MEMBER_WORKDIR' } });
+  const remove = { workspaceId, memberId: 'dev', repoId: 'app' };
+  await assert.rejects(call('worktrees.remove', remove, groups),
+    { code: 'FAILED_PRECONDITION', details: { reasonCode: 'MEMBER_WORKDIR', activeSessions: [] } });
+  assert.equal(await realpath(join(root, cwd)), join(root, 'shared'));
+
+  await writeGroup(root, { ...group, members: [{ ...lead, cwd: '.' }] });
+  const active = await activate(t, home, { ...bridge, async callCapability<T>(capability: string, method: string, params?: Record<string, unknown>) {
+    if (method === 'sessions.activeInWorkspace') return [{ recordId: 'pending', cwd: join(root, cwd) }] as T;
+    return bridge.callCapability<T>(capability, method, params);
+  } });
+  await assert.rejects(active('worktrees.remove', remove, groups),
+    error => isVortexError(error) && error.details?.reasonCode === 'ACTIVE_SESSION');
+});
+
 test('W4-32 completed groups still protect every enabled member workdir and its ancestors', async t => {
   const base = await realpath(await temporary(t, tmpdir())), home = join(base, 'home'), root = join(base, 'workspace');
   const repo = join(base, 'repo'), alias = join(base, 'workspace-alias'), workspaceId = 'lab';
@@ -1896,10 +2134,10 @@ test('W4-32 completed groups still protect every enabled member workdir and its 
   const before = await inspect();
   const find = (plan: WorkspaceCleanupInspectResponse, id: string) => plan.categories.flatMap(row => row.items).find(row => row.id === id);
   const protectedPaths = ['worktrees', 'worktrees/backend', item];
-  for (const path of protectedPaths) {
-    const row = find(before, path);
-    assert.deepEqual([row?.selectable, row?.defaultChecked, row?.reasonCode], [false, false, 'MEMBER_WORKDIR']);
-  }
+  const occupied = find(before, item);
+  assert.deepEqual([occupied?.selectable, occupied?.defaultChecked, occupied?.reasonCode], [false, false, 'MEMBER_WORKDIR']);
+  assert.equal(find(before, 'worktrees'), undefined);
+  assert.equal(find(before, 'worktrees/backend'), undefined);
   assert.equal(find(before, spare)?.selectable, true);
   const result = await call<WorkspaceCleanupExecuteResponse>('workspaces.cleanup.execute', {
     workspaceId, planRevision: before.planRevision, itemIds: protectedPaths, confirmRiskyIds: protectedPaths,

@@ -836,7 +836,7 @@ export const WorkspaceCleanupPanel = memo(function WorkspaceCleanupPanel({
                         count: selection.effectiveIds.length,
                         size: selectedSizeText,
                       })
-                    : t("library.cleanup.executeBtnEmpty", "请先勾选要清理的条目")}
+                    : t("library.cleanup.confirmAction", "移入系统废纸篓")}
                 </Button>
               </div>
             </>

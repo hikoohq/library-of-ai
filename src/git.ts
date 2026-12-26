@@ -121,7 +121,7 @@ export function worktreeKind(commonDir: string, gitDir: string, path: string, gi
   registrations: ReturnType<typeof parseWorktreeRegistrations>) {
   if (commonDir === gitDir) return 'main';
   if (gitfile && registrations.some(tree => tree.path === path && !tree.prunable)) return 'linked';
-  return 'restored';
+  return 'detached';
 }
 
 export async function linkedWorktreeInfo(path: string, includeBranch = false) {

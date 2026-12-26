@@ -1,10 +1,10 @@
-import { copyFile, cp, lstat, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { copyFile, cp, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { DETAIL_CODES, failedPrecondition, forbidden, isVortexError, notSupported } from '@hikoo-core/ai-law-contracts';
 import { canonicalSandboxPath, inspectRelayCleanupGuard, inspectWorkspacePath, readGroup, readWorkspaceFile, removeResource, verifyWorkspacePath, workspaceLocationPaths,
   writeWorkspaceFile } from '@hikoo-core/ai-scroll-spec';
 import type { ActiveSession, WorkspaceReasonCode } from './contract.js';
-import { git } from './git.js';
+import { git, parseWorktreeRegistrations } from './git.js';
 import { inside } from './paths.js';
 import { includesPath, ioMissing, pathsOverlap, type WorkspaceFileScope } from './workspace-tree.js';
 import type { WorkspaceGitRepo } from './workspace-git.js';
@@ -26,12 +26,18 @@ export async function cleanupActivity(service: Workspaces, { root, entry }: Pick
     service.active(entry.id, true), inspectRelayCleanupGuard(root), readGroup(root),
   ]);
   const groupActive = Boolean(group && group.lifecycle !== 'paused' && group.lifecycle !== 'completed');
-  const [sessionCwds, memberCwds] = await Promise.all([
-    Promise.all(sessions.map(session => session.cwd ? canonicalSandboxPath(resolve(root, session.cwd)) : undefined)),
-    Promise.all((group?.members ?? []).filter(member => member.disabled !== true && member.cwd && member.cwd !== '.')
-      .map(member => canonicalSandboxPath(resolve(root, member.cwd!)))),
+  const workspaceCwds = async (value: string | undefined) => {
+    if (!value) return [];
+    const cwd = resolve(root, value);
+    const configured = !inside(root, cwd) && inside(entry.rootPath, cwd) ? join(root, relative(entry.rootPath, cwd)) : cwd;
+    return [...new Set([configured, await canonicalSandboxPath(cwd)].filter(path => inside(root, path)))];
+  };
+  const [sessionCwds, memberPaths] = await Promise.all([
+    Promise.all(sessions.map(session => workspaceCwds(session.cwd))),
+    Promise.all((group?.members ?? []).filter(member => member.disabled !== true && member.cwd !== '.')
+      .map(member => workspaceCwds(member.cwd))),
   ]);
-  return { root, sessions, sessionCwds, memberCwds: [...new Set(memberCwds.filter(cwd => cwd !== root && inside(root, cwd)))].sort(),
+  return { root, sessions, sessionCwds, memberCwds: [...new Set(memberPaths.flat().filter(cwd => cwd !== root))].sort(),
     relay, group, groupActive };
 }
 
@@ -39,10 +45,7 @@ type CleanupActivity = Awaited<ReturnType<typeof cleanupActivity>>;
 export type TrashBlocker = { kind: 'protected' | 'in_use'; reasonCode: WorkspaceReasonCode; reason: string };
 
 export function workdirBlocker(activity: CleanupActivity, target: string): (TrashBlocker & { activeSessions?: ActiveSession[] }) | undefined {
-  const activeSessions = activity.sessions.filter((_, index) => {
-    const cwd = activity.sessionCwds[index];
-    return cwd !== undefined && inside(target, cwd);
-  });
+  const activeSessions = activity.sessions.filter((_, index) => activity.sessionCwds[index].some(cwd => inside(target, cwd)));
   if (activeSessions.length)
     return { kind: 'in_use', reasonCode: 'ACTIVE_SESSION', reason: '该目录正被运行或待启动的会话占用。', activeSessions };
   if (activity.memberCwds.some(cwd => inside(target, cwd)))
@@ -101,26 +104,58 @@ export function blockedTrash({ kind, reason, reasonCode }: TrashBlocker) {
 }
 
 type MovedWorktree = WorkspaceGitRepo & { commonDir: string; gitDir: string };
+const pruneWarning = '已移入废纸篓，Git 工作树登记需在原仓库中手动清理。';
 
 async function approvedWorktrees(scope: WorkspaceFileScope, repos: WorkspaceGitRepo[], removedPath: string) {
   const moved = repos.filter((repo): repo is MovedWorktree => Boolean(repo.kind === 'linked' && repo.commonDir && repo.gitDir &&
     includesPath(removedPath, repo.summary.relativePath) && !inside(join(scope.root, removedPath), repo.commonDir)));
-  if (!moved.length) return moved;
-  const registered = await Promise.all(scope.document.repos.map(repo => realpath(repo.path).catch(error => {
-    if (!ioMissing(error)) throw error;
-  })));
+  if (!moved.length) return { approved: moved, hasUnapproved: false };
+  const actual = (path: string) => realpath(path).catch(() => undefined);
+  const registered = await Promise.all(scope.document.repos.map(repo => actual(repo.path)));
   const knownRoots = [...registered, ...repos.filter(repo => repo.kind === 'main').map(repo => repo.path)];
-  for (const { path, commonDir, gitDir, worktrees } of moved) {
+  const approved: MovedWorktree[] = [];
+  for (const tree of moved) {
+    const { commonDir, gitDir, worktrees } = tree;
+    if (dirname(gitDir) !== join(commonDir, 'worktrees') || scope.protectedPaths.some(parent => inside(parent, commonDir))) continue;
     const source = worktrees?.[0];
-    if (source && !source.prunable && inside(scope.root, source.path) && join(source.path, '.git') === commonDir &&
-        (await lstat(commonDir)).isDirectory()) knownRoots.push(source.path);
-    if (!knownRoots.some(root => root && join(root, '.git') === commonDir) || dirname(gitDir) !== join(commonDir, 'worktrees') ||
-        scope.protectedPaths.some(parent => inside(parent, commonDir)) || await realpath(commonDir) !== commonDir ||
-        await realpath(gitDir) !== gitDir || worktrees?.some(tree => tree.path === path && tree.locked)) {
-      throw forbidden('Git worktree metadata is outside an approved repository or is locked.');
-    }
+    const known = knownRoots.some(root => root && (root === commonDir || join(root, '.git') === commonDir));
+    const localSource = source && !source.prunable && inside(scope.root, source.path) && join(source.path, '.git') === commonDir &&
+      await lstat(commonDir).then(info => info.isDirectory(), () => false);
+    if ((known || localSource) && await actual(commonDir) === commonDir && await actual(gitDir) === gitDir) approved.push(tree);
   }
-  return moved;
+  return { approved, hasUnapproved: approved.length !== moved.length };
+}
+
+async function preserveWorktreeObjects(path: string, stage: string, commonDir: string, headSha: string) {
+  const [index, detached] = await Promise.all([
+    git(path, ['ls-files', '-s', '-z'], { requireCompleteOutput: true }),
+    headSha ? git(path, ['rev-list', '--objects', '--no-object-names', headSha, '--not', '--branches', '--tags', '--remotes'],
+      { requireCompleteOutput: true }) : '',
+  ]);
+  const objects = new Set(detached.split(/\r?\n/).filter(Boolean));
+  for (const row of index.split('\0')) {
+    const [mode, sha] = row.split(' ', 2);
+    // A gitlink names a commit in the submodule's repository.
+    if (mode !== '160000' && sha && !/^0+$/.test(sha)) objects.add(sha);
+  }
+  const objectDir = join(stage, 'objects');
+  const info = join(objectDir, 'info'), pack = join(objectDir, 'pack');
+  await mkdir(objectDir);
+  await mkdir(info);
+  await writeFile(join(info, 'alternates'), join(commonDir, 'objects') + '\n', { flag: 'wx' });
+  if (objects.size) {
+    await mkdir(pack);
+    await git(path, ['pack-objects', '-q', join(pack, 'pack')], { stdin: [...objects].join('\n') + '\n' });
+  }
+  await Promise.all(['heads', 'tags'].map(ref => mkdir(join(stage, 'refs', ref), { recursive: true })));
+  const sourceConfig = join(commonDir, 'config');
+  if (await lstat(sourceConfig).then(info => info.isFile(), error => { if (!ioMissing(error)) throw error; return false; })) {
+    const config = join(stage, 'config');
+    await rm(config, { force: true });
+    await copyFile(sourceConfig, config);
+    await git(path, ['config', '--file', config, '--replace-all', 'core.bare', 'false']);
+    await git(path, ['config', '--file', config, '--replace-all', 'core.worktree', '..']);
+  }
 }
 
 async function stageWorktree({ path, gitDir, commonDir }: MovedWorktree) {
@@ -142,7 +177,7 @@ async function stageWorktree({ path, gitDir, commonDir }: MovedWorktree) {
     }
     await rm(join(stage, 'gitdir'), { force: true });
     await rm(join(stage, 'commondir'), { force: true });
-    await writeFile(join(stage, 'commondir'), commonDir + '\n', { flag: 'wx' });
+    await preserveWorktreeObjects(path, stage, commonDir, headSha);
     await rename(marker, original);
     originalSaved = true;
     try { await rename(stage, marker); }
@@ -173,24 +208,26 @@ async function pruneMovedWorktrees(root: string, moved: MovedWorktree[]) {
     const worktrees = moved.filter(repo => repo.commonDir === commonDir);
     try {
       const missing = new Set(worktrees.map(repo => repo.path));
-      const first = worktrees[0];
-      for (const tree of first.worktrees ?? []) {
-        if (missing.has(tree.path) || tree.locked) continue;
-        const valid = await lstat(join(tree.path, '.git')).then(info => info.isFile() || info.isDirectory(), error => {
+      const options = { env: { ...process.env, LC_ALL: 'C' }, requireCompleteOutput: true };
+      const current = parseWorktreeRegistrations(await git(root, ['--git-dir', commonDir, 'worktree', 'list', '--porcelain', '-z'], options));
+      for (const tree of current) {
+        if (tree.locked) continue;
+        const checkout = await canonicalSandboxPath(tree.path);
+        if (missing.has(checkout) || checkout === commonDir) continue;
+        const valid = await lstat(join(checkout, '.git')).then(info => info.isFile() || info.isDirectory(), error => {
           if (!ioMissing(error)) throw error;
           return false;
         });
         if (!valid) throw failedPrecondition('Other worktrees would also be pruned.');
       }
       const args = ['--git-dir', commonDir, 'worktree', 'prune', '--expire', 'now'];
-      const options = { env: { ...process.env, LC_ALL: 'C' }, requireCompleteOutput: true };
       const administrativePaths = worktrees.map(repo => 'Removing ' + relative(commonDir, repo.gitDir).split(sep).join('/') + ':');
       const preview = (await git(root, [...args, '--dry-run', '--verbose'], { ...options, output: 'stderr' })).trim().split('\n').filter(Boolean);
       if (!preview.length || preview.some(line => !administrativePaths.some(path => line.startsWith(path))))
         throw failedPrecondition('Git prune targets could not be restricted to the moved worktrees.');
       await git(root, args, options);
     } catch {
-      warnings.push('已移入废纸篓，Git 工作树登记需在原仓库中手动清理。');
+      warnings.push(pruneWarning);
     }
   }
   return warnings;
@@ -205,17 +242,17 @@ export async function moveWorkspaceItem(service: Workspaces, scope: WorkspaceFil
   if (blocker) throw forbidden(blocker.reason, { reasonCode: blocker.reasonCode });
   const current = await service.location(scope.entry.id);
   if (current.root !== scope.root) throw forbidden('Workspace root changed.');
-  const moved = await approvedWorktrees(scope, repos, relativePath);
+  const { approved, hasUnapproved } = await approvedWorktrees({ ...scope, document: current.document }, repos, relativePath);
   const rollback: Array<() => Promise<void>> = [];
   try {
-    await verifyWorkspacePath(scope.root, relativePath, target.identity);
-    for (const tree of moved) rollback.push(await stageWorktree(tree));
     if (relativePath !== '.hikoo') {
       const activity = await cleanupActivity(service, current);
       const busy = trashActivityBlocker(activity, relativePath, repos, current.document.clonedPaths?.map(row => row.path));
       if (busy) throw forbidden(busy.reason, { reasonCode: busy.reasonCode });
     }
     await verifyWorkspacePath(scope.root, relativePath, target.identity);
+    for (const tree of approved) rollback.push(await stageWorktree(tree));
+    if (approved.length) await verifyWorkspacePath(scope.root, relativePath, target.identity);
     const receipt = await service.host.callCapability<{ trashed?: boolean }>('hikoo.core', 'locations.trashItem',
       { workspaceId: scope.entry.id, relativePath });
     if (receipt?.trashed !== true) throw notSupported('系统废纸篓不可用。', { code: DETAIL_CODES.TRASH_UNAVAILABLE });
@@ -225,7 +262,9 @@ export async function moveWorkspaceItem(service: Workspaces, scope: WorkspaceFil
       throw failedPrecondition('废纸篓操作失败，Git 工作树未能还原原始指针，请检查当前目录后重试。');
     throw error;
   }
-  return pruneMovedWorktrees(scope.root, moved);
+  const warnings = await pruneMovedWorktrees(scope.root, approved);
+  if (hasUnapproved && !warnings.includes(pruneWarning)) warnings.push(pruneWarning);
+  return warnings;
 }
 
 export async function snapshotRepoPaths({ document }: Pick<WorkspaceFileScope, 'document'>) {

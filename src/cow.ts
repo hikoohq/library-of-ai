@@ -98,20 +98,26 @@ export async function inspectSourceSymlinks(rootReal: string, options: SymlinkIn
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       const full = join(dir, entry.name);
       if (options.requireSelfContainedGit && entry.name.toLowerCase() === '.git') {
-        const gitDir = entry.isDirectory();
-        const commondir = gitDir ? await readFile(join(full, 'commondir'), 'utf8').catch(error => {
-          if (!absent(error)) throw error;
-        }) : undefined;
-        if (gitDir && commondir === undefined) continue;
-        const pointer = gitDir ? commondir?.trimEnd()
-          : entry.isFile() ? /^gitdir: (.+)$/.exec((await readFile(full, 'utf8')).trimEnd())?.[1] : undefined;
-        const directory = pointer && resolveRelativeWithin(rootReal, gitDir ? full : dir, pointer);
-        const actual = directory ? await realpath(directory).catch(() => undefined) : undefined;
-        if (!actual || !inside(rootReal, actual)) {
-          throw failedPrecondition('Git 元数据位于复制范围之外，请选择完整仓库或改为原地修改。',
-            { code: 'TARGET_GIT_POINTER', path: dir });
+        const validatePointer = async (from: string, pointer: string | undefined) => {
+          const target = pointer && resolveRelativeWithin(rootReal, from, pointer);
+          const actual = target ? await realpath(target).catch(() => undefined) : undefined;
+          if (!actual || !inside(rootReal, actual)) {
+            throw failedPrecondition('Git 元数据位于复制范围之外，请选择完整仓库或改为原地修改。',
+              { code: 'TARGET_GIT_POINTER', path: dir });
+          }
+        };
+        if (entry.isDirectory()) {
+          const readPointer = (path: string) => readFile(path, 'utf8').catch(error => { if (!absent(error)) throw error; });
+          const objects = join(full, 'objects');
+          const [commondir, alternates] = await Promise.all([readPointer(join(full, 'commondir')), readPointer(join(objects, 'info', 'alternates'))]);
+          if (commondir !== undefined) await validatePointer(full, commondir.trimEnd());
+          for (const alternate of (alternates ?? '').split(/\r?\n/)) {
+            if (alternate && !alternate.startsWith('#')) await validatePointer(objects, alternate);
+          }
+        } else {
+          const pointer = entry.isFile() ? /^gitdir: (.+)$/.exec((await readFile(full, 'utf8')).trimEnd())?.[1] : undefined;
+          await validatePointer(dir, pointer);
         }
-        continue;
       }
       if (entry.isSymbolicLink()) {
         let resolved: string;

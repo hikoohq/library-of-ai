@@ -84,6 +84,12 @@ async function inspectGit(path: string, summary: WorkspaceRepoGitSummary, deadli
         if (!ioMissing(error)) throw error;
         return false;
       });
+    const hasGitFile = (name: string) => lstat(join(result.gitDir!, name)).then(info => info.isFile(), error => {
+      if (!ioMissing(error)) throw error;
+      return false;
+    });
+    const snapshot = marker.isDirectory() && (await hasGitFile('.hikoo-orig-gitfile') ||
+      !hasWorktrees && await hasGitFile('objects/info/alternates'));
     const [status, branch, head, stashRef, worktrees] = await Promise.all([
       read([...disabledFilters, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=dirty', '--', '.',
         ':(exclude,top,literal).hikoo/.workspace-artifacts.lock']),
@@ -95,7 +101,7 @@ async function inspectGit(path: string, summary: WorkspaceRepoGitSummary, deadli
     result.changes = gitStatus(status);
     result.summary.dirtyCount = result.changes.size;
     result.worktrees = await canonicalWorktreeRegistrations(worktrees);
-    result.kind = worktreeKind(result.commonDir, result.gitDir, path, marker.isFile(), result.worktrees);
+    result.kind = snapshot ? 'detached' : worktreeKind(result.commonDir, result.gitDir, path, marker.isFile(), result.worktrees);
     result.summary.branch = branch.trim() || undefined;
     const ref = result.summary.branch && 'refs/heads/' + result.summary.branch;
     const tracking = ref ? (await read(['for-each-ref', '--format=%(refname)%00%(upstream)', ref]))

@@ -34,6 +34,7 @@ function loadBundle() {
           'export { WorkspaceFilesConfirmDialogs } from "./components/WorkspaceFilesConfirmDialogs.tsx";',
           'export { WorkspaceCleanupPanel } from "./components/WorkspaceCleanupPanel.tsx";',
           'export { WorkspaceDetail } from "./components/WorkspaceDetail.tsx";',
+          'export { errorText, localizeWorkspaceReason, resolveWorkspaceSandboxDraft } from "./library-types.ts";',
         ].join("\n"),
         resolveDir: UI_SRC,
         loader: "ts",
@@ -836,5 +837,362 @@ describe("Library patrol UI fixes (PLG-11 UI & PLG-16)", () => {
         await act(async () => { root.unmount(); });
       }
     });
+  });
+
+  it("W4-02/28/30/31/32: WorkspaceDetail clears offline extraWritePaths on scope switch, cleanup/dialogs surface Git Stash risk, and new errors/reasons localize in zh-CN & en", async () => {
+    const {
+      PaperToastProvider,
+      UiBridgeProvider,
+      WorkspaceDetail,
+      WorkspaceSandboxCard,
+      WorkspaceCleanupPanel,
+      WorkspaceFilesConfirmDialogs,
+      errorText,
+      localizeWorkspaceReason,
+      resolveWorkspaceSandboxDraft,
+      i18n,
+    } = await loadBundle();
+    const prevLocale = i18n.get();
+    try {
+      i18n.set("zh-CN");
+
+      // W4-02a: draft normalization clears stale extraWritePaths on non-workspace-plus
+      assert.deepEqual(
+        resolveWorkspaceSandboxDraft({ fileScope: "workspace", extraWritePaths: ["/Volumes/Offline/cache"] }).extraWritePaths,
+        [],
+      );
+      assert.deepEqual(
+        resolveWorkspaceSandboxDraft({ fileScope: "workspace-plus", extraWritePaths: ["/Volumes/Disk/cache"] }).extraWritePaths,
+        ["/Volumes/Disk/cache"],
+      );
+
+      // W4-02b: real WorkspaceDetail + WorkspaceSandboxCard switches workspace-plus (offline path) -> workspace and submits extraWritePaths: []
+      await withFakeDom(async ({ container }) => {
+        const savedPayloads = [];
+        const baseDetail = makeDetail();
+        const detail = {
+          ...baseDetail,
+          workspace: {
+            ...baseDetail.workspace,
+            sandbox: {
+              ...baseDetail.workspace.sandbox,
+              fileScope: "workspace-plus",
+              extraWritePaths: ["/Volumes/OfflineDisk/cache"],
+            },
+          },
+        };
+        const bridge = {
+          platform: "darwin",
+          nodeId: "local",
+          invoke: async (method, params) => {
+            if (method === "workspaces.update") {
+              savedPayloads.push(params);
+              return {
+                ...detail,
+                workspace: { ...detail.workspace, sandbox: params.sandbox ?? detail.workspace.sandbox },
+              };
+            }
+            if (method === "workspaces.cleanup.inspect") {
+              return {
+                workspaceId: detail.id,
+                rootPath: detail.rootPath,
+                planRevision: "rev-1",
+                hasBoundGroup: false,
+                activeSessionCount: 0,
+                activeSessions: [],
+                relayActive: false,
+                historianRunning: false,
+                reclaimableBytes: 0,
+                totalBytes: 0,
+                categories: [],
+                tmpLink: { exists: false, valid: false, path: "" },
+                externWorktrees: [],
+                sandbox: detail.workspace.sandbox,
+              };
+            }
+            if (method === "workspaces.files.list") return { rootPath: detail.rootPath, entries: [], repos: [], totalBytes: 0 };
+            return {};
+          },
+          onEvent: () => () => {},
+          getPreferences: async () => DEFAULT_UI_PREFERENCES,
+          setPreferences: async (p) => ({ ...DEFAULT_UI_PREFERENCES, ...p }),
+          onPreferencesChange: () => () => {},
+        };
+        const root = createRoot(container);
+        try {
+          await act(async () => {
+            root.render(
+              createElement(
+                UiBridgeProvider,
+                { bridge, scrollbars: "native" },
+                createElement(
+                  PaperToastProvider,
+                  null,
+                  createElement(WorkspaceDetail, {
+                    detail,
+                    allTags: [],
+                    embedded: false,
+                    onRefresh: () => {},
+                    onSaved: () => {},
+                    onUnregister: () => {},
+                    onOpenClone: () => {},
+                    onStatus: () => {},
+                  }),
+                ),
+              ),
+            );
+            await flush();
+          });
+          const overviewTab = container.findAll((el) => el.tagName === "BUTTON" && el.textContent.includes("概览与清理"))[0];
+          assert.ok(overviewTab, "expected overview sub-tab");
+          await act(async () => {
+            reactProps(overviewTab).onClick?.();
+            await flush();
+          });
+          const advToggle = container.findAll((el) => el.tagName === "BUTTON" && el.textContent.includes("沙箱"))[0];
+          if (advToggle) {
+            await act(async () => {
+              reactProps(advToggle).onClick?.();
+              await flush();
+            });
+          }
+          const workspaceScopeBtn = container.findAll(
+            (el) => (el.tagName === "BUTTON" || el.getAttribute("role") === "radio") && el.textContent.trim() === "仅当前工作区",
+          )[0];
+          assert.ok(workspaceScopeBtn, "expected workspace fileScope option");
+          await act(async () => {
+            reactProps(workspaceScopeBtn).onClick?.();
+            await flush();
+          });
+          const saveBtn = container.findAll((el) => el.getAttribute("data-action") === "page-save")[0];
+          assert.ok(saveBtn, "expected PageSaveBar save button");
+          await act(async () => {
+            reactProps(saveBtn).onClick?.();
+            await flush();
+          });
+          assert.equal(savedPayloads.length, 1);
+          assert.equal(savedPayloads[0].sandbox.fileScope, "workspace");
+          assert.deepEqual(savedPayloads[0].sandbox.extraWritePaths, []);
+        } finally {
+          await act(async () => { root.unmount(); });
+        }
+      });
+
+      // W4-28: WorkspaceCleanupPanel (list + confirm dialog) & WorkspaceFilesConfirmDialogs show Git Stash risk in zh-CN & en
+      const bridge = {
+        platform: "darwin",
+        nodeId: "local",
+        invoke: async () => ({}),
+        onEvent: () => () => {},
+        getPreferences: async () => DEFAULT_UI_PREFERENCES,
+        setPreferences: async (p) => ({ ...DEFAULT_UI_PREFERENCES, ...p }),
+        onPreferencesChange: () => () => {},
+      };
+      const detail = makeDetail();
+      const stashInspect = {
+        workspaceId: detail.id,
+        rootPath: detail.rootPath,
+        planRevision: "rev-stash",
+        totalBytes: 2048,
+        recommendedReclaimBytes: 0,
+        hasBoundGroup: false,
+        activeSessionCount: 0,
+        activeSessions: [],
+        relayActive: false,
+        historianRunning: false,
+        tmpLink: { exists: false, valid: false, path: "" },
+        externWorktrees: [],
+        sandbox: detail.workspace.sandbox,
+        categories: [
+          {
+            id: "clonedRepos",
+            bytes: 2048,
+            itemCount: 1,
+            items: [
+              {
+                id: "repos/app",
+                categoryId: "clonedRepos",
+                label: "repos/app",
+                relativePath: "repos/app",
+                bytes: 2048,
+                defaultChecked: false,
+                selectable: true,
+                requiresConfirm: true,
+                risk: { kind: "dirty_git", branch: "main", dirtyCount: 0, unpushedCount: 0, hasUpstream: true, hasStash: true },
+                affectedRepos: [
+                  { relativePath: "repos/app", name: "app", branch: "main", dirtyCount: 0, unpushedCount: 0, hasUpstream: true, hasStash: true },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+
+      for (const [locale, expectedStash, expectedTargetPtr, expectedMismatch, expectedWorkdir] of [
+        ["zh-CN", /存在未清理的 Git Stash 暂存/, /Git 工作树或子模块/, /仓库「app」.*旧仓库的工作树/, /专属工作目录/],
+        ["en", /Unapplied Git stash entries/, /linked to an external repository/i, /repository “app”.*previous repository/i, /working directory/i],
+      ]) {
+        const localeBridge = {
+          ...bridge,
+          getPreferences: async () => ({ ...DEFAULT_UI_PREFERENCES, locale }),
+          setPreferences: async (p) => ({ ...DEFAULT_UI_PREFERENCES, locale, ...p }),
+        };
+        i18n.set(locale);
+        await withFakeDom(async ({ doc, container }) => {
+          const root = createRoot(container);
+          try {
+            await act(async () => {
+              root.render(
+                createElement(
+                  UiBridgeProvider,
+                  { bridge: localeBridge, scrollbars: "native" },
+                  createElement(
+                    PaperToastProvider,
+                    null,
+                    createElement(WorkspaceCleanupPanel, {
+                      detail,
+                      inspect: stashInspect,
+                      loading: false,
+                      error: null,
+                      onRefreshInspect: () => {},
+                      onAfterCleanup: () => {},
+                      onCleaned: () => {},
+                      onUnregister: () => {},
+                      onStatus: () => {},
+                    }),
+                  ),
+                ),
+              );
+              await flush();
+            });
+            const showTreeBtn = container.findAll(
+              (el) =>
+                el.tagName === "BUTTON" &&
+                el.getAttribute("aria-expanded") === "false" &&
+                (el.textContent.includes("展开明细") || /details|items|categor/i.test(el.textContent)),
+            )[0];
+            assert.ok(showTreeBtn, "expected cleanup showTreeBtn");
+            await act(async () => {
+              reactProps(showTreeBtn).onClick?.({ preventDefault() {}, stopPropagation() {} });
+              await flush();
+            });
+            assert.match(container.textContent, expectedStash);
+            assert.doesNotMatch(container.textContent, /手动挂载仓/);
+            const checkbox = container.findAll((el) => el.tagName === "INPUT" && (el.type === "checkbox" || el.getAttribute("type") === "checkbox"))[0];
+            assert.ok(checkbox);
+            await act(async () => {
+              reactProps(checkbox).onChange?.({ target: { checked: true } });
+              await flush();
+            });
+            const executeBtn = container.findAll(
+              (el) => el.tagName === "BUTTON" && (el.textContent.includes("移入系统废纸篓") || el.textContent.includes("Move")),
+            )[0];
+            assert.ok(executeBtn);
+            await act(async () => {
+              reactProps(executeBtn).onClick?.();
+              await flush();
+            });
+            assert.match(doc.body.textContent, expectedStash);
+          } finally {
+            await act(async () => { root.unmount(); });
+          }
+        });
+
+        await withFakeDom(async ({ doc, container }) => {
+          const root = createRoot(container);
+          try {
+            await act(async () => {
+              root.render(
+                createElement(
+                  UiBridgeProvider,
+                  { bridge: localeBridge, scrollbars: "native" },
+                  createElement(WorkspaceFilesConfirmDialogs, {
+                    pendingDiscard: null,
+                    pendingTrash: {
+                      paths: ["repos/app"],
+                      dirtyConfirm: {
+                        confirmToken: "tok-stash",
+                        dirtyRepos: [
+                          { relativePath: "repos/app", name: "app", branch: "main", dirtyCount: 0, unpushedCount: 0, hasUpstream: true, hasStash: true },
+                        ],
+                      },
+                    },
+                    trashing: false,
+                    selectionCtx: { dirEntries: {}, dirMeta: {}, showHidden: false, onlyChanged: false },
+                    onCancelDiscard: () => {},
+                    onConfirmDiscard: () => {},
+                    onCancelTrash: () => {},
+                    onConfirmTrash: () => {},
+                  }),
+                ),
+              );
+              await flush();
+            });
+            assert.match(doc.body.textContent, expectedStash);
+          } finally {
+            await act(async () => { root.unmount(); });
+          }
+        });
+
+        assert.match(errorText({ details: { code: "TARGET_GIT_POINTER" } }), expectedTargetPtr);
+        assert.match(errorText({ details: { code: "REPO_WORKTREE_COMMON_DIR_MISMATCH", repoId: "app" } }), expectedMismatch);
+        assert.match(localizeWorkspaceReason("MEMBER_WORKDIR"), expectedWorkdir);
+      }
+
+      // UX-03: English mode must not leak raw Chinese Seatbelt reason from backend probe
+      i18n.set("en");
+      await withFakeDom(async ({ container }) => {
+        const enBridge = {
+          ...bridge,
+          getPreferences: async () => ({ ...DEFAULT_UI_PREFERENCES, locale: "en" }),
+          setPreferences: async (p) => ({ ...DEFAULT_UI_PREFERENCES, locale: "en", ...p }),
+        };
+        const root = createRoot(container);
+        try {
+          await act(async () => {
+            root.render(
+              createElement(
+                UiBridgeProvider,
+                { bridge: enBridge, scrollbars: "native" },
+                createElement(
+                  PaperToastProvider,
+                  null,
+                  createElement(WorkspaceSandboxCard, {
+                    detail,
+                    sandboxInspect: {
+                      supported: false,
+                      enabled: true,
+                      defaultWritePaths: [],
+                      extraWritePaths: [],
+                      cacheWritePaths: [],
+                      reason: "当前进程已在 Seatbelt 内，无法叠加工作区沙箱。",
+                    },
+                    inspectLoading: false,
+                    inspectError: null,
+                    draft: {
+                      fileScope: "workspace",
+                      extraWritePaths: [],
+                      localPortMode: "restricted",
+                      allowedLocalPorts: [],
+                      egressMode: null,
+                      allowedDomains: [],
+                    },
+                    dirty: false,
+                    onPatchDraft: () => {},
+                  }),
+                ),
+              ),
+            );
+            await flush();
+          });
+          assert.doesNotMatch(container.textContent, /当前进程已在 Seatbelt 内/);
+          assert.match(container.textContent, /native engine permissions|local proxy/i);
+        } finally {
+          await act(async () => { root.unmount(); });
+        }
+      });
+    } finally {
+      i18n.set(prevLocale);
+    }
   });
 });

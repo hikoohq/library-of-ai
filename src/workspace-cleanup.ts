@@ -91,10 +91,6 @@ export class WorkspaceCleanup {
     const clonePaths = document.clonedPaths?.map(row => row.path) ?? [];
     const gitByPath = new Map(repos.map(repo => [repo.summary.relativePath, repo]));
     const ownedWorktrees = new Set(repos.filter(repo => repo.kind === 'linked' && isWorkspaceWorktree(scope, repo.path, repo.worktrees, sourcePaths)));
-    const worktreeParents = new Set([...ownedWorktrees].flatMap(repo => {
-      const memberDir = posix.dirname(repo.summary.relativePath);
-      return [memberDir, posix.dirname(memberDir)];
-    }));
     const originalRepos = repos.filter(repo => !repo.summary.isCloned && !ownedWorktrees.has(repo));
     const protectedNodes = [...tree.nodes.values()].filter(node => node.protected);
     const candidates = new Map<string, Candidate>();
@@ -104,8 +100,7 @@ export class WorkspaceCleanup {
       if (!path || !(node.info.isDirectory() || node.info.isFile())) continue;
       const repo = gitByPath.get(path), worktree = repo !== undefined && ownedWorktrees.has(repo);
       const clone = clonePaths.find(clone => includesPath(clone, path));
-      const workdir = worktreeParents.has(path) ? workdirBlocker(activity, node.path) : undefined;
-      const isTemp = worktree || Boolean(workdir) || classifyTemp(path, clone !== undefined && clone !== path, managedRoot);
+      const isTemp = worktree || classifyTemp(path, clone !== undefined && clone !== path, managedRoot);
       const category: CleanupCategoryId | undefined = path === chatArchive ? 'chatArchive'
         : clonePaths.includes(path) ? repo ? 'clonedRepos' : 'clonedMaterials'
         : worktree ? 'tempAndBuild'
@@ -116,7 +111,7 @@ export class WorkspaceCleanup {
       const insideOriginal = originalRepos.some(({ summary: original }) => includesPath(path, original.relativePath) ||
         (!includesPath(chatArchive, path) && !worktree && includesPath(original.relativePath, path) &&
           (clone === undefined || includesPath(clone, original.relativePath))));
-      const blocker = workdir ?? (insideOriginal || protectedNodes.some(child => includesPath(path, child.relativePath)) ? mountedSource : undefined) ??
+      const blocker = (insideOriginal || protectedNodes.some(child => includesPath(path, child.relativePath)) ? mountedSource : undefined) ??
         (category === 'chatArchive' ? archiveGuard : trashActivityBlocker(activity, path, repos, clonePaths)) ??
         trashBlocker(scope, path, repos, node.info.isDirectory()) ??
         (node.incomplete ? incompleteScanBlocker : undefined);
@@ -181,7 +176,7 @@ export class WorkspaceCleanup {
       }),
       tmpLink, externWorktrees: environment.externWorktrees, sandbox: environment.sandbox,
     };
-    return { response, candidates, repos };
+    return { response, candidates, repos, nodes: tree.nodes, activity };
   }
 
   async inspect(workspaceId: string) {
@@ -195,7 +190,7 @@ export class WorkspaceCleanup {
     try {
       const scope = await workspaceFileScope(this.service, workspaceId);
       if (scope.root !== root) throw archiveChanged();
-      const { response, candidates, repos } = await this.plan(scope);
+      const { response, candidates, repos, nodes, activity: plannedActivity } = await this.plan(scope);
       if (input.planRevision !== response.planRevision) throw archiveChanged();
       const result: WorkspaceCleanupExecuteResponse = { trashed: [], skipped: [], warnings: [], freedBytes: 0, prunedRepoIds: [],
         unregistered: false, tmpLinkRemoved: false };
@@ -205,7 +200,10 @@ export class WorkspaceCleanup {
       for (const id of new Set(input.itemIds)) {
         const candidate = candidates.get(id), item = candidate?.item;
         if (!candidate || !item) {
-          skip({ id, label: id }, { kind: 'failed', code: 'NOT_FOUND', reasonCode: 'NOT_FOUND', reason: '未找到该清理条目。' });
+          const node = nodes.get(id);
+          const busy = id && node ? workdirBlocker(plannedActivity, node.path) : undefined;
+          skip({ id, label: id }, busy ? blockedTrash(busy)
+            : { kind: 'failed', code: 'NOT_FOUND', reasonCode: 'NOT_FOUND', reason: '未找到该清理条目。' });
           continue;
         }
         if (candidate.blocker) {
