@@ -27,6 +27,7 @@ export const PLUGIN_ERROR_REGISTRY: readonly ErrorRegistryEntry[] = [
   { code: 'READONLY_PATH', ref: 'LB-1120', categories: ['FAILED_PRECONDITION'], retryable: false },
   { code: 'RELAY_ACTIVE', ref: 'LB-1135', categories: ['FAILED_PRECONDITION'], retryable: false },
   { code: 'REPO_PATH_NOT_FOUND', ref: 'LB-1360', categories: ['NOT_FOUND'], retryable: false },
+  { code: 'REPO_WORKTREE_COMMON_DIR_MISMATCH', ref: 'LB-1392', categories: ['FAILED_PRECONDITION'], retryable: false },
   { code: 'TARGET_ALREADY_REGISTERED', ref: 'LB-1206', categories: ['FAILED_PRECONDITION'], retryable: false },
   { code: 'TARGET_GIT_POINTER', ref: 'LB-1217', categories: ['FAILED_PRECONDITION'], retryable: false },
   { code: 'TARGET_NOT_DIRECTORY', ref: 'LB-1228', categories: ['FAILED_PRECONDITION'], retryable: false },

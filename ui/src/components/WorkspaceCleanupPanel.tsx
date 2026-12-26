@@ -138,6 +138,9 @@ function formatRepoRiskStats(repo: WorkspaceDirtyRepoDetail): string[] {
   if (repo.unpushedCount > 0) {
     parts.push(t("library.cleanup.riskUnpushedDetail", "{unpushed} 个未推送提交", { unpushed: repo.unpushedCount }));
   }
+  if (repo.hasStash) {
+    parts.push(t("library.cleanup.riskHasStash", "存在未清理的 Git Stash 暂存"));
+  }
   if (repo.gitStatusUnknown) {
     parts.push(t("library.files.repoGitUnknown", "Git 状态未知"));
   } else if (!repo.hasUpstream) {
@@ -166,6 +169,9 @@ function riskSummaryParts(item: CleanupItem): string[] {
   }
   if (r.unpushedCount && r.unpushedCount > 0) {
     parts.push(t("library.cleanup.riskUnpushedDetail", "{unpushed} 个未推送提交", { unpushed: r.unpushedCount }));
+  }
+  if (r.hasStash) {
+    parts.push(t("library.cleanup.riskHasStash", "存在未清理的 Git Stash 暂存"));
   }
   if (r.kind === "dirty_git") {
     if (r.gitStatusUnknown) {

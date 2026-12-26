@@ -250,7 +250,7 @@ export function resolveWorkspaceSandboxDraft(policy?: WorkspaceSandboxPolicy): W
     (policy?.enabled === false ? "full-machine" : extraWritePaths.length > 0 ? "workspace-plus" : "workspace");
   return {
     fileScope,
-    extraWritePaths,
+    extraWritePaths: fileScope === "workspace-plus" ? extraWritePaths : [],
     localPortMode: policy?.localPortMode ?? "restricted",
     allowedLocalPorts: [...new Set(policy?.allowedLocalPorts ?? [])].sort((a, b) => a - b),
     egressMode: policy?.egressMode ?? null,
@@ -414,6 +414,7 @@ const KNOWN_REASON_CODES = new Set([
   "HAS_OTHER_WORKTREES",
   "GROUP_ACTIVE",
   "ACTIVE_SESSION",
+  "MEMBER_WORKDIR",
   "RELAY_ACTIVE",
   "HISTORIAN_BUSY",
   "WORKTREE_LOCKED",
@@ -639,6 +640,14 @@ const CODE_ERROR_KEYS: Record<string, [string, string]> = {
   WORKSPACE_FILE_ALREADY_EXISTS: ["library.err.fileAlreadyExists", "同名文件或目录已存在，为避免覆盖已有内容，请更换文件名后再试。"],
   WORKSPACE_FILE_NOT_FOUND: ["library.err.fileNotFound", "原文件已被移动或删除，请先复制保留当前内容再刷新。"],
   REPO_PATH_NOT_FOUND: ["library.err.repoPathNotFound", "仓库目录不存在或无法访问，请检查路径后再试。"],
+  REPO_WORKTREE_COMMON_DIR_MISMATCH: [
+    "library.err.repoWorktreeCommonDirMismatch",
+    "该仓库 ID 下仍挂载着旧仓库的工作树，请先在「成员分支副本」中移除或迁移旧工作树后再更改仓库目录。",
+  ],
+  TARGET_GIT_POINTER: [
+    "library.err.targetGitPointer",
+    "所选目录包含指向外部仓库的 Git 工作树或子模块，不能直接零拷贝为资料副本；请改用新建分支副本或选择独立完整目录。",
+  ],
   EXPORT_DEST_ANCESTOR_OF_WORKSPACE: ["library.err.exportAncestor", "导出目标不能包含当前工作区。"],
   EXPORT_DEST_INSIDE_WORKSPACE: ["library.err.exportInsideWorkspace", "导出目标目录不能位于当前工作区内部，请选择工作区外的目录。"],
   FILE_TOO_LARGE: ["library.err.fileTooLarge", "文件超过 512 KB 在线编辑上限，请在访达/文件管理器中打开编辑。"],
@@ -653,6 +662,14 @@ function formatLibraryCodeError(code: string, details?: Record<string, unknown>)
   const path = typeof details?.path === "string" ? details.path.trim() : "";
   if (code === "REPO_PATH_NOT_FOUND" && path) {
     return t("library.err.repoPathNotFoundPath", "仓库目录「{path}」不存在或无法访问，请检查路径后再试。", { path });
+  }
+  const repoId = typeof details?.repoId === "string" ? details.repoId.trim() : "";
+  if (code === "REPO_WORKTREE_COMMON_DIR_MISMATCH" && repoId) {
+    return t(
+      "library.err.repoWorktreeCommonDirMismatchId",
+      "仓库「{repoId}」下仍挂载着旧仓库的工作树，请先在「成员分支副本」中移除或迁移旧工作树后再更改仓库目录。",
+      { repoId },
+    );
   }
   if (code === "EXPORT_DEST_INSIDE_WORKSPACE" && path) {
     return t("library.err.exportInsideWorkspacePath", "导出目标「{path}」位于当前工作区内部，请选择工作区外的目录。", { path });

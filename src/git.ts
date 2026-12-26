@@ -1,5 +1,5 @@
 import { lstat, mkdir, readdir, realpath, rm, rmdir, stat } from 'node:fs/promises';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve, win32 } from 'node:path';
 import { failedPrecondition, invalidArgument, isVortexError, notFound } from '@hikoo-core/ai-law-contracts';
 import { isExecutableFile, isPathWithin, runProcess, type RunProcessOptions } from '@hikoo-core/ai-tide-core';
 import { SUBAGENT_WORKTREE_PREFIX, worktreePath, workspacePaths, type WorkspaceRepo } from '@hikoo-core/ai-scroll-spec';
@@ -90,9 +90,43 @@ export async function scanWorktreePaths(root: string) {
   return paths;
 }
 
-async function linkedWorktreeInfo(path: string, includeBranch = false) {
+export async function resolveRepoCommonDir(repoPath: string): Promise<string> {
+  const common = await git(repoPath, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  return realpath(resolve(repoPath, common.trimEnd()));
+}
+
+export function parseWorktreeRegistrations(output: string, platform: NodeJS.Platform = process.platform) {
+  return output.split('\0\0').filter(Boolean).flatMap(record => {
+    const [line, ...fields] = record.split('\0');
+    if (!line.startsWith('worktree ')) return [];
+    let path = line.slice(9);
+    if (platform === 'win32') {
+      path = win32.resolve(path);
+      if (/^[a-z]:\\/u.test(path)) path = path[0].toUpperCase() + path.slice(1);
+    }
+    return [{ path, locked: fields.some(field => field.startsWith('locked')), prunable: fields.some(field => field.startsWith('prunable')) }];
+  });
+}
+
+export async function canonicalWorktreeRegistrations(output: string) {
+  return Promise.all(parseWorktreeRegistrations(output).map(async row => ({
+    ...row, path: row.prunable ? row.path : await realpath(row.path).catch(error => {
+      if (!absent(error)) throw error;
+      return row.path;
+    }),
+  })));
+}
+
+export function worktreeKind(commonDir: string, gitDir: string, path: string, gitfile: boolean,
+  registrations: ReturnType<typeof parseWorktreeRegistrations>) {
+  if (commonDir === gitDir) return 'main';
+  if (gitfile && registrations.some(tree => tree.path === path && !tree.prunable)) return 'linked';
+  return 'restored';
+}
+
+export async function linkedWorktreeInfo(path: string, includeBranch = false) {
   const actual = await realpath(path);
-  if (actual !== path) return;
+  if (actual !== path || !(await lstat(join(path, '.git'))).isFile()) return;
   const flags = ['--show-toplevel', '--git-common-dir', '--git-dir'];
   if (includeBranch) flags.push('--abbrev-ref', 'HEAD');
   const rows = (await git(path, ['rev-parse', '--path-format=absolute', ...flags])).trimEnd().split(/\r?\n/);
@@ -103,8 +137,11 @@ async function linkedWorktreeInfo(path: string, includeBranch = false) {
   ]);
   if (await realpath(top) !== actual)
     throw failedPrecondition('Expected a worktree root.', { path });
-  const commonDir = resolve(path, common), ownGitDir = resolve(path, own);
-  if (await realpath(commonDir) !== await realpath(ownGitDir)) return { commonDir, branch };
+  const [commonDir, gitDir] = await Promise.all([realpath(resolve(path, common)), realpath(resolve(path, own))]);
+  if (commonDir === gitDir) return;
+  const registrations = await canonicalWorktreeRegistrations(await git(path,
+    ['--git-dir', commonDir, 'worktree', 'list', '--porcelain', '-z'], { requireCompleteOutput: true }));
+  if (worktreeKind(commonDir, gitDir, path, true, registrations) === 'linked') return { commonDir, branch };
 }
 
 export async function hasLinkedWorktree(root: string, memberId: string, repoId: string): Promise<boolean> {

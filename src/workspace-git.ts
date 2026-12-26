@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 import { lstat, realpath } from 'node:fs/promises';
-import { dirname, join, posix, win32 } from 'node:path';
+import { dirname, join, posix } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { failedPrecondition, timeoutError } from '@hikoo-core/ai-law-contracts';
 import type { WorkspaceDirtyRepoDetail, WorkspaceFileGitStatus, WorkspaceRepoGitSummary } from './contract.js';
-import { git } from './git.js';
+import { canonicalWorktreeRegistrations, git, worktreeKind } from './git.js';
 import { inside, isId } from './paths.js';
 import { cloneProvenance, includesPath, ioMissing, pathsOverlap, relativeTo, type TreeNode, type WorkspaceFileScope } from './workspace-tree.js';
 
@@ -15,25 +15,11 @@ type WorkspaceGitRepo = {
   revision?: string;
   commonDir?: string;
   gitDir?: string;
-  linked?: boolean;
+  kind?: ReturnType<typeof worktreeKind>;
   worktrees?: Array<{ path: string; locked: boolean; prunable: boolean }>;
 };
 export type { WorkspaceGitRepo };
-
-function normalizeGitWorktreePath(rawPath: string, platform: NodeJS.Platform): string {
-  // Git for Windows outputs forward slashes. Match the native paths returned by realpath.
-  if (platform !== 'win32') return rawPath;
-  const resolved = win32.resolve(rawPath);
-  return /^[a-z]:\\/u.test(resolved) ? resolved[0].toUpperCase() + resolved.slice(1) : resolved;
-}
-
-export function parseWorktreeRegistrations(output: string, platform: NodeJS.Platform = process.platform) {
-  return output.split('\0\0').filter(Boolean).flatMap(record => {
-    const [line, ...fields] = record.split('\0');
-    return line.startsWith('worktree ') ? [{ path: normalizeGitWorktreePath(line.slice(9), platform),
-      locked: fields.some(field => field.startsWith('locked')), prunable: fields.some(field => field.startsWith('prunable')) }] : [];
-  });
-}
+export { parseWorktreeRegistrations } from './git.js';
 
 export function isWorkspaceWorktree({ root, document }: Pick<WorkspaceFileScope, 'root' | 'document'>,
   path: string, worktrees: WorkspaceGitRepo['worktrees'], sources: ReadonlyMap<string, { canonical: string }>) {
@@ -46,7 +32,7 @@ export function isWorkspaceWorktree({ root, document }: Pick<WorkspaceFileScope,
 }
 
 export const gitIsSafe = ({ summary }: WorkspaceGitRepo) =>
-  summary.dirtyCount === 0 && summary.unpushedCount === 0 && summary.hasUpstream && !summary.gitStatusUnknown;
+  summary.dirtyCount === 0 && summary.unpushedCount === 0 && !summary.hasStash && summary.hasUpstream && !summary.gitStatusUnknown;
 
 async function gitRead(path: string, args: string[], deadline: number, allowMissing = false) {
   const timeoutMs = Math.min(3_000, Math.ceil(deadline - performance.now()));
@@ -88,36 +74,40 @@ async function inspectGit(path: string, summary: WorkspaceRepoGitSummary, deadli
     if (!root || !common || !own || await realpath(root) !== path) throw failedPrecondition('Git root differs from the workspace path.');
     result.commonDir = await realpath(common);
     result.gitDir = await realpath(own);
-    result.linked = marker.isFile() && result.commonDir !== result.gitDir;
+    const externalCommon = result.commonDir !== result.gitDir;
     const configured = await read(['config', '--null', '--name-only', '--get-regexp', '^filter\..*\.(clean|process|required)$'], true);
     // Index refreshes can invoke filters declared by a discovered repository.
     const filters = configured.split('\0').filter(Boolean);
     const disabledFilters = filters.flatMap(key => ['-c', key + (key.endsWith('.required') ? '=false' : '=')]);
-    const hasWorktrees = result.linked || await lstat(join(result.commonDir, 'worktrees')).then(() => true, error => {
-      if (!ioMissing(error)) throw error;
-      return false;
-    });
-    const [status, branch, head, worktrees] = await Promise.all([
+    const hasWorktrees = externalCommon ? marker.isFile()
+      : await lstat(join(result.commonDir, 'worktrees')).then(() => true, error => {
+        if (!ioMissing(error)) throw error;
+        return false;
+      });
+    const [status, branch, head, stashRef, worktrees] = await Promise.all([
       read([...disabledFilters, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=dirty', '--', '.',
         ':(exclude,top,literal).hikoo/.workspace-artifacts.lock']),
       read(['symbolic-ref', '--quiet', '--short', 'HEAD'], true),
       readRef('HEAD'),
-      hasWorktrees ? read(['worktree', 'list', '--porcelain', '-z']) : '',
+      readRef('refs/stash'),
+      hasWorktrees ? read(['--git-dir', result.commonDir, 'worktree', 'list', '--porcelain', '-z']) : '',
     ]);
     result.changes = gitStatus(status);
     result.summary.dirtyCount = result.changes.size;
-    result.worktrees = parseWorktreeRegistrations(worktrees);
+    result.worktrees = await canonicalWorktreeRegistrations(worktrees);
+    result.kind = worktreeKind(result.commonDir, result.gitDir, path, marker.isFile(), result.worktrees);
     result.summary.branch = branch.trim() || undefined;
     const ref = result.summary.branch && 'refs/heads/' + result.summary.branch;
     const tracking = ref ? (await read(['for-each-ref', '--format=%(refname)%00%(upstream)', ref]))
       .trimEnd().split('\n').map(row => row.split('\0')).find(([name]) => name === ref)?.[1] : undefined;
     const upstream = tracking ? (await readRef(tracking)).trim() : '';
     result.summary.hasUpstream = Boolean(upstream);
-    // A worktree may be clean while another local branch or a stash is absent from the remotes.
-    const unpushed = head ? await read(['rev-list', 'HEAD', '--branches', '--tags', '--glob=refs/stash', '--not', '--remotes']) : '';
+    const stash = stashRef.trim();
+    result.summary.hasStash = Boolean(stash);
+    const unpushed = head ? await read(['rev-list', 'HEAD', '--branches', '--tags', '--not', '--remotes']) : '';
     const commits = unpushed.trim().split('\n').filter(Boolean);
     result.summary.unpushedCount = commits.length;
-    result.revision = workspaceRevision([status, branch.trim(), head.trim(), upstream, commits.sort(), worktrees]);
+    result.revision = workspaceRevision([status, branch.trim(), head.trim(), upstream, commits.sort(), stash, worktrees]);
     result.summary.gitStatusUnknown = false;
   } catch {
     result.summary.gitStatusUnknown = true;
@@ -179,8 +169,8 @@ export function gitRisks(repos: WorkspaceGitRepo[], selection: string[]) {
 }
 
 export function dirtyRepoDetail(repo: WorkspaceGitRepo): WorkspaceDirtyRepoDetail {
-  const { relativePath, branch, dirtyCount, unpushedCount, hasUpstream, gitStatusUnknown } = repo.summary;
+  const { relativePath, branch, dirtyCount, unpushedCount, hasUpstream, hasStash, gitStatusUnknown } = repo.summary;
   return { relativePath, name: relativePath.split('/').at(-1) || repo.path.split(/[\\/]/).at(-1) || relativePath,
-    branch, dirtyCount, unpushedCount, hasUpstream, ...(gitStatusUnknown && { gitStatusUnknown }),
+    branch, dirtyCount, unpushedCount, hasUpstream, ...(hasStash && { hasStash }), ...(gitStatusUnknown && { gitStatusUnknown }),
     sampleFiles: [...repo.changes.keys()].slice(0, 12) };
 }

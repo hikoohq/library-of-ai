@@ -1003,7 +1003,10 @@ export function WorkspaceDetail({
     if (effectiveSandboxDirty) {
       payload.sandbox = {
         fileScope: effectiveSnap.sandbox.fileScope,
-        extraWritePaths: [...effectiveSnap.sandbox.extraWritePaths],
+        extraWritePaths:
+          effectiveSnap.sandbox.fileScope === "workspace-plus"
+            ? [...effectiveSnap.sandbox.extraWritePaths]
+            : [],
         localPortMode: effectiveSnap.sandbox.localPortMode,
         allowedLocalPorts: [...effectiveSnap.sandbox.allowedLocalPorts],
         egressMode: effectiveSnap.sandbox.egressMode,

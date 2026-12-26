@@ -1700,6 +1700,227 @@ test('workspace creation and the group sandbox RPC save policy fields and clear 
   assert.equal((await readWorkspaceFile(root))?.sandbox?.enabled, true);
 });
 
+async function initFixtureRepo(path: string) {
+  await mkdir(path, { recursive: true });
+  await git(path, ['init', '-q', '-b', 'main']);
+  await writeFile(join(path, 'tracked.txt'), 'initial');
+  await git(path, ['add', 'tracked.txt']);
+  await git(path, ['-c', 'user.name=Tests', '-c', 'user.email=tests@example.invalid', 'commit', '-qm', 'Initial']);
+}
+
+test('W4-02 switching file scope clears offline write paths while workspace-plus still validates them', async t => {
+  const base = await temporary(t, tmpdir()), home = join(base, 'home');
+  const root = join(base, 'workspace'), external = join(base, 'ext-drive', 'cache'), workspaceId = 'lab';
+  useTrashFixtureHome(t, base);
+  await mkdir(root);
+  await mkdir(external, { recursive: true });
+  const call = await activate(t, home);
+  await call('workspaces.create', { id: workspaceId, name: 'Lab', rootPath: root, sandbox: {
+    fileScope: 'workspace-plus', extraWritePaths: [external],
+  } });
+  await rename(dirname(external), join(base, 'offline-drive'));
+  const error = { code: 'INVALID_ARGUMENT', details: { code: 'SANDBOX_WRITE_PATH_MISSING', path: external } };
+  await assert.rejects(call('workspaces.update', { workspaceId, sandbox: { fileScope: 'workspace-plus', extraWritePaths: [external] } }), error);
+  await call('workspaces.update', { workspaceId, sandbox: { fileScope: 'workspace', extraWritePaths: [external] } });
+  const sandbox = () => readWorkspaceFile(root).then(doc => [doc?.sandbox?.fileScope, doc?.sandbox?.extraWritePaths]);
+  assert.deepEqual(await sandbox(), ['workspace', []]);
+  await rename(join(base, 'offline-drive'), dirname(external));
+  await call('workspaces.updateSandbox', { workspaceId, sandbox: { fileScope: 'workspace-plus', extraWritePaths: [external] } }, groups);
+  await rename(dirname(external), join(base, 'offline-drive'));
+  await call('workspaces.updateSandbox', { workspaceId, sandbox: { fileScope: 'full-machine' } }, groups);
+  assert.deepEqual(await sandbox(), ['full-machine', []]);
+});
+
+test('W4-28 a clean pushed clone is risky while it contains a stash', async t => {
+  const base = await temporary(t, tmpdir()), home = join(base, 'home'), root = join(base, 'workspace');
+  const source = join(base, 'source'), path = join(root, 'copy'), workspaceId = 'lab';
+  useTrashFixtureHome(t, base);
+  await initFixtureRepo(source);
+  await git(source, ['remote', 'add', 'origin', source]);
+  await git(source, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+  await git(source, ['branch', '--set-upstream-to=origin/main', 'main']);
+  await mkdir(root);
+  await createWorkspace(home, { id: workspaceId, name: 'Lab', rootPath: root, repos: [] });
+  const call = await activate(t, home);
+  await call('workspaces.clone', { workspaceId, sourcePath: source, targetPath: 'copy' });
+  await writeFile(join(path, 'draft.txt'), 'only stashed here');
+  await git(path, ['-c', 'user.name=Tests', '-c', 'user.email=tests@example.invalid', 'stash', 'push', '-qu']);
+  assert.equal(await git(path, ['status', '--porcelain']), '');
+  const inspect = () => call<WorkspaceCleanupInspectResponse>('workspaces.cleanup.inspect', { workspaceId });
+  const item = (plan: WorkspaceCleanupInspectResponse) => plan.categories.find(row => row.id === 'clonedRepos')?.items[0];
+  const risky = await inspect();
+  assert.deepEqual([item(risky)?.defaultChecked, item(risky)?.requiresConfirm, item(risky)?.risk?.hasStash,
+    item(risky)?.risk?.unpushedCount], [false, true, true, 0]);
+  const result = await call<WorkspaceCleanupExecuteResponse>('workspaces.cleanup.execute', {
+    workspaceId, planRevision: risky.planRevision, itemIds: ['copy'],
+  });
+  assert.equal(result.skipped[0]?.reasonCode, 'RISK_UNCONFIRMED');
+  await git(path, ['stash', 'drop', '-q']);
+  const safe = await inspect();
+  assert.equal(item(safe)?.defaultChecked, true);
+  assert.notEqual(safe.planRevision, risky.planRevision);
+});
+
+test('W4-29 restoring a trashed linked worktree preserves its staged and untracked files', async t => {
+  const base = await realpath(await temporary(t, tmpdir())), home = join(base, 'home'), root = join(base, 'Lab Workspace');
+  const repo = join(base, 'Repo With Spaces'), trash = join(base, 'trash'), workspaceId = 'lab';
+  useTrashFixtureHome(t, base);
+  const relativePath = 'worktrees/dev/app', path = join(root, relativePath), marker = join(path, '.git');
+  await initFixtureRepo(repo);
+  await mkdir(root);
+  await createWorkspace(home, { id: workspaceId, name: 'Lab', rootPath: root, ownership: 'managed', repos: [{ id: 'app', path: repo }] });
+  await git(repo, ['worktree', 'add', '-qb', 'review', path]);
+  await writeFile(join(path, 'staged.txt'), 'stage me');
+  await git(path, ['add', 'staged.txt']);
+  await writeFile(join(path, 'work.txt'), 'leave untracked');
+  const head = await git(path, ['rev-parse', 'HEAD']);
+  const status = await git(path, ['status', '--porcelain']);
+  const diff = await git(path, ['diff', '--cached']);
+  const pointer = await readFile(marker, 'utf8');
+  const registrations = () => git(repo, ['worktree', 'list', '--porcelain']);
+  const registered = await registrations();
+  let trashAvailable = false;
+  const bridge = trashBridge(home, trash);
+  const call = await activate(t, home, { ...bridge, callCapability<T>(capability: string, method: string, params?: Record<string, unknown>) {
+    if (method === 'locations.trashItem' && !trashAvailable)
+      return Promise.reject(notSupported('Trash unavailable', { code: DETAIL_CODES.TRASH_UNAVAILABLE }));
+    return bridge.callCapability<T>(capability, method, params);
+  } });
+  const execute = async () => {
+    const { planRevision } = await call<WorkspaceCleanupInspectResponse>('workspaces.cleanup.inspect', { workspaceId });
+    return call<WorkspaceCleanupExecuteResponse>('workspaces.cleanup.execute', {
+      workspaceId, planRevision, itemIds: [relativePath], confirmRiskyIds: [relativePath],
+    });
+  };
+  await assert.rejects(execute(), { details: { code: DETAIL_CODES.TRASH_UNAVAILABLE } });
+  assert.equal(await readFile(marker, 'utf8'), pointer);
+  assert.equal(await registrations(), registered);
+  assert.equal(await git(path, ['diff', '--cached']), diff);
+  assert.equal((await readdir(path)).some(name => name.startsWith('.git.hikoo-stage-')), false);
+  trashAvailable = true;
+  assert.deepEqual((await execute()).trashed.map(row => row.id), [relativePath]);
+  assert.doesNotMatch(await registrations(), /refs\/heads\/review/);
+  await git(repo, ['checkout', '-q', 'review']);
+  await writeFile(join(repo, 'tracked.txt'), 'main repo advanced');
+  await git(repo, ['-c', 'user.name=Tests', '-c', 'user.email=tests@example.invalid', 'commit', '-qam', 'Advance review']);
+  assert.notEqual(await git(repo, ['rev-parse', 'HEAD']), head);
+  await rename(join(trash, '0'), path);
+  assert.equal(await git(path, ['rev-parse', '--abbrev-ref', 'HEAD']), 'HEAD\n');
+  assert.equal(await git(path, ['rev-parse', 'HEAD']), head);
+  assert.equal(await readFile(join(marker, '.hikoo-orig-head'), 'utf8'), 'ref: refs/heads/review\n');
+  assert.equal(await readFile(join(marker, '.hikoo-orig-gitfile'), 'utf8'), pointer);
+  assert.equal(await git(path, ['status', '--porcelain']), status);
+  assert.equal(await git(path, ['diff', '--cached']), diff);
+  assert.deepEqual(await call('worktrees.list', { workspaceId }), []);
+  await assert.rejects(call('worktrees.openTerminal', { workspaceId, memberId: 'dev', repoId: 'app', harness: 'local' }), { code: 'NOT_FOUND' });
+  await call('workspaces.update', { workspaceId, repos: [] });
+  const request = { workspaceId, paths: [relativePath] };
+  const error = await call('workspaces.files.trash', request).catch(error => error);
+  assert.ok(isVortexError(error) && error.details?.code === 'GIT_DIRTY_CONFIRM_REQUIRED');
+  const moved = await call<WorkspaceFilesTrashResponse>('workspaces.files.trash', {
+    ...request, confirmDirtyGit: true, confirmToken: error.details.confirmToken,
+  });
+  assert.deepEqual(moved.trashed, [relativePath]);
+});
+
+test('W4-30 cloning nested external Git worktrees rejects the pointer and accepts a full repository', async t => {
+  const base = await realpath(await temporary(t, tmpdir())), home = join(base, 'home'), root = join(base, 'workspace');
+  const source = join(base, 'source'), repo = join(base, 'repo'), nested = join(source, 'nested-wt'), workspaceId = 'lab';
+  await initFixtureRepo(repo);
+  await mkdir(root);
+  await mkdir(source);
+  await git(repo, ['worktree', 'add', '-qb', 'review', nested]);
+  await createWorkspace(home, { id: workspaceId, name: 'Lab', rootPath: root, repos: [] });
+  const index = (await git(nested, ['rev-parse', '--path-format=absolute', '--git-path', 'index'])).trim();
+  const previous = await readFile(index);
+  const call = await activate(t, home);
+  const clone = () => call('workspaces.clone', { workspaceId, sourcePath: source, targetPath: 'copy' });
+  await assert.rejects(clone(), { code: 'FAILED_PRECONDITION', details: { code: 'TARGET_GIT_POINTER', path: nested } });
+  await assert.rejects(lstat(join(root, 'copy')), { code: 'ENOENT' });
+  assert.deepEqual(await readFile(index), previous);
+  await git(repo, ['worktree', 'remove', nested]);
+  await mkdir(join(nested, '.git'), { recursive: true });
+  await writeFile(join(nested, '.git', 'commondir'), join(repo, '.git') + '\n');
+  await assert.rejects(clone(), { code: 'FAILED_PRECONDITION', details: { code: 'TARGET_GIT_POINTER', path: nested } });
+  await assert.rejects(lstat(join(root, 'copy')), { code: 'ENOENT' });
+  await rm(nested, { recursive: true });
+  await initFixtureRepo(join(source, 'standalone'));
+  await clone();
+  assert.equal(await git(join(root, 'copy', 'standalone'), ['status', '--porcelain']), '');
+});
+
+test('W4-31 attached worktrees block repo ID reassignment and refuse to open stale checkouts', async t => {
+  const base = await realpath(await temporary(t, tmpdir())), home = join(base, 'home'), root = join(base, 'workspace');
+  const repoA = join(base, 'repo-a'), repoB = join(base, 'repo-b'), alias = join(base, 'repo-a-alias');
+  const path = join(root, 'worktrees', 'dev', 'app'), workspaceId = 'lab';
+  await Promise.all([initFixtureRepo(repoA), initFixtureRepo(repoB)]);
+  await mkdir(root);
+  await symlink(repoA, alias, 'dir');
+  await createWorkspace(home, { id: workspaceId, name: 'Lab', rootPath: root, repos: [{ id: 'app', path: repoA }] });
+  await git(repoA, ['worktree', 'add', '-qb', 'review', path]);
+  const call = await activate(t, home);
+  const mismatch = { code: 'FAILED_PRECONDITION', details: { code: 'REPO_WORKTREE_COMMON_DIR_MISMATCH', repoId: 'app', memberIds: ['dev'] } };
+  const update = (repos: Array<{ id: string; path: string }>) => call('workspaces.update', { workspaceId, repos });
+  const initial = await readWorkspaceFile(root);
+  assert.ok(initial);
+  await assert.rejects(update([{ id: 'app', path: repoB }]), mismatch);
+  await assert.rejects(update([]), mismatch);
+  assert.deepEqual(await readWorkspaceFile(root), initial);
+  await update([{ id: 'app', path: alias }]);
+  assert.equal((await readWorkspaceFile(root))?.repos[0]?.path, alias);
+  const open = () => call('worktrees.openTerminal', { workspaceId, memberId: 'dev', repoId: 'app', harness: 'local' });
+  await open();
+  await writeWorkspaceFile(root, { ...initial, repos: [{ id: 'app', path: repoB }] });
+  await assert.rejects(open(), mismatch);
+});
+
+test('W4-32 completed groups still protect every enabled member workdir and its ancestors', async t => {
+  const base = await realpath(await temporary(t, tmpdir())), home = join(base, 'home'), root = join(base, 'workspace');
+  const repo = join(base, 'repo'), alias = join(base, 'workspace-alias'), workspaceId = 'lab';
+  const item = 'worktrees/backend/app', spare = 'worktrees/temp-seat/app';
+  useTrashFixtureHome(t, base);
+  await initFixtureRepo(repo);
+  await mkdir(root);
+  await symlink(root, alias, 'dir');
+  await createWorkspace(home, { id: workspaceId, name: 'Lab', rootPath: root, ownership: 'managed', repos: [{ id: 'app', path: repo }] });
+  await git(repo, ['worktree', 'add', '-qb', 'backend', join(root, item)]);
+  await git(repo, ['worktree', 'add', '-qb', 'spare', join(root, spare)]);
+  await mkdir(join(root, item, 'packages', 'api'), { recursive: true });
+  await symlink(join(root, item, 'packages', 'api'), join(root, 'api-alias'), 'dir');
+  const lead = { id: 'lead', name: 'Lead', role: 'lead', harness: 'local', cwd: 'api-alias' };
+  const backend = { id: 'backend', name: 'Backend', role: 'backend', harness: 'local' };
+  const team = { specVersion: '1', name: 'Group', leadMemberId: 'lead', rules: '', lifecycle: 'completed' };
+  await writeGroup(root, { ...team, members: [lead, backend] });
+  const call = await activate(t, home, trashBridge(home, join(base, 'trash')));
+  const inspect = () => call<WorkspaceCleanupInspectResponse>('workspaces.cleanup.inspect', { workspaceId });
+  const before = await inspect();
+  const find = (plan: WorkspaceCleanupInspectResponse, id: string) => plan.categories.flatMap(row => row.items).find(row => row.id === id);
+  const protectedPaths = ['worktrees', 'worktrees/backend', item];
+  for (const path of protectedPaths) {
+    const row = find(before, path);
+    assert.deepEqual([row?.selectable, row?.defaultChecked, row?.reasonCode], [false, false, 'MEMBER_WORKDIR']);
+  }
+  assert.equal(find(before, spare)?.selectable, true);
+  const result = await call<WorkspaceCleanupExecuteResponse>('workspaces.cleanup.execute', {
+    workspaceId, planRevision: before.planRevision, itemIds: protectedPaths, confirmRiskyIds: protectedPaths,
+  });
+  assert.deepEqual(result.skipped.map(row => [row.id, row.reasonCode]), protectedPaths.map(path => [path, 'MEMBER_WORKDIR']));
+  const trashed = await call<WorkspaceFilesTrashResponse>('workspaces.files.trash', { workspaceId, paths: protectedPaths });
+  assert.deepEqual(trashed.skipped.map(row => [row.path, row.reasonCode]), protectedPaths.map(path => [path, 'MEMBER_WORKDIR']));
+  await assert.rejects(call('worktrees.remove', { workspaceId, memberId: 'backend', repoId: 'app' }, groups), {
+    code: 'FAILED_PRECONDITION', details: { reasonCode: 'MEMBER_WORKDIR', activeSessions: [] },
+  });
+  await writeGroup(root, { ...team, members: [{ ...lead, cwd: '.' }, backend] });
+  const after = await inspect();
+  assert.notEqual(after.planRevision, before.planRevision);
+  assert.equal(find(after, item)?.selectable, true);
+  const active = await activate(t, home, { ...host, async callCapability<T>(_: string, method: string) {
+    return (method === 'sessions.activeInWorkspace' ? [{ recordId: 'pending', cwd: join(alias, item, 'packages', 'api') }] : []) as T;
+  } });
+  await assert.rejects(active('worktrees.remove', { workspaceId, memberId: 'backend', repoId: 'app' }, groups),
+    error => isVortexError(error) && error.code === 'FAILED_PRECONDITION' && error.details?.reasonCode === 'ACTIVE_SESSION');
+});
+
 test('an unreadable worktree index blocks unregister', async t => {
   const base = await temporary(t, tmpdir()), home = join(base, 'home'), repo = join(base, 'repo'), root = join(base, 'workspace');
   await mkdir(root);

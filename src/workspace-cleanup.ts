@@ -3,7 +3,7 @@ import { basename, join, posix } from 'node:path';
 import { DETAIL_CODES, failedPrecondition, invalidArgument, notSupported } from '@hikoo-core/ai-law-contracts';
 import { acquireWorkspaceArtifactLock, removeStaleWorkspaceTmpLink, resolveWorkspaceArchived } from '@hikoo-core/ai-scroll-spec';
 import { archiveBlocker, blockedTrash, cleanupActivity, collapsePaths, incompleteScanBlocker, moveWorkspaceItem, pruneWorkspaceMetadata,
-  removeWorkspaceRegistration, snapshotRepoPaths, trashActivityBlocker, trashBlocker, trashFailure, type TrashBlocker } from './workspace-trash.js';
+  removeWorkspaceRegistration, snapshotRepoPaths, trashActivityBlocker, trashBlocker, trashFailure, workdirBlocker, type TrashBlocker } from './workspace-trash.js';
 import { inspectWorkspaceEnvironment } from './workspace-environment.js';
 import type { CleanupCategoryId, CleanupItem, WorkspaceCleanupExecuteInput,
   WorkspaceCleanupExecuteResponse, WorkspaceCleanupInspectResponse } from './contract.js';
@@ -90,7 +90,11 @@ export class WorkspaceCleanup {
     const archive = resolveWorkspaceArchived(document, activity.group?.lifecycle as string | undefined);
     const clonePaths = document.clonedPaths?.map(row => row.path) ?? [];
     const gitByPath = new Map(repos.map(repo => [repo.summary.relativePath, repo]));
-    const ownedWorktrees = new Set(repos.filter(repo => repo.linked && isWorkspaceWorktree(scope, repo.path, repo.worktrees, sourcePaths)));
+    const ownedWorktrees = new Set(repos.filter(repo => repo.kind === 'linked' && isWorkspaceWorktree(scope, repo.path, repo.worktrees, sourcePaths)));
+    const worktreeParents = new Set([...ownedWorktrees].flatMap(repo => {
+      const memberDir = posix.dirname(repo.summary.relativePath);
+      return [memberDir, posix.dirname(memberDir)];
+    }));
     const originalRepos = repos.filter(repo => !repo.summary.isCloned && !ownedWorktrees.has(repo));
     const protectedNodes = [...tree.nodes.values()].filter(node => node.protected);
     const candidates = new Map<string, Candidate>();
@@ -100,7 +104,8 @@ export class WorkspaceCleanup {
       if (!path || !(node.info.isDirectory() || node.info.isFile())) continue;
       const repo = gitByPath.get(path), worktree = repo !== undefined && ownedWorktrees.has(repo);
       const clone = clonePaths.find(clone => includesPath(clone, path));
-      const isTemp = worktree || classifyTemp(path, clone !== undefined && clone !== path, managedRoot);
+      const workdir = worktreeParents.has(path) ? workdirBlocker(activity, node.path) : undefined;
+      const isTemp = worktree || Boolean(workdir) || classifyTemp(path, clone !== undefined && clone !== path, managedRoot);
       const category: CleanupCategoryId | undefined = path === chatArchive ? 'chatArchive'
         : clonePaths.includes(path) ? repo ? 'clonedRepos' : 'clonedMaterials'
         : worktree ? 'tempAndBuild'
@@ -111,7 +116,7 @@ export class WorkspaceCleanup {
       const insideOriginal = originalRepos.some(({ summary: original }) => includesPath(path, original.relativePath) ||
         (!includesPath(chatArchive, path) && !worktree && includesPath(original.relativePath, path) &&
           (clone === undefined || includesPath(clone, original.relativePath))));
-      const blocker = (insideOriginal || protectedNodes.some(child => includesPath(path, child.relativePath)) ? mountedSource : undefined) ??
+      const blocker = workdir ?? (insideOriginal || protectedNodes.some(child => includesPath(path, child.relativePath)) ? mountedSource : undefined) ??
         (category === 'chatArchive' ? archiveGuard : trashActivityBlocker(activity, path, repos, clonePaths)) ??
         trashBlocker(scope, path, repos, node.info.isDirectory()) ??
         (node.incomplete ? incompleteScanBlocker : undefined);
@@ -157,7 +162,8 @@ export class WorkspaceCleanup {
     const ownership = document.ownership ?? 'unknown';
     const hikooManagedReclaimBytes = selectedBytes(rows.filter(({ item }) => item.defaultChecked));
     const planRevision = workspaceRevision([
-      entry.id, root, ownership, tree.rootNode.info.dev, tree.rootNode.info.ino, activity.group?.lifecycle, activity.sessions, activity.relay.blocked, historianRunning,
+      entry.id, root, ownership, tree.rootNode.info.dev, tree.rootNode.info.ino, activity.group?.lifecycle, activity.sessions, activity.sessionCwds,
+      activity.memberCwds, activity.relay.blocked, historianRunning,
       tmpLink.target, stale, rows.map(({ item, node }) => [item.id, item.categoryId, item.selectable, item.defaultChecked, item.requiresConfirm, item.reasonCode,
         item.affectedRepos,
         node?.info.dev, node?.info.ino, node?.incomplete, node?.info.isFile() ? node.info.mtimeMs : undefined]),

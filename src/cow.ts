@@ -97,14 +97,21 @@ export async function inspectSourceSymlinks(rootReal: string, options: SymlinkIn
   const visit = async (dir: string): Promise<void> => {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       const full = join(dir, entry.name);
-      if (options.requireSelfContainedGit && entry.name.toLowerCase() === '.git' && !entry.isDirectory()) {
-        const pointer = entry.isFile() ? /^gitdir: (.+)$/.exec((await readFile(full, 'utf8')).trimEnd())?.[1] : undefined;
-        const directory = pointer && resolveRelativeWithin(rootReal, dir, pointer);
+      if (options.requireSelfContainedGit && entry.name.toLowerCase() === '.git') {
+        const gitDir = entry.isDirectory();
+        const commondir = gitDir ? await readFile(join(full, 'commondir'), 'utf8').catch(error => {
+          if (!absent(error)) throw error;
+        }) : undefined;
+        if (gitDir && commondir === undefined) continue;
+        const pointer = gitDir ? commondir?.trimEnd()
+          : entry.isFile() ? /^gitdir: (.+)$/.exec((await readFile(full, 'utf8')).trimEnd())?.[1] : undefined;
+        const directory = pointer && resolveRelativeWithin(rootReal, gitDir ? full : dir, pointer);
         const actual = directory ? await realpath(directory).catch(() => undefined) : undefined;
         if (!actual || !inside(rootReal, actual)) {
           throw failedPrecondition('Git 元数据位于复制范围之外，请选择完整仓库或改为原地修改。',
             { code: 'TARGET_GIT_POINTER', path: dir });
         }
+        continue;
       }
       if (entry.isSymbolicLink()) {
         let resolved: string;

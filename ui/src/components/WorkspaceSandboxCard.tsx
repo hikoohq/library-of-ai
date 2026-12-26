@@ -298,7 +298,15 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
       let clearPendingPort = false;
       const patch: Partial<SandboxSlice> = {};
 
-      if (draft.fileScope === "workspace-plus" && pendingPath.trim()) {
+      if (draft.fileScope !== "workspace-plus") {
+        if (nextExtraPaths.length > 0) {
+          nextExtraPaths = [];
+          patch.extraWritePaths = [];
+        }
+        if (pendingPath || addPathError) {
+          clearPendingPath = true;
+        }
+      } else if (pendingPath.trim()) {
         const checked = validateExtraPath(pendingPath, nextExtraPaths);
         if (checked && !checked.ok) {
           failAddPath(checked.error);
@@ -324,8 +332,10 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
         }
       }
 
-      if (clearPendingPath || clearPendingPort) {
-        onPatchDraft(patch);
+      if (clearPendingPath || clearPendingPort || patch.extraWritePaths !== undefined) {
+        if (Object.keys(patch).length > 0) {
+          onPatchDraft(patch);
+        }
         if (clearPendingPath) {
           setPendingPath("");
           setAddPathError(null);
@@ -531,7 +541,15 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
           options={fileScopeOptions}
           value={draft.fileScope}
           disabled={controlsDisabled}
-          onChange={(fileScope) => onPatchDraft({ fileScope })}
+          onChange={(fileScope) => {
+            if (fileScope !== "workspace-plus") {
+              setPendingPath("");
+              setAddPathError(null);
+              onPatchDraft({ fileScope, extraWritePaths: [] });
+            } else {
+              onPatchDraft({ fileScope });
+            }
+          }}
         />
       </Field>
 

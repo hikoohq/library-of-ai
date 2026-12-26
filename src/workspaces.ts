@@ -12,10 +12,11 @@ import { canonicalSandboxPath, countWorkspaceRelayThreads, createWorkspace, crea
 import { KeyedSerialQueue, readJsonFile, writeJsonAtomic } from '@hikoo-core/ai-tide-core';
 import { cowClone, inspectSourceSymlinks, type SymlinkRewrite } from './cow.js';
 import { absent, checkCloneTargetPath, id, inside, invalidClonePath, text } from './paths.js';
-import { cleanupBlockers, createBranch, createWorktree, git, hasLinkedWorktree, listBranches, listWorktrees,
-  normalizeClonePaths, removeWorktree, scanWorktreePaths, type Worktree } from './git.js';
+import { cleanupBlockers, createBranch, createWorktree, git, linkedWorktreeInfo, listBranches, listWorktrees,
+  normalizeClonePaths, removeWorktree, resolveRepoCommonDir, scanWorktreePaths, type Worktree } from './git.js';
 import { exportWorkspace, normalizeExportExcludes } from './export.js';
 import { cloneProvenance, relativeTo } from './workspace-tree.js';
+import { cleanupActivity, workdirBlocker } from './workspace-trash.js';
 import { containsTargetPath, inspectTargets, reservedTargetNames, reserveTargetName, scanTargetRepositories, targetPathsOverlap } from './target-inspector.js';
 import type { ActiveSession, LaunchIdentitiesResponse, LaunchIdentityRouteMode, WorkspaceAdapterCapabilities, WorkspaceCreateInput,
   WorkspaceDetailData as WorkspaceDetail, WorkspaceGroupSummary, WorkspaceIdentitySummary, WorkspaceInspectTargetsResult } from './contract.js';
@@ -29,6 +30,7 @@ type SandboxPatch = NonNullable<WorkspaceFile['sandbox']>;
 function mergeSandboxPolicy(previous: WorkspaceFile['sandbox'], patch: SandboxPatch) {
   const sandbox = { ...previous, ...patch };
   if (patch.enabled !== undefined && patch.fileScope === undefined) delete sandbox.fileScope;
+  if (patch.fileScope !== undefined && patch.fileScope !== 'workspace-plus' && patch.extraWritePaths === undefined) sandbox.extraWritePaths = [];
   if (patch.egressMode === null) delete sandbox.egressMode;
   sandbox.enabled = resolveSandboxPolicy(sandbox).fileScope !== 'full-machine';
   return sandbox;
@@ -192,6 +194,24 @@ async function validateRepoPath(path: string): Promise<void> {
     throw error;
   });
   await git(path, ['rev-parse', '--git-dir']);
+}
+
+function worktreeRepoMismatch(repoId: string, memberIds: string[]) {
+  return failedPrecondition('请先移除或迁移该仓库 ID 下的工作树，再更改仓库目录。', {
+    code: 'REPO_WORKTREE_COMMON_DIR_MISMATCH', repoId, memberIds,
+  });
+}
+
+async function validateWorktreeRepos(root: string, repos: WorkspaceRepo[]) {
+  const trees = await listWorktrees(root, { includeUntracked: true });
+  for (const repoId of new Set(trees.map(tree => tree.repoId))) {
+    const attached = trees.filter(tree => tree.repoId === repoId);
+    const repo = repos.find(row => row.id === repoId);
+    const common = repo && await resolveRepoCommonDir(repo.path);
+    if (!common || !(await Promise.all(attached.map(tree => realpath(tree.commonDir)))).every(dir => dir === common)) {
+      throw worktreeRepoMismatch(repoId, [...new Set(attached.map(tree => tree.memberId))].sort());
+    }
+  }
 }
 
 function effectiveHistorian(global: GlobalHistorianConfig, workspace?: WorkspaceFile) {
@@ -500,14 +520,16 @@ export class Workspaces {
   }
   private async sandboxPatch(input: SandboxPatch) {
     const patch = validateWorkspaceSandboxPolicy(input);
-    if (patch.extraWritePaths !== undefined)
-      patch.extraWritePaths = await resolveWorkspaceExtraWritePaths(patch.extraWritePaths, this.home);
+    if (patch.extraWritePaths !== undefined) {
+      patch.extraWritePaths = patch.fileScope !== undefined && patch.fileScope !== 'workspace-plus' ? []
+        : await resolveWorkspaceExtraWritePaths(patch.extraWritePaths, this.home);
+    }
     return patch;
   }
-  private writeWorkspacePatch<T extends Partial<WorkspaceFile>>(root: string, workspaceId: string, patch: (previous: WorkspaceFile) => T) {
+  private writeWorkspacePatch<T extends Partial<WorkspaceFile>>(root: string, workspaceId: string, patch: (previous: WorkspaceFile) => T | Promise<T>) {
     return this.workspaceWrites.run(workspaceId, async () => {
       const previous = await matchingWorkspace(root, workspaceId);
-      const changes = patch(previous);
+      const changes = await patch(previous);
       if (Object.keys(changes).length) await writeWorkspaceFile(root, { ...previous, ...changes });
       return { previous, changes };
     });
@@ -594,8 +616,10 @@ export class Workspaces {
     await this.prepareArchive(p, entry.id, root, rebound);
     const delegatedRestore = p.archived === false && !rebound && this.hasGroupsProvider() &&
       Boolean(await readGroup(root).catch(() => undefined)) && await this.setArchivedWithGroups(entry.id, false);
-    const { previous, changes } = await this.writeWorkspacePatch(root, entry.id, latest => ({ ...patch,
-      ...(sandboxPatch && { sandbox: mergeSandboxPolicy(latest.sandbox, sandboxPatch) }) }));
+    const { previous, changes } = await this.writeWorkspacePatch(root, entry.id, async latest => {
+      if (patch.repos) await validateWorktreeRepos(root, patch.repos);
+      return { ...patch, ...(sandboxPatch && { sandbox: mergeSandboxPolicy(latest.sandbox, sandboxPatch) }) };
+    });
     const changedFields = Object.keys(changes);
     let savedTags: string[] | undefined;
     let savedRange: WorkspacePortRange | undefined;
@@ -745,10 +769,12 @@ export class Workspaces {
     return repo;
   }
   async worktree(p: Document) {
-    const { root, document } = await this.location(p.workspaceId);
-    return createWorktree(root, this.repo(document, p.repoId), p.memberId, p.branch, p.clonePaths, {
-      forceCopy: document.cowPolicy === 'copy',
-      forbiddenSymlinkRoots: [this.home],
+    return this.workspaceWrites.run(id(p.workspaceId), async () => {
+      const { root, document } = await this.location(p.workspaceId);
+      return createWorktree(root, this.repo(document, p.repoId), p.memberId, p.branch, p.clonePaths, {
+        forceCopy: document.cowPolicy === 'copy',
+        forbiddenSymlinkRoots: [this.home],
+      });
     });
   }
   async worktrees(p: Document) { return listWorktrees((await this.location(p.workspaceId)).root); }
@@ -782,9 +808,13 @@ export class Workspaces {
   }
   async openWorktree({ workspaceId, memberId, repoId, identity, harness }: WorktreeLaunch,
     method: 'locations.openTerminal' | 'locations.openDesktop') {
-    const { root } = await this.location(workspaceId);
-    if (!await hasLinkedWorktree(root, memberId, repoId).catch(() => false))
+    const { root, document } = await this.location(workspaceId);
+    const tree = await linkedWorktreeInfo(worktreePath(root, memberId, repoId)).catch(() => undefined);
+    if (!tree)
       throw notFound('未找到可启动的 Git 工作树。', { code: 'WORKTREE_NOT_FOUND', workspaceId, memberId, repoId });
+    const repo = document.repos.find(row => row.id === repoId);
+    if (!repo || await resolveRepoCommonDir(repo.path) !== await realpath(tree.commonDir))
+      throw worktreeRepoMismatch(repoId, [memberId]);
     return this.host.callCapability('hikoo.core', method, {
       workspaceId, worktree: { memberId, repoId }, ...(identity !== undefined ? { identity } : { harness }),
     });
@@ -797,16 +827,15 @@ export class Workspaces {
     if ((await this.repoPaths(document.repos)).has(targetReal)) {
       throw failedPrecondition('Registered repository path cannot be removed as a worktree.');
     }
-    const guard = await inspectRelayCleanupGuard(root);
-    const activeSubagents = guard.activeSubagents.filter(s => (s.status === 'queued' || s.status === 'running') &&
+    const activity = await cleanupActivity(this, { root, entry });
+    const activeSubagents = activity.relay.activeSubagents.filter(s => (s.status === 'queued' || s.status === 'running') &&
       s.worktreeMemberId === p.memberId && (s.repoId === undefined || s.repoId === p.repoId));
     if (activeSubagents.length) throw failedPrecondition('子 Agent 仍在运行中，请先在如AI所书停止后再移除工作树。',
       { code: 'RELAY_ACTIVE', activeSubagents });
-    const [sessions, group] = await Promise.all([this.active(entry.id, true), readGroup(root)]);
-    const member = group?.members.find(row => row.id === p.memberId);
-    const activeSessions = sessions.filter(s => s.cwd && inside(targetReal, s.cwd));
-    if (activeSessions.length || member && inside(targetReal, await canonicalSandboxPath(resolve(root, member.cwd ?? '.'))))
-      throw failedPrecondition('工作树仍被会话或成员的工作目录占用，请先停止会话并切换工作目录。', { activeSessions });
+    const busy = workdirBlocker(activity, targetReal);
+    if (busy) throw failedPrecondition('工作树仍被会话或成员的工作目录占用，请先停止会话并切换工作目录。', {
+      reasonCode: busy.reasonCode, activeSessions: busy.activeSessions ?? [],
+    });
     return removeWorktree(root, p.memberId, p.repoId);
   }
   async export(p: Document) {
@@ -869,6 +898,7 @@ export class Workspaces {
       symlinkRewrites = await inspectSourceSymlinks(sourceReal, {
         allowedSymlinkRoot: dirname(sourceReal),
         forbiddenRoots: [homeReal, wsHikooReal],
+        requireSelfContainedGit: true,
       });
     }
 

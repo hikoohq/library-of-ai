@@ -422,6 +422,18 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.files.refreshTree": { "zh-CN": "刷新文件树", en: "Refresh Tree" },
   "library.err.repoPathNotFound": { "zh-CN": "仓库目录不存在或无法访问，请检查路径后再试。", en: "Repository directory does not exist or cannot be accessed." },
   "library.err.repoPathNotFoundPath": { "zh-CN": "仓库目录「{path}」不存在或无法访问，请检查路径后再试。", en: "Repository directory \"{path}\" does not exist or cannot be accessed." },
+  "library.err.repoWorktreeCommonDirMismatch": {
+    "zh-CN": "该仓库 ID 下仍挂载着旧仓库的工作树，请先在「成员分支副本」中移除或迁移旧工作树后再更改仓库目录。",
+    en: "Existing worktrees for this repository ID still belong to the previous repository. Remove or migrate them under Member Branch Worktrees before changing the repository directory.",
+  },
+  "library.err.repoWorktreeCommonDirMismatchId": {
+    "zh-CN": "仓库「{repoId}」下仍挂载着旧仓库的工作树，请先在「成员分支副本」中移除或迁移旧工作树后再更改仓库目录。",
+    en: "Existing worktrees for repository “{repoId}” still belong to the previous repository. Remove or migrate them under Member Branch Worktrees before changing the repository directory.",
+  },
+  "library.err.targetGitPointer": {
+    "zh-CN": "所选目录包含指向外部仓库的 Git 工作树或子模块，不能直接零拷贝为资料副本；请改用新建分支副本或选择独立完整目录。",
+    en: "The selected folder contains a Git worktree or submodule linked to an external repository and cannot be cloned as a material copy. Create a branch worktree or choose a standalone folder instead.",
+  },
   "library.err.exportAncestor": { "zh-CN": "导出目标不能包含当前工作区。", en: "The export destination cannot contain the current workspace." },
   "library.err.exportInsideWorkspace": { "zh-CN": "导出目标目录不能位于当前工作区内部，请选择工作区外的目录。", en: "Export destination cannot be inside the current workspace. Choose an external folder." },
   "library.err.exportInsideWorkspacePath": { "zh-CN": "导出目标「{path}」位于当前工作区内部，请选择工作区外的目录。", en: "Export destination \"{path}\" is inside the current workspace. Choose an external folder." },
@@ -921,6 +933,7 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.cleanup.externalMountedTag": { "zh-CN": "外部挂载", en: "External" },
   "library.cleanup.riskDirtyDetail": { "zh-CN": "{dirty} 处未提交改动", en: "{dirty} uncommitted" },
   "library.cleanup.riskUnpushedDetail": { "zh-CN": "{unpushed} 个未推送提交", en: "{unpushed} unpushed" },
+  "library.cleanup.riskHasStash": { "zh-CN": "存在未清理的 Git Stash 暂存", en: "Unapplied Git stash entries" },
   "library.cleanup.riskNoUpstream": { "zh-CN": "未关联远程 upstream 分支", en: "No upstream branch" },
   "library.cleanup.executeBtn": { "zh-CN": "移入系统废纸篓（{count} 项 · {size}）…", en: "Move {count} Item(s) to Trash ({size})…" },
   "library.cleanup.executeBtnEmpty": { "zh-CN": "请先勾选要清理的条目", en: "Select items to clean" },
@@ -950,6 +963,10 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.reason.HAS_OTHER_WORKTREES": { "zh-CN": "该仓库还有其他 Git 工作树。", en: "This repository has other Git worktrees." },
   "library.reason.GROUP_ACTIVE": { "zh-CN": "请先暂停或结项关联项目组。", en: "Pause or complete the linked project group first." },
   "library.reason.ACTIVE_SESSION": { "zh-CN": "有活跃或待启动会话正在使用该路径。", en: "An active or pending session is using this path." },
+  "library.reason.MEMBER_WORKDIR": {
+    "zh-CN": "该目录仍被项目组成员设为专属工作目录，请先切换成员工作目录后再清理。",
+    en: "This directory is still assigned as a project group member's working directory. Change the member's working directory first.",
+  },
   "library.reason.RELAY_ACTIVE": { "zh-CN": "有活跃的多身份接力会话正在使用该工作区。", en: "An active relay thread is using this workspace." },
   "library.reason.HISTORIAN_BUSY": { "zh-CN": "知识库后台任务正在运行，暂不可操作。", en: "Knowledge background task is currently running." },
   "library.reason.WORKTREE_LOCKED": { "zh-CN": "该 Git 工作树已锁定或正在被会话使用。", en: "This Git worktree is locked or currently in use." },

@@ -93,6 +93,9 @@ export function WorkspaceFilesConfirmDialogs({
                           })}
                         </span>
                       )}
+                      {repo.hasStash && (
+                        <span>{t("library.cleanup.riskHasStash", "存在未清理的 Git Stash 暂存")}</span>
+                      )}
                       {repo.gitStatusUnknown ? (
                         <span>{t("library.files.repoGitUnknown", "Git 状态未知")}</span>
                       ) : (

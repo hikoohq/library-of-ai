@@ -174,6 +174,7 @@ export interface WorkspaceRepoGitSummary {
   dirtyCount: number;
   unpushedCount: number;
   hasUpstream: boolean;
+  hasStash?: boolean;
   gitStatusUnknown?: boolean;
   isCloned: boolean;
   clonedFrom?: string;
@@ -242,6 +243,7 @@ export interface WorkspaceDirtyRepoDetail {
   dirtyCount: number;
   unpushedCount: number;
   hasUpstream: boolean;
+  hasStash?: boolean;
   gitStatusUnknown?: boolean;
   sampleFiles?: string[];
 }
@@ -255,7 +257,7 @@ export const WORKSPACE_FILE_ERROR_CODES = {
 } as const;
 
 export type WorkspaceReasonCode =
-  | 'EXTERNAL_MOUNT' | 'HAS_OTHER_WORKTREES' | 'GROUP_ACTIVE' | 'ACTIVE_SESSION'
+  | 'EXTERNAL_MOUNT' | 'HAS_OTHER_WORKTREES' | 'GROUP_ACTIVE' | 'ACTIVE_SESSION' | 'MEMBER_WORKDIR'
   | 'RELAY_ACTIVE' | 'HISTORIAN_BUSY' | 'WORKTREE_LOCKED' | 'PROTECTED_PATH'
   | 'SCAN_INCOMPLETE' | 'TMP_LINK_UNSAFE' | 'RISK_UNCONFIRMED' | 'NOT_FOUND'
   | 'TRASH_UNAVAILABLE' | 'FAILED';
@@ -289,6 +291,7 @@ export interface CleanupRiskDetail {
   dirtyCount?: number;
   unpushedCount?: number;
   hasUpstream?: boolean;
+  hasStash?: boolean;
   gitStatusUnknown?: boolean;
   sampleFiles?: string[];
   warningText?: string;
