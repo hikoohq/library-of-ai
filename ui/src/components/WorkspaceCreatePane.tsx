@@ -611,7 +611,11 @@ export function WorkspaceCreatePane({
                 id={targetsFieldId}
                 paths={targetPaths}
                 onPathsChange={(next) => {
-                  pageDraft.patchDraft({ targetPaths: next });
+                  pageDraft.patchDraft(
+                    next.length === 0
+                      ? { targetPaths: next, targetMode: "isolated-copy" }
+                      : { targetPaths: next },
+                  );
                 }}
                 inputValue={pendingTargetInput}
                 onInputValueChange={setPendingTargetInput}
