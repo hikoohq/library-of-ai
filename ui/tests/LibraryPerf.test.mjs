@@ -168,7 +168,9 @@ async function loadLibraryAppHarness() {
           "const stableGuide = { open: false, setOpen() {}, toggle() {}, needsAttention: false };",
           "const stablePrefs = { preferences: { locale: 'zh-CN', theme: 'day' } };",
           "export const usePaperToast = () => stableToast;",
-          "export const useKeepViewAlive = () => {};",
+          "let lastKeepAlive = { active: false, reason: '' };",
+          "export const useKeepViewAlive = (active, reason = '') => { lastKeepAlive = { active: Boolean(active), reason }; };",
+          "export const __getKeepAlive = () => lastKeepAlive;",
           "export const usePersistedSubView = (_k, _l, d) => useState(d);",
           "export const useProgressiveGuideState = () => stableGuide;",
           "export const useUiBridge = () => activeBridge;",
@@ -272,7 +274,9 @@ async function loadWorkspaceFilesPaneHarness() {
           "export function __getToasts() { return pushedToasts; }",
           "export function __clearToasts() { pushedToasts.length = 0; }",
           "export const usePaperToast = () => stableToast;",
-          "export const useKeepViewAlive = () => {};",
+          "let lastKeepAlive = { active: false, reason: '' };",
+          "export const useKeepViewAlive = (active, reason = '') => { lastKeepAlive = { active: Boolean(active), reason }; };",
+          "export const __getKeepAlive = () => lastKeepAlive;",
           "export const useUiBridge = () => activeBridge;",
           "export const useUiLocale = () => 'zh-CN';",
           "export const supportsTuiLaunch = () => false;",
@@ -295,7 +299,7 @@ async function loadWorkspaceFilesPaneHarness() {
     stdin: {
       contents:
         'export { __reset, __beginRender, __flushEffects } from "react";\n' +
-        'export { __setBridge, __getToasts, __clearToasts } from "@hikoo-core/ai-weaver-ui/react";\n' +
+        'export { __setBridge, __getToasts, __clearToasts, __getKeepAlive } from "@hikoo-core/ai-weaver-ui/react";\n' +
         'export { WorkspaceFilesPane } from "./WorkspaceFilesPane.tsx";\n',
       resolveDir,
       loader: "tsx",
@@ -1005,12 +1009,16 @@ describe("Items 6 & 8: library-of-ai WorkspaceFilesPane two-phase shallow loadin
       tree = render();
       const textareaB = findNode(tree, (n) => n.type === "textarea");
       assert.ok(textareaB);
+      assert.equal(mod.__getKeepAlive().active, false);
       textareaB.props.onChange({ target: { value: "updated B" } });
       tree = render();
+      assert.deepEqual(mod.__getKeepAlive(), { active: true, reason: "dirty" });
       const saveBtnB = findNode(tree, (n) => typeof n.props?.onClick === "function" && collectText(n).join("") === "保存");
       assert.ok(saveBtnB && !saveBtnB.props.disabled);
       await saveBtnB.props.onClick();
       await new Promise((r) => setTimeout(r, 15));
+      tree = render();
+      assert.equal(mod.__getKeepAlive().active, false);
       assert.equal(writeCalls.length, 1);
       assert.equal(writeCalls[0].relativePath, "b.md");
       assert.equal(writeCalls[0].expectedEtag, "etag-b");
