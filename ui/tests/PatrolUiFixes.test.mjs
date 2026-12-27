@@ -1028,9 +1028,9 @@ describe("Library patrol UI fixes (PLG-11 UI & PLG-16)", () => {
         ],
       };
 
-      for (const [locale, expectedStash, expectedTargetPtr, expectedMismatch, expectedWorkdir] of [
-        ["zh-CN", /存在未清理的 Git Stash 暂存/, /Git 工作树或子模块/, /仓库「app」.*旧仓库的工作树/, /专属工作目录/],
-        ["en", /Unapplied Git stash entries/, /linked to an external repository/i, /repository “app”.*previous repository/i, /working directory/i],
+      for (const [locale, expectedStash, expectedTargetPtr, expectedProtected, expectedMismatch, expectedWorkdir] of [
+        ["zh-CN", /存在未清理的 Git Stash 暂存/, /Git 工作树或子模块/, /受保护的位置重叠/, /仓库「app」.*旧仓库的工作树/, /专属工作目录/],
+        ["en", /Unapplied Git stash entries/, /linked to an external repository/i, /protected location/i, /repository “app”.*previous repository/i, /working directory/i],
       ]) {
         const localeBridge = {
           ...bridge,
@@ -1135,6 +1135,9 @@ describe("Library patrol UI fixes (PLG-11 UI & PLG-16)", () => {
         });
 
         assert.match(errorText({ details: { code: "TARGET_GIT_POINTER" } }), expectedTargetPtr);
+        const protectedMsg = errorText({ code: "FAILED_PRECONDITION", message: "目标与受保护的位置重叠。", details: { code: "TARGET_PROTECTED" } });
+        assert.match(protectedMsg, expectedProtected);
+        if (locale === "en") assert.doesNotMatch(protectedMsg, /[\u4e00-\u9fff]/);
         assert.match(errorText({ details: { code: "REPO_WORKTREE_COMMON_DIR_MISMATCH", repoId: "app" } }), expectedMismatch);
         assert.match(localizeWorkspaceReason("MEMBER_WORKDIR"), expectedWorkdir);
       }
