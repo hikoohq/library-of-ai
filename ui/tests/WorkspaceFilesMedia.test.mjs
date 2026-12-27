@@ -270,15 +270,6 @@ describe("WorkspaceFilesPane local media preview & safe default-app open", () =>
       const makeBridge = (remote = false, legacyStrict = false) => ({
         platform: remote ? "linux" : "darwin",
         nodeId: remote ? "hk_host_remote" : "local",
-        getShellCapabilities: async () => ({
-          container: remote ? "web" : "electron",
-          runtimeLocation: remote ? "remote" : "local",
-          nativeFileDialog: !remote,
-          nativeDirectoryTarget: !remote,
-          nativeWindowControls: !remote,
-          nativePreviewView: !remote,
-          powerSaveBlocker: !remote,
-        }),
         invoke: async (method, params) => {
           calls.push({ method, params });
           if (method === "workspaces.files.list") {
