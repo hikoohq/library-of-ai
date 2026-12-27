@@ -1204,8 +1204,9 @@ describe("Library patrol UI fixes (PLG-11 UI & PLG-16)", () => {
       resolvePendingExportExcludes,
       switchExportExcludeInlineEdit,
     } = await loadBundle();
-    // Positive: full-width Chinese comma splits cleanly & inline edit commits on chip switch + whole-page save
+    // Positive: ZH/EN commas + newlines split & dedupe cleanly; inline edit commits on chip switch + whole-page save
     assert.deepEqual(parseExportExcludeBatch("dist，*.log"), ["dist", "*.log"]);
+    assert.deepEqual(parseExportExcludeBatch("node_modules, dist\n*.log，dist"), ["node_modules", "dist", "*.log"]);
     const switched = switchExportExcludeInlineEdit(["docs/a,b", "dist"], 0, "docs/c,d", 1);
     assert.deepEqual(switched, { ok: true, rules: ["docs/c,d", "dist"], nextIndex: 1, nextValue: "dist" });
     const flushed = resolvePendingExportExcludes({
