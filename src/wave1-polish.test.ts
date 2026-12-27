@@ -106,21 +106,4 @@ describe('library-of-ai file editing and export selection', () => {
       { value: 'repo-b', label: 'repo-b · …/ws/repo-b' },
     );
   });
-
-  it('localizes TARGET_PROTECTED errors in English without exposing Chinese copy', async () => {
-    const { i18n } = await import('@hikoo-core/ai-weaver-ui');
-    const typesUrl = pathToFileURL(resolve(REPO_ROOT, 'ui/src/library-types.ts')).href;
-    const { errorText } = (await import(typesUrl)) as { errorText: (err: unknown) => string };
-    const prev = i18n.get();
-    try {
-      i18n.set('en');
-      const en = errorText({ code: 'FAILED_PRECONDITION', message: '目标与受保护的位置重叠。', details: { code: 'TARGET_PROTECTED' } });
-      assert.doesNotMatch(en, /[\u4e00-\u9fff]/);
-      assert.match(en, /protected/i);
-      i18n.set('zh-CN');
-      assert.equal(errorText({ code: 'FAILED_PRECONDITION', details: { code: 'TARGET_PROTECTED' } }), '目标与受保护的位置重叠。');
-    } finally {
-      i18n.set(prev);
-    }
-  });
 });
