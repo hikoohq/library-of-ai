@@ -18,7 +18,11 @@ async function loadModelModule() {
           normalizeNewWorkspaceFilePath,
           isMarkdownRelativePath,
           buildCreatedFileReadState,
+          isDirectoryVisiblyExpanded,
+          pruneDirectoryCacheForRefresh,
+          removeDirectorySubtreeCache,
         } from "./workspace-files-model.ts";
+        export { toggleWorkspaceFileSelection } from "../../src/workspace-files-selection.ts";
         export { errorText } from "./library-types.ts";
       `,
       resolveDir,
@@ -582,5 +586,38 @@ describe("WorkspaceFilesPane new text file helpers & UX (#W1-5)", () => {
     } finally {
       i18n.set(prev);
     }
+  });
+
+  it("W8-16: evicts stale collapsed and failed directory cache on filter toggle or refresh so selection never rolls up parent", async () => {
+    const mod = await loadModelModule();
+    const pkg = { relativePath: "pkg", name: "pkg", kind: "dir", size: 0 };
+    const empty = { relativePath: "pkg/empty", name: "empty", kind: "file", size: 0 };
+    const staleEntries = { "": [pkg], pkg: [empty], "pkg/sub": [empty], open: [empty] };
+    const expanded = { pkg: false, "pkg/sub": true, open: true };
+
+    // Core capture: collapsed pkg (and nested pkg/sub) evicted on manual refresh and filter toggle -> selecting pkg/empty stays ["pkg/empty"]
+    assert.equal(mod.isDirectoryVisiblyExpanded("pkg/sub", expanded), false);
+    assert.equal(mod.isDirectoryVisiblyExpanded("open", expanded), true);
+    const afterRefresh = mod.pruneDirectoryCacheForRefresh(staleEntries, expanded, "collapsed-subdirs");
+    assert.deepEqual(Object.keys(afterRefresh).sort(), ["", "open"]);
+    const afterFilter = mod.pruneDirectoryCacheForRefresh(staleEntries, expanded, "all-subdirs");
+    assert.deepEqual(Object.keys(afterFilter), [""]);
+    const selected = mod.toggleWorkspaceFileSelection([], "pkg/empty", true, {
+      dirEntries: afterRefresh,
+      dirMeta: {},
+      showHidden: true,
+      onlyChanged: false,
+    });
+    assert.deepEqual(selected, ["pkg/empty"]);
+
+    // Boundary 1: failed/missing subdir reload removes target subtree while keeping sibling dirs
+    assert.deepEqual(Object.keys(mod.removeDirectorySubtreeCache(staleEntries, ["pkg"])).sort(), ["", "open"]);
+
+    // Boundary 2: WorkspaceFilesPane wires invalidation on filter toggle/refresh and eviction on failed subdir loads
+    const paneSrc = readFileSync(new URL("../src/components/WorkspaceFilesPane.tsx", import.meta.url), "utf8");
+    assert.match(paneSrc, /invalidateDirectoryCache\(invalidateMode\)/);
+    assert.match(paneSrc, /handleToggleOnlyChanged[\s\S]*?invalidateAllSubdirs:\s*true/);
+    assert.match(paneSrc, /handleToggleShowHidden[\s\S]*?invalidateAllSubdirs:\s*true/);
+    assert.match(paneSrc, /evictSubdirCache\(\[relativePath\]\)/);
   });
 });
