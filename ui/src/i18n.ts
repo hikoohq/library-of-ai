@@ -283,7 +283,6 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.git.cowAutoNotice": { "zh-CN": "当前工作区零拷贝策略：{policy}。已跟踪源码优先写时复制零拷贝，不支持时自动降级。", en: "Workspace copy policy: {policy}. Tracked files use copy-on-write cloning with automatic fallback." },
   "library.git.targetRepo": { "zh-CN": "目标仓库", en: "Target Repository" },
   "library.git.phChooseRepo": { "zh-CN": "请选择目标仓库", en: "Select a repository" },
-  "library.git.targetRepoRequired": { "zh-CN": "请选择目标仓库。", en: "Please select a target repository." },
   "library.git.targetRepoInvalid": {
     "zh-CN": "原目标仓库已失效，请重新选择目标仓库后再继续。",
     en: "The previously selected repository is no longer available. Select a repository to continue.",
@@ -403,6 +402,20 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.confirm.unregisterWithRelaysText": { "zh-CN": "取消登记将从界面隐藏该工作区关联的 {count} 条接力线程（磁盘文件保留，可随时通过「登记已有目录」恢复）。", en: "Unregistering hides {count} linked relay thread(s) from the UI (disk files remain and can be restored via Register Existing)." },
   "library.confirm.unregisterBtn": { "zh-CN": "取消登记", en: "Unregister" },
   "library.unregister.dirtyTitle": { "zh-CN": "取消登记前保存未保存的文件？", en: "Save unsaved file before unregistering?" },
+  "library.unregister.dirtyConfigTitle": { "zh-CN": "取消登记前保存未保存的配置？", en: "Save unsaved changes before unregistering?" },
+  "library.unregister.dirtyBothTitle": { "zh-CN": "取消登记前保存未保存的修改？", en: "Save unsaved changes before unregistering?" },
+  "library.unregister.dirtyConfigText": {
+    "zh-CN": "当前工作区配置存在未保存的修改。取消登记会移除当前工作区登记并关闭配置页；请先保存，或明确放弃修改后再继续。",
+    en: "This workspace has unsaved configuration changes. Unregistering removes the registration and closes this page; save first or explicitly discard before continuing.",
+  },
+  "library.unregister.dirtyBothText": {
+    "zh-CN": "当前工作区配置与文件「{name}」均存在未保存的修改。请先保存，或明确放弃修改后再继续。",
+    en: "This workspace has unsaved configuration changes and unsaved edits in \"{name}\". Save first or explicitly discard before continuing.",
+  },
+  "library.unregister.dirtyBothRootMissingText": {
+    "zh-CN": "当前工作区配置与文件「{name}」均存在未保存的修改，但当前根目录无法访问，文件无法写回磁盘。你可以取消并保留草稿，或明确放弃修改后继续。",
+    en: "This workspace has unsaved configuration changes and unsaved edits in \"{name}\", but the workspace folder is unavailable so file edits cannot be saved. Cancel to keep your drafts, or discard to continue.",
+  },
   "library.unregister.dirtyText": {
     "zh-CN": "文件「{name}」存在未保存的编辑内容。取消登记不会删除磁盘目录，但会关闭当前编辑器；请先保存至磁盘，或明确放弃修改后再继续。",
     en: "\"{name}\" has unsaved edits. Unregistering keeps files on disk but closes the editor; save to disk first or explicitly discard before continuing.",
@@ -450,6 +463,10 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.err.targetGitPointer": {
     "zh-CN": "所选目录包含指向外部仓库的 Git 工作树或子模块，不能直接零拷贝为资料副本；请改用新建分支副本或选择独立完整目录。",
     en: "The selected folder contains a Git worktree or submodule linked to an external repository and cannot be cloned as a material copy. Create a branch worktree or choose a standalone folder instead.",
+  },
+  "library.err.targetProtected": {
+    "zh-CN": "目标与受保护的位置重叠。",
+    en: "Target overlaps a protected location.",
   },
   "library.err.exportAncestor": { "zh-CN": "导出目标不能包含当前工作区。", en: "The export destination cannot contain the current workspace." },
   "library.err.exportInsideWorkspace": { "zh-CN": "导出目标目录不能位于当前工作区内部，请选择工作区外的目录。", en: "Export destination cannot be inside the current workspace. Choose an external folder." },

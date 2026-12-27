@@ -58,38 +58,30 @@ export function reconcileExportSelections(
   return { selections, removed };
 }
 
-export type UnregisterEditorGuardDecision =
-  | { action: "blocked" }
-  | { action: "proceed" }
-  | { action: "prompt"; fileName: string; canSave: boolean };
+export type UnregisterGuardKind = "file" | "config" | "both";
 
-/** Determines whether unregistering a workspace must first prompt for unsaved file editor content (M-12). */
+export type UnregisterEditorGuardDecision =
+  | { action: "proceed" }
+  | { action: "prompt"; kind: UnregisterGuardKind; fileName: string; canSave: boolean };
+
+/** Determines whether unregistering a workspace must first prompt for unsaved file or config edits (M-12). */
 export function planUnregisterWithEditorGuard(input: {
-  hasBoundGroup?: boolean;
-  editorDirty: boolean;
+  fileDirty: boolean;
+  configDirty: boolean;
   dirtyFilePath?: string | null;
   rootMissing?: boolean;
 }): UnregisterEditorGuardDecision {
-  if (input.hasBoundGroup) return { action: "blocked" };
-  if (!input.editorDirty) return { action: "proceed" };
+  if (!input.fileDirty && !input.configDirty) return { action: "proceed" };
+  const kind: UnregisterGuardKind =
+    input.fileDirty && input.configDirty ? "both" : input.fileDirty ? "file" : "config";
   const raw = input.dirtyFilePath?.trim() || "";
   const fileName = raw ? raw.split(/[\\/]/).pop() || raw : "";
-  return { action: "prompt", fileName, canSave: !input.rootMissing };
-}
-
-/** Executes the user's choice when unregistering with an unsaved editor draft (M-12). */
-export async function runUnregisterGuardChoice(input: {
-  choice: "save" | "discard" | "cancel";
-  saveFile: () => Promise<boolean>;
-  proceedUnregister: () => void;
-}): Promise<"proceeded" | "save-failed" | "cancelled"> {
-  if (input.choice === "cancel") return "cancelled";
-  if (input.choice === "save") {
-    const saved = await input.saveFile();
-    if (!saved) return "save-failed";
-  }
-  input.proceedUnregister();
-  return "proceeded";
+  return {
+    action: "prompt",
+    kind,
+    fileName,
+    canSave: input.fileDirty ? !input.rootMissing : true,
+  };
 }
 
 export interface GitDrawerRepoSelection {
@@ -106,12 +98,28 @@ export function resolveGitDrawerRepoSelection(
   repos: readonly { id: string }[],
   requestedRepoId?: string,
 ): GitDrawerRepoSelection {
-  const requested = requestedRepoId?.trim();
-  if (requested) {
-    if (repos.some((repo) => repo.id === requested)) {
-      return { repoId: requested, targetInvalid: false };
+  if (requestedRepoId) {
+    if (repos.some((repo) => repo.id === requestedRepoId)) {
+      return { repoId: requestedRepoId, targetInvalid: false };
     }
     return { repoId: "", targetInvalid: true };
   }
   return { repoId: repos[0]?.id ?? "", targetInvalid: false };
+}
+
+/** Formats a readable repo option ("名称 + 简路径") without prefix-truncated duplicate full paths (M-13). */
+export function formatGitRepoSelectOption(repo: {
+  id: string;
+  name?: string;
+  path: string;
+}): { value: string; label: string } {
+  const trimmedPath = repo.path.trim().replace(/[\\/]+$/, "");
+  const parts = trimmedPath.split(/[\\/]/).filter(Boolean);
+  const base = parts[parts.length - 1] ?? trimmedPath;
+  const name = repo.name?.trim() || repo.id.trim() || base;
+  const shortPath = parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : trimmedPath;
+  return {
+    value: repo.id,
+    label: shortPath && shortPath !== name ? `${name} · ${shortPath}` : name,
+  };
 }

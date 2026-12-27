@@ -55,61 +55,41 @@ describe('library-of-ai file editing and export selection', () => {
     assert.match(historySrc, /return \{ mode: "embedded", terminalId: res\?\.session\?\.terminalId, cwd, label \};/);
   });
 
-  it('M-12: guards unregister on dirty editor (save/cancel/fail/discard) while keeping bound-group block', async () => {
+  it('M-12: guards unregister when either config or file editor has unsaved edits', async () => {
     const modUrl = pathToFileURL(resolve(REPO_ROOT, 'ui/src/library-validation.ts')).href;
     const mod = (await import(modUrl)) as {
       planUnregisterWithEditorGuard: (input: {
-        hasBoundGroup?: boolean;
-        editorDirty: boolean;
+        fileDirty: boolean;
+        configDirty: boolean;
         dirtyFilePath?: string | null;
         rootMissing?: boolean;
-      }) => { action: string; fileName?: string; canSave?: boolean };
-      runUnregisterGuardChoice: (input: {
-        choice: 'save' | 'discard' | 'cancel';
-        saveFile: () => Promise<boolean>;
-        proceedUnregister: () => void;
-      }) => Promise<string>;
+      }) => { action: string; kind?: string; fileName?: string; canSave?: boolean };
     };
 
     assert.deepEqual(
-      mod.planUnregisterWithEditorGuard({ editorDirty: true, dirtyFilePath: 'docs/notes.md' }),
-      { action: 'prompt', fileName: 'notes.md', canSave: true },
+      mod.planUnregisterWithEditorGuard({ fileDirty: false, configDirty: false }),
+      { action: 'proceed' },
     );
     assert.deepEqual(
-      mod.planUnregisterWithEditorGuard({ hasBoundGroup: true, editorDirty: true, dirtyFilePath: 'docs/notes.md' }),
-      { action: 'blocked' },
+      mod.planUnregisterWithEditorGuard({ fileDirty: false, configDirty: true }),
+      { action: 'prompt', kind: 'config', fileName: '', canSave: true },
     );
-
-    let proceeded = 0;
-    assert.equal(
-      await mod.runUnregisterGuardChoice({ choice: 'save', saveFile: async () => true, proceedUnregister: () => { proceeded += 1; } }),
-      'proceeded',
+    assert.deepEqual(
+      mod.planUnregisterWithEditorGuard({ fileDirty: true, configDirty: true, dirtyFilePath: 'docs/notes.md', rootMissing: true }),
+      { action: 'prompt', kind: 'both', fileName: 'notes.md', canSave: false },
     );
-    assert.equal(proceeded, 1);
-
-    assert.equal(
-      await mod.runUnregisterGuardChoice({ choice: 'save', saveFile: async () => false, proceedUnregister: () => { proceeded += 1; } }),
-      'save-failed',
-    );
-    assert.equal(
-      await mod.runUnregisterGuardChoice({ choice: 'cancel', saveFile: async () => true, proceedUnregister: () => { proceeded += 1; } }),
-      'cancelled',
-    );
-    assert.equal(proceeded, 1);
-
-    assert.equal(
-      await mod.runUnregisterGuardChoice({ choice: 'discard', saveFile: async () => false, proceedUnregister: () => { proceeded += 1; } }),
-      'proceeded',
-    );
-    assert.equal(proceeded, 2);
   });
 
-  it('M-13: switching from worktree to create-branch preserves selected repo and refuses silent fallback when invalid', async () => {
+  it('M-13: preserves selected repo on switch, refuses silent fallback, and formats readable repo labels', async () => {
     const modUrl = pathToFileURL(resolve(REPO_ROOT, 'ui/src/library-validation.ts')).href;
     const mod = (await import(modUrl)) as {
       resolveGitDrawerRepoSelection: (repos: readonly { id: string }[], requestedRepoId?: string) => {
         repoId: string;
         targetInvalid: boolean;
+      };
+      formatGitRepoSelectOption: (repo: { id: string; name?: string; path: string }) => {
+        value: string;
+        label: string;
       };
     };
 
@@ -121,5 +101,26 @@ describe('library-of-ai file editing and export selection', () => {
       mod.resolveGitDrawerRepoSelection([{ id: 'repo-a' }], 'repo-b'),
       { repoId: '', targetInvalid: true },
     );
+    assert.deepEqual(
+      mod.formatGitRepoSelectOption({ id: 'repo-b', path: '/private/tmp/sk/6e39e568/ws/repo-b' }),
+      { value: 'repo-b', label: 'repo-b · …/ws/repo-b' },
+    );
+  });
+
+  it('localizes TARGET_PROTECTED errors in English without exposing Chinese copy', async () => {
+    const { i18n } = await import('@hikoo-core/ai-weaver-ui');
+    const typesUrl = pathToFileURL(resolve(REPO_ROOT, 'ui/src/library-types.ts')).href;
+    const { errorText } = (await import(typesUrl)) as { errorText: (err: unknown) => string };
+    const prev = i18n.get();
+    try {
+      i18n.set('en');
+      const en = errorText({ code: 'FAILED_PRECONDITION', message: '目标与受保护的位置重叠。', details: { code: 'TARGET_PROTECTED' } });
+      assert.doesNotMatch(en, /[\u4e00-\u9fff]/);
+      assert.match(en, /protected/i);
+      i18n.set('zh-CN');
+      assert.equal(errorText({ code: 'FAILED_PRECONDITION', details: { code: 'TARGET_PROTECTED' } }), '目标与受保护的位置重叠。');
+    } finally {
+      i18n.set(prev);
+    }
   });
 });
