@@ -99,12 +99,6 @@ export function parseExportExcludeBatch(raw: string): string[] {
   return out;
 }
 
-/** True when a single-line input contains an EN or ZH comma (eligible for single literal add). */
-export function hasBatchCommaSeparator(raw: string): boolean {
-  const trimmed = raw.trim();
-  return Boolean(trimmed) && !/[\r\n]/.test(trimmed) && /[,，]/.test(trimmed);
-}
-
 /** Append unique rules to existing list without re-splitting existing entries. */
 export function mergeExportExcludeRules(
   existing: readonly string[],
@@ -142,4 +136,92 @@ export function replaceExportExcludeRule(
   }
   const rules = existing.map((item, i) => (i === index ? trimmed : item));
   return { ok: true, rules };
+}
+
+export interface PendingExcludesResolutionError {
+  target: "edit" | "batch";
+  rule: string;
+  issue: ExportExcludeRuleIssue | "duplicate" | "max";
+}
+
+/**
+ * Commit an active inline edit (when switching to another chip) before opening `nextIndex`,
+ * rejecting invalid edits instead of silently dropping the previous rule's changes.
+ */
+export function switchExportExcludeInlineEdit(
+  rules: readonly string[],
+  editingIndex: number | null,
+  editingValue: string,
+  nextIndex: number,
+):
+  | { ok: true; rules: string[]; nextIndex: number; nextValue: string }
+  | { ok: false; error: PendingExcludesResolutionError } {
+  if (nextIndex < 0 || nextIndex >= rules.length) {
+    return { ok: false, error: { target: "edit", rule: "", issue: "invalid" } };
+  }
+  if (editingIndex === null) {
+    return { ok: true, rules: [...rules], nextIndex, nextValue: rules[nextIndex] };
+  }
+  if (editingIndex === nextIndex) {
+    return { ok: true, rules: [...rules], nextIndex, nextValue: editingValue };
+  }
+  const edited = replaceExportExcludeRule(rules, editingIndex, editingValue);
+  if (!edited.ok) {
+    return { ok: false, error: { target: "edit", rule: editingValue.trim(), issue: edited.issue } };
+  }
+  return { ok: true, rules: edited.rules, nextIndex, nextValue: edited.rules[nextIndex] };
+}
+
+/**
+ * Validate and fold active inline edit + pending batch input into `rules` in one shared path
+ * used by both "Add Rules" and whole-page Save.
+ */
+export function resolvePendingExportExcludes(params: {
+  rules: readonly string[];
+  editingIndex: number | null;
+  editingValue: string;
+  pendingBatchText: string;
+  max?: number;
+}):
+  | { ok: true; rules: string[] }
+  | { ok: false; error: PendingExcludesResolutionError } {
+  const max = params.max ?? MAX_EXPORT_EXCLUDES;
+  let nextRules = [...params.rules];
+  if (params.editingIndex !== null) {
+    const edited = replaceExportExcludeRule(nextRules, params.editingIndex, params.editingValue);
+    if (!edited.ok) {
+      return { ok: false, error: { target: "edit", rule: params.editingValue.trim(), issue: edited.issue } };
+    }
+    nextRules = edited.rules;
+  }
+  const candidates = parseExportExcludeBatch(params.pendingBatchText);
+  if (candidates.length > 0) {
+    for (const candidate of candidates) {
+      const check = validateExportExcludeRule(candidate);
+      if (!check.ok) {
+        return { ok: false, error: { target: "batch", rule: candidate, issue: check.issue } };
+      }
+    }
+    const merged = mergeExportExcludeRules(nextRules, candidates, max);
+    if (merged.overflow > 0) {
+      return { ok: false, error: { target: "batch", rule: "", issue: "max" } };
+    }
+    nextRules = merged.rules;
+  }
+  return { ok: true, rules: nextRules };
+}
+
+/** Pure Clear All state transition: clears both committed rules and pending batch/inline inputs. */
+export function clearExportExcludesState(): {
+  exportExcludes: string[];
+  pendingExcludeText: string;
+  editingExcludeIndex: null;
+  editingExcludeValue: string;
+} {
+  return {
+    exportExcludes: [],
+    pendingExcludeText: "",
+    editingExcludeIndex: null,
+    editingExcludeValue: "",
+  };
 }

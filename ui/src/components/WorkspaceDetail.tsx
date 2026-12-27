@@ -50,13 +50,13 @@ const RESERVED_REPO_IDS = ["worktrees", "artifacts"] as const;
 import { t } from "../i18n.js";
 import {
   MAX_EXPORT_EXCLUDES,
-  hasBatchCommaSeparator,
-  mergeExportExcludeRules,
+  clearExportExcludesState,
   parseExportExcludeBatch,
   replaceExportExcludeRule,
-  validateExportExcludeRule,
+  resolvePendingExportExcludes,
+  switchExportExcludeInlineEdit,
   validateWorkspaceName,
-  type ExportExcludeRuleIssue,
+  type PendingExcludesResolutionError,
 } from "../library-validation.js";
 import {
   buildWorkspaceDetailValidationIssues,
@@ -649,7 +649,10 @@ export function WorkspaceDetail({
     () => (rootMissing ? [] : parseExportExcludeBatch(pendingExcludeText)),
     [pendingExcludeText, rootMissing],
   );
-  const excludesPending = !rootMissing && (pendingExcludeText.trim().length > 0 || editingExcludeIndex !== null);
+  const hasInlineExcludeChange =
+    editingExcludeIndex !== null &&
+    editingExcludeValue.trim() !== (pageDraft.draft.exportExcludes[editingExcludeIndex] ?? "");
+  const excludesPending = !rootMissing && (pendingExcludeText.trim().length > 0 || hasInlineExcludeChange);
   const basicDirty = !sameBasic(pageDraft.draft, pageDraft.baseline, rootMissing);
   const tagsDirty = !sameList(pageDraft.draft.userTags, pageDraft.baseline.userTags);
   const cowDirty = !rootMissing && (!sameCow(pageDraft.draft, pageDraft.baseline) || excludesPending);
@@ -669,60 +672,90 @@ export function WorkspaceDetail({
   const pageConfigDirty = pageDraft.dirty || (!rootMissing && (sandboxHasPending || excludesPending));
   const anyDirty = pageConfigDirty || filesEditorDirty || servicesModalDirty;
 
-  const formatExcludeIssue = useCallback(
-    (rule: string, issue: ExportExcludeRuleIssue | "duplicate") => {
-      if (issue === "empty") return t("library.detail.excludesErrEmpty", "排除规则不能为空。");
-      if (issue === "duplicate") return t("library.detail.excludesErrDup", "该排除规则已存在。");
-      if (issue === "absolute") {
-        return t("library.detail.excludesErrAbsolute", "排除规则「{rule}」必须为工作区内的相对路径。", { rule });
-      }
-      return t("library.detail.excludesErrInvalid", "排除规则「{rule}」不能指向当前目录或上级目录（. / ..）。", { rule });
+  const formatExcludeError = useCallback((err: PendingExcludesResolutionError) => {
+    if (err.issue === "max") {
+      return t("library.detail.excludesErrMax", "最多支持 {max} 条导出排除规则，请先精简后再添加。", {
+        max: MAX_EXPORT_EXCLUDES,
+      });
+    }
+    if (err.issue === "empty") return t("library.detail.excludesErrEmpty", "排除规则不能为空。");
+    if (err.issue === "duplicate") return t("library.detail.excludesErrDup", "该排除规则已存在。");
+    if (err.issue === "absolute") {
+      return t("library.detail.excludesErrAbsolute", "排除规则「{rule}」必须为工作区内的相对路径。", { rule: err.rule });
+    }
+    return t("library.detail.excludesErrInvalid", "排除规则「{rule}」不能指向当前目录或上级目录（. / ..）。", {
+      rule: err.rule,
+    });
+  }, []);
+
+  const failExcludeSave = useCallback(
+    (err: PendingExcludesResolutionError) => {
+      const msg = formatExcludeError(err);
+      setExcludeError(msg);
+      setSaveError(msg);
+      toast.push({ tone: "error", text: msg });
+      jumpToOverviewCard("cow");
+      const focusId = err.target === "edit" ? `${idPrefix}-exclude-edit` : `${idPrefix}-excludes`;
+      window.requestAnimationFrame(() => focusFormField(focusId));
     },
-    [],
+    [formatExcludeError, idPrefix, jumpToOverviewCard, toast],
   );
 
-  const commitAddExcludes = useCallback(
-    (mode: "batch" | "literal") => {
-      const candidates =
-        mode === "literal"
-          ? [pendingExcludeText.trim()].filter(Boolean)
-          : parseExportExcludeBatch(pendingExcludeText);
-      if (candidates.length === 0) return;
-      for (const candidate of candidates) {
-        const check = validateExportExcludeRule(candidate);
-        if (!check.ok) {
-          setExcludeError(formatExcludeIssue(candidate, check.issue));
-          return;
-        }
-      }
-      const merged = mergeExportExcludeRules(pageDraft.draft.exportExcludes, candidates, MAX_EXPORT_EXCLUDES);
-      if (merged.overflow > 0) {
-        setExcludeError(
-          t("library.detail.excludesErrMax", "最多支持 {max} 条导出排除规则，请先精简后再添加。", {
-            max: MAX_EXPORT_EXCLUDES,
-          }),
-        );
-        return;
-      }
-      setExcludeError(null);
-      setPendingExcludeText("");
-      pageDraft.patchDraft({ exportExcludes: merged.rules });
-    },
-    [formatExcludeIssue, pageDraft, pendingExcludeText],
-  );
+  const commitAddExcludes = useCallback(() => {
+    if (!pendingExcludeText.trim()) return;
+    const resolved = resolvePendingExportExcludes({
+      rules: pageDraft.draft.exportExcludes,
+      editingIndex: editingExcludeIndex,
+      editingValue: editingExcludeValue,
+      pendingBatchText: pendingExcludeText,
+      max: MAX_EXPORT_EXCLUDES,
+    });
+    if (!resolved.ok) {
+      setExcludeError(formatExcludeError(resolved.error));
+      return;
+    }
+    setExcludeError(null);
+    setPendingExcludeText("");
+    setEditingExcludeIndex(null);
+    setEditingExcludeValue("");
+    pageDraft.patchDraft({ exportExcludes: resolved.rules });
+  }, [editingExcludeIndex, editingExcludeValue, formatExcludeError, pageDraft, pendingExcludeText]);
 
   const commitInlineExcludeEdit = useCallback(() => {
     if (editingExcludeIndex === null) return;
     const res = replaceExportExcludeRule(pageDraft.draft.exportExcludes, editingExcludeIndex, editingExcludeValue);
     if (!res.ok) {
-      setExcludeError(formatExcludeIssue(editingExcludeValue.trim(), res.issue));
+      setExcludeError(formatExcludeError({ target: "edit", rule: editingExcludeValue.trim(), issue: res.issue }));
       return;
     }
     setExcludeError(null);
     setEditingExcludeIndex(null);
     setEditingExcludeValue("");
     pageDraft.patchDraft({ exportExcludes: res.rules });
-  }, [editingExcludeIndex, editingExcludeValue, formatExcludeIssue, pageDraft]);
+  }, [editingExcludeIndex, editingExcludeValue, formatExcludeError, pageDraft]);
+
+  const handleOpenInlineExcludeEdit = useCallback(
+    (nextIndex: number) => {
+      const switched = switchExportExcludeInlineEdit(
+        pageDraft.draft.exportExcludes,
+        editingExcludeIndex,
+        editingExcludeValue,
+        nextIndex,
+      );
+      if (!switched.ok) {
+        setExcludeError(formatExcludeError(switched.error));
+        window.requestAnimationFrame(() => focusFormField(`${idPrefix}-exclude-edit`));
+        return;
+      }
+      setExcludeError(null);
+      if (!sameList(switched.rules, pageDraft.draft.exportExcludes)) {
+        pageDraft.patchDraft({ exportExcludes: switched.rules });
+      }
+      setEditingExcludeIndex(switched.nextIndex);
+      setEditingExcludeValue(switched.nextValue);
+    },
+    [editingExcludeIndex, editingExcludeValue, formatExcludeError, idPrefix, pageDraft],
+  );
 
   const handleRemoveExclude = useCallback(
     (index: number) => {
@@ -741,10 +774,12 @@ export function WorkspaceDetail({
   );
 
   const handleClearExcludes = useCallback(() => {
+    const cleared = clearExportExcludesState();
     setExcludeError(null);
-    setEditingExcludeIndex(null);
-    setEditingExcludeValue("");
-    pageDraft.patchDraft({ exportExcludes: [] });
+    setPendingExcludeText(cleared.pendingExcludeText);
+    setEditingExcludeIndex(cleared.editingExcludeIndex);
+    setEditingExcludeValue(cleared.editingExcludeValue);
+    pageDraft.patchDraft({ exportExcludes: cleared.exportExcludes });
   }, [pageDraft]);
 
   useEffect(() => {
@@ -1088,54 +1123,25 @@ export function WorkspaceDetail({
       ? { ...snap, sandbox: flushedSandbox.sandbox }
       : snap;
     if (!rootMissing && (editingExcludeIndex !== null || pendingExcludeText.trim())) {
-      let nextExcludes = [...effectiveSnap.exportExcludes];
-      if (editingExcludeIndex !== null) {
-        const edited = replaceExportExcludeRule(nextExcludes, editingExcludeIndex, editingExcludeValue);
-        if (!edited.ok) {
-          const msg = formatExcludeIssue(editingExcludeValue.trim(), edited.issue);
-          setExcludeError(msg);
-          setSaveError(msg);
-          toast.push({ tone: "error", text: msg });
-          jumpToOverviewCard("cow");
-          window.requestAnimationFrame(() => focusFormField(`${idPrefix}-exclude-edit`));
-          return;
-        }
-        nextExcludes = edited.rules;
-      }
-      if (pendingExcludeText.trim()) {
-        const candidates = parseExportExcludeBatch(pendingExcludeText);
-        for (const candidate of candidates) {
-          const check = validateExportExcludeRule(candidate);
-          if (!check.ok) {
-            const msg = formatExcludeIssue(candidate, check.issue);
-            setExcludeError(msg);
-            setSaveError(msg);
-            toast.push({ tone: "error", text: msg });
-            jumpToOverviewCard("cow");
-            window.requestAnimationFrame(() => focusFormField(`${idPrefix}-excludes`));
-            return;
-          }
-        }
-        const merged = mergeExportExcludeRules(nextExcludes, candidates, MAX_EXPORT_EXCLUDES);
-        if (merged.overflow > 0) {
-          const msg = t("library.detail.excludesErrMax", "最多支持 {max} 条导出排除规则，请先精简后再添加。", {
-            max: MAX_EXPORT_EXCLUDES,
-          });
-          setExcludeError(msg);
-          setSaveError(msg);
-          toast.push({ tone: "error", text: msg });
-          jumpToOverviewCard("cow");
-          window.requestAnimationFrame(() => focusFormField(`${idPrefix}-excludes`));
-          return;
-        }
-        nextExcludes = merged.rules;
+      const resolved = resolvePendingExportExcludes({
+        rules: effectiveSnap.exportExcludes,
+        editingIndex: editingExcludeIndex,
+        editingValue: editingExcludeValue,
+        pendingBatchText: pendingExcludeText,
+        max: MAX_EXPORT_EXCLUDES,
+      });
+      if (!resolved.ok) {
+        failExcludeSave(resolved.error);
+        return;
       }
       setPendingExcludeText("");
       setEditingExcludeIndex(null);
       setEditingExcludeValue("");
       setExcludeError(null);
-      pageDraft.patchDraft({ exportExcludes: nextExcludes });
-      effectiveSnap = { ...effectiveSnap, exportExcludes: nextExcludes };
+      if (!sameList(resolved.rules, effectiveSnap.exportExcludes)) {
+        pageDraft.patchDraft({ exportExcludes: resolved.rules });
+        effectiveSnap = { ...effectiveSnap, exportExcludes: resolved.rules };
+      }
     }
     const effectiveSandboxDirty = !rootMissing && !sameSandbox(effectiveSnap.sandbox, base.sandbox);
 
@@ -1758,7 +1764,7 @@ export function WorkspaceDetail({
                                   fieldLabel={t("library.detail.fieldExcludesShort", "导出排除规则")}
                                   content={t(
                                     "library.detail.fieldExcludesHint",
-                                    "支持中/英文逗号或换行批量输入（如 node_modules, dist，*.log）；含逗号的单条路径可按单条原样添加或点击已有规则独立编辑；敏感凭据与外部软链始终自动排除。",
+                                    "支持中/英文逗号或换行批量输入（如 node_modules, dist，*.log）；点击已有规则可独立编辑并按字面保留逗号；敏感凭据与外部软链始终自动排除。",
                                   )}
                                 />
                               }
@@ -1821,11 +1827,7 @@ export function WorkspaceDetail({
                                             className="library-exclude-chip-btn"
                                             title={rule}
                                             aria-label={t("library.detail.excludesEditAria", "编辑排除规则 {rule}", { rule })}
-                                            onClick={() => {
-                                              setExcludeError(null);
-                                              setEditingExcludeIndex(idx);
-                                              setEditingExcludeValue(rule);
-                                            }}
+                                            onClick={() => handleOpenInlineExcludeEdit(idx)}
                                           >
                                             {rule}
                                           </button>
@@ -1839,11 +1841,6 @@ export function WorkspaceDetail({
                                           </button>
                                         </span>
                                       ),
-                                    )}
-                                    {pageDraft.draft.exportExcludes.length > 1 && (
-                                      <Button size="small" variant="quiet" onClick={handleClearExcludes}>
-                                        {t("library.detail.excludesClearAll", "清空全部")}
-                                      </Button>
                                     )}
                                   </div>
                                 )}
@@ -1863,7 +1860,7 @@ export function WorkspaceDetail({
                                   onKeyDown={(e) => {
                                     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && pendingExcludeText.trim()) {
                                       e.preventDefault();
-                                      commitAddExcludes("batch");
+                                      commitAddExcludes();
                                     }
                                   }}
                                 />
@@ -1875,18 +1872,13 @@ export function WorkspaceDetail({
                                       !pendingExcludeText.trim() ||
                                       pageDraft.draft.exportExcludes.length >= MAX_EXPORT_EXCLUDES
                                     }
-                                    onClick={() => commitAddExcludes("batch")}
+                                    onClick={commitAddExcludes}
                                   >
                                     {t("library.detail.excludesAddBtn", "添加规则")}
                                   </Button>
-                                  {hasBatchCommaSeparator(pendingExcludeText) && (
-                                    <Button
-                                      size="small"
-                                      variant="quiet"
-                                      disabled={pageDraft.draft.exportExcludes.length >= MAX_EXPORT_EXCLUDES}
-                                      onClick={() => commitAddExcludes("literal")}
-                                    >
-                                      {t("library.detail.excludesAddLiteralBtn", "按单条原样添加")}
+                                  {pageDraft.draft.exportExcludes.length > 0 && (
+                                    <Button size="small" variant="quiet" onClick={handleClearExcludes}>
+                                      {t("library.detail.excludesClearAll", "清空全部")}
                                     </Button>
                                   )}
                                 </div>

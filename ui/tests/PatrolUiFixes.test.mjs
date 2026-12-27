@@ -35,7 +35,7 @@ function loadBundle() {
           'export { WorkspaceCleanupPanel } from "./components/WorkspaceCleanupPanel.tsx";',
           'export { WorkspaceDetail } from "./components/WorkspaceDetail.tsx";',
           'export { errorText, localizeWorkspaceReason, resolveWorkspaceSandboxDraft } from "./library-types.ts";',
-          'export { hasBatchCommaSeparator, mergeExportExcludeRules, parseExportExcludeBatch, replaceExportExcludeRule, validateExportExcludeRule } from "./library-validation.ts";',
+          'export { clearExportExcludesState, parseExportExcludeBatch, replaceExportExcludeRule, resolvePendingExportExcludes, switchExportExcludeInlineEdit } from "./library-validation.ts";',
         ].join("\n"),
         resolveDir: UI_SRC,
         loader: "ts",
@@ -1197,24 +1197,40 @@ describe("Library patrol UI fixes (PLG-11 UI & PLG-16)", () => {
     }
   });
 
-  it("W16-M09: export excludes split ZH/EN commas & newlines while preserving literal-comma rules", async () => {
+  it("W16-M09: export excludes split ZH/EN commas, preserve inline edits on switch/save, and clear all including pending text", async () => {
     const {
-      hasBatchCommaSeparator,
-      mergeExportExcludeRules,
+      clearExportExcludesState,
       parseExportExcludeBatch,
-      replaceExportExcludeRule,
+      resolvePendingExportExcludes,
+      switchExportExcludeInlineEdit,
     } = await loadBundle();
-    // Positive: full-width Chinese comma splits cleanly into distinct rules
+    // Positive: full-width Chinese comma splits cleanly & inline edit commits on chip switch + whole-page save
     assert.deepEqual(parseExportExcludeBatch("dist，*.log"), ["dist", "*.log"]);
-    assert.deepEqual(parseExportExcludeBatch("node_modules, dist\n*.log，dist"), ["node_modules", "dist", "*.log"]);
-    // Boundary 1: literal-comma single path can be edited & preserved without auto-resplitting existing items
-    assert.equal(hasBatchCommaSeparator("data，v1"), true);
-    const merged = mergeExportExcludeRules(["keep,literal"], parseExportExcludeBatch("dist，*.log"));
-    assert.deepEqual(merged, { rules: ["keep,literal", "dist", "*.log"], overflow: 0 });
-    const edited = replaceExportExcludeRule(merged.rules, 0, "报告，草稿");
-    assert.deepEqual(edited, { ok: true, rules: ["报告，草稿", "dist", "*.log"] });
-    // Boundary 2: clearing produces empty array and rejects absolute/parent escape rules
-    assert.deepEqual(mergeExportExcludeRules([], []).rules, []);
-    assert.deepEqual(replaceExportExcludeRule(["dist"], 0, "../escape"), { ok: false, issue: "invalid" });
+    const switched = switchExportExcludeInlineEdit(["docs/a,b", "dist"], 0, "docs/c,d", 1);
+    assert.deepEqual(switched, { ok: true, rules: ["docs/c,d", "dist"], nextIndex: 1, nextValue: "dist" });
+    const flushed = resolvePendingExportExcludes({
+      rules: switched.rules,
+      editingIndex: switched.nextIndex,
+      editingValue: "build",
+      pendingBatchText: "dist，*.log",
+    });
+    assert.deepEqual(flushed, { ok: true, rules: ["docs/c,d", "build", "dist", "*.log"] });
+
+    // Boundary 1 (M-1): Clear All empties both rules and pending batch text so subsequent save yields []
+    const cleared = clearExportExcludesState();
+    assert.deepEqual(
+      resolvePendingExportExcludes({
+        rules: cleared.exportExcludes,
+        editingIndex: cleared.editingExcludeIndex,
+        editingValue: cleared.editingExcludeValue,
+        pendingBatchText: cleared.pendingExcludeText,
+      }),
+      { ok: true, rules: [] },
+    );
+
+    // Boundary 2 (M-2): invalid inline edit blocks chip switch instead of silently dropping edits
+    const blocked = switchExportExcludeInlineEdit(["docs/a,b", "dist"], 0, "../escape", 1);
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.error.issue, "invalid");
   });
 });
