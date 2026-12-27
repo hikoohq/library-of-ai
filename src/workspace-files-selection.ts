@@ -268,15 +268,18 @@ export function pruneSelectedPaths(
   selectedPaths: readonly string[],
   ctx: Pick<TreeSelectionContext, "dirEntries" | "onlyChanged">,
 ): string[] {
-  const collapsed = collapseSelectedPaths(selectedPaths);
-  if (collapsed.length === 0) return collapsed;
+  if (selectedPaths.length === 0) return [];
+
+  const rootEntries = ctx.dirEntries[""];
+  if (!rootEntries) return [];
 
   if (ctx.onlyChanged) {
-    const entries = ctx.dirEntries[""];
-    if (!entries) return [];
-    const selectable = new Set(entries.filter(isWorkspaceFileSelectable).map((e) => e.relativePath));
-    return collapsed.filter((p) => selectable.has(p));
+    const selectable = new Set(rootEntries.filter(isWorkspaceFileSelectable).map((e) => e.relativePath));
+    return collapseSelectedPaths(selectedPaths.filter((p) => selectable.has(p)));
   }
+
+  const collapsed = collapseSelectedPaths(selectedPaths);
+  if (collapsed.length === 0) return collapsed;
 
   const kept: string[] = [];
   for (const path of collapsed) {

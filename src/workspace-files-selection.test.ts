@@ -272,4 +272,22 @@ test("pruneSelectedPaths drops vanished entries while keeping valid and unloaded
     pruneSelectedPaths(["docs/01.md", "docs/deleted-externally.md", "README.md", ".hikoo"], ctx),
     ["docs/01.md", "README.md"],
   );
+  // Unloaded / invalidated root listing returns empty selection in both filter modes
+  assert.deepEqual(pruneSelectedPaths(["docs", "README.md"], { dirEntries: {}, onlyChanged: false }), []);
+  assert.deepEqual(pruneSelectedPaths(["docs", "README.md"], { dirEntries: {}, onlyChanged: true }), []);
+  // In onlyChanged mode, stale ancestor folders do not shadow valid changed child entries
+  const changedCtx = {
+    dirEntries: {
+      "": [
+        makeEntry("folder/note.md", "file", { gitStatus: "M" }),
+        makeEntry("folder/deleted.ts", "file", { gitStatus: "D" }),
+        makeEntry(".hikoo/meta.json", "file", { protected: true }),
+      ],
+    },
+    onlyChanged: true,
+  };
+  assert.deepEqual(
+    pruneSelectedPaths(["empty", "folder", "folder/note.md", "folder/deleted.ts", ".hikoo/meta.json"], changedCtx),
+    ["folder/note.md"],
+  );
 });
