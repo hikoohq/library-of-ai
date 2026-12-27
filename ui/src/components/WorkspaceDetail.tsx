@@ -21,6 +21,7 @@ import {
   FactList,
   Field,
   HelpTip,
+  LightDialog,
   Notice,
   PageSaveBar,
   PaperSelect,
@@ -48,7 +49,11 @@ import {
 
 const RESERVED_REPO_IDS = ["worktrees", "artifacts"] as const;
 import { t } from "../i18n.js";
-import { validateWorkspaceName } from "../library-validation.js";
+import {
+  planUnregisterWithEditorGuard,
+  runUnregisterGuardChoice,
+  validateWorkspaceName,
+} from "../library-validation.js";
 import {
   buildWorkspaceDetailValidationIssues,
   isAbsoluteFilesystemPath,
@@ -324,6 +329,13 @@ export function WorkspaceDetail({
   } | null>(null);
   const [filesEditorDirty, setFilesEditorDirty] = useState(false);
   const [filesDirtyPath, setFilesDirtyPath] = useState<string | null>(null);
+  const filesSaveRef = useRef<(() => Promise<boolean>) | null>(null);
+  const [pendingUnregisterGuard, setPendingUnregisterGuard] = useState<{
+    workspace: { id: string; name: string; rootMissing?: boolean; relayThreadCount?: number };
+    fileName: string;
+    canSave: boolean;
+  } | null>(null);
+  const [savingBeforeUnregister, setSavingBeforeUnregister] = useState(false);
   const [servicesModalDirty, setServicesModalDirty] = useState(false);
   const [servicesSummary, setServicesSummary] = useState<WorkspaceServicesSummary | null>(null);
   const [loadedPortRange, setLoadedPortRange] = useState<{ workspaceId: string; range?: WorkspacePortRange } | null>(null);
@@ -395,6 +407,8 @@ export function WorkspaceDetail({
   useEffect(() => {
     setFilesEditorDirty(false);
     setFilesDirtyPath(null);
+    setPendingUnregisterGuard(null);
+    setSavingBeforeUnregister(false);
   }, [detail.id]);
 
   useEffect(() => {
@@ -1150,6 +1164,28 @@ export function WorkspaceDetail({
     return cfg?.enabled && actor ? `${statusLabel} · ${actor}` : statusLabel;
   })();
 
+  const handleGuardedUnregister = useCallback(
+    (workspace: { id: string; name: string; rootMissing?: boolean; relayThreadCount?: number }) => {
+      const decision = planUnregisterWithEditorGuard({
+        hasBoundGroup: Boolean(!workspace.rootMissing && detail.group),
+        editorDirty: filesEditorDirty,
+        dirtyFilePath: filesDirtyPath,
+        rootMissing: Boolean(workspace.rootMissing || detail.rootMissing),
+      });
+      if (decision.action === "blocked") return;
+      if (decision.action === "proceed") {
+        onUnregister(workspace);
+        return;
+      }
+      setPendingUnregisterGuard({
+        workspace,
+        fileName: decision.fileName,
+        canSave: decision.canSave,
+      });
+    },
+    [detail.group, detail.rootMissing, filesDirtyPath, filesEditorDirty, onUnregister],
+  );
+
   const panelClass = `spc-panel library-detail-cards${justCreated ? " spc-unlock-enter" : ""}`;
   const workspaceMoreItems: ActionMenuItem[] = [
     {
@@ -1170,7 +1206,7 @@ export function WorkspaceDetail({
         : undefined,
       onSelect: () => {
         if (detail.group) return;
-        onUnregister({ id: detail.id, name: detail.name, rootMissing: false });
+        handleGuardedUnregister({ id: detail.id, name: detail.name, rootMissing: false });
       },
     },
   ];
@@ -1195,7 +1231,7 @@ export function WorkspaceDetail({
               <Button
                 size="small"
                 variant="danger"
-                onClick={() => onUnregister({ id: detail.id, name: detail.name, rootMissing: true })}
+                onClick={() => handleGuardedUnregister({ id: detail.id, name: detail.name, rootMissing: true })}
               >
                 {t("library.action.removeInvalid", "移除失效登记")}
               </Button>
@@ -1338,8 +1374,9 @@ export function WorkspaceDetail({
               setFilesEditorDirty(dirty);
               setFilesDirtyPath(dirty ? (filePath ?? null) : null);
             }}
+            saveEditorRef={filesSaveRef}
             onGoRebindRoot={handleGoRebindRoot}
-            onUnregister={onUnregister}
+            onUnregister={handleGuardedUnregister}
             onWorkspaceChanged={handleRefreshAll}
             onRefreshEntries={onRefresh}
             onStatus={onStatus}
@@ -1484,7 +1521,7 @@ export function WorkspaceDetail({
                     onBeforeArchiveCleanup={onBeforeArchiveCleanup}
                     onArchiveCleanupAborted={onArchiveCleanupAborted}
                     onCleaned={onCleaned}
-                    onUnregister={onUnregister}
+                    onUnregister={handleGuardedUnregister}
                     onStatus={onStatus}
                   />
                 </div>
@@ -2059,6 +2096,86 @@ export function WorkspaceDetail({
           if (req) void executeUnifiedSave(req.payload, req.snap, req.flags);
         }}
       />
+
+      <LightDialog
+        open={pendingUnregisterGuard !== null}
+        size="sm"
+        busy={savingBeforeUnregister}
+        closeOnBackdrop={!savingBeforeUnregister}
+        title={t("library.unregister.dirtyTitle", "取消登记前保存未保存的文件？")}
+        onClose={() => {
+          if (!savingBeforeUnregister) setPendingUnregisterGuard(null);
+        }}
+        footer={
+          <>
+            <Button
+              size="small"
+              disabled={savingBeforeUnregister}
+              onClick={() => setPendingUnregisterGuard(null)}
+            >
+              {t("library.action.cancel", "取消")}
+            </Button>
+            <Button
+              size="small"
+              variant="quiet"
+              className="sp-button--danger"
+              disabled={savingBeforeUnregister}
+              onClick={() => {
+                if (!pendingUnregisterGuard) return;
+                const target = pendingUnregisterGuard.workspace;
+                setPendingUnregisterGuard(null);
+                void runUnregisterGuardChoice({
+                  choice: "discard",
+                  saveFile: async () => false,
+                  proceedUnregister: () => onUnregister(target),
+                });
+              }}
+            >
+              {t("library.unregister.discardAndContinue", "放弃修改并继续")}
+            </Button>
+            {pendingUnregisterGuard?.canSave && (
+              <Button
+                size="small"
+                variant="primary"
+                busy={savingBeforeUnregister}
+                disabled={savingBeforeUnregister}
+                onClick={() => {
+                  if (!pendingUnregisterGuard || savingBeforeUnregister) return;
+                  const target = pendingUnregisterGuard.workspace;
+                  setSavingBeforeUnregister(true);
+                  void runUnregisterGuardChoice({
+                    choice: "save",
+                    saveFile: async () => (await filesSaveRef.current?.()) === true,
+                    proceedUnregister: () => {
+                      setPendingUnregisterGuard(null);
+                      onUnregister(target);
+                    },
+                  }).finally(() => {
+                    setSavingBeforeUnregister(false);
+                    setPendingUnregisterGuard(null);
+                  });
+                }}
+              >
+                {t("library.unregister.saveAndContinue", "保存并继续")}
+              </Button>
+            )}
+          </>
+        }
+      >
+        <p className="sp-confirm-text" style={{ margin: 0 }}>
+          {pendingUnregisterGuard?.canSave
+            ? t(
+                "library.unregister.dirtyText",
+                "文件「{name}」存在未保存的编辑内容。取消登记不会删除磁盘目录，但会关闭当前编辑器；请先保存至磁盘，或明确放弃修改后再继续。",
+                { name: pendingUnregisterGuard.fileName || t("library.files.dirtyLabel", "文件编辑") },
+              )
+            : t(
+                "library.unregister.dirtyRootMissingText",
+                "文件「{name}」存在未保存的编辑内容，但当前根目录无法访问，无法写回磁盘。你可以取消并保留草稿，或明确放弃修改后继续。",
+                { name: pendingUnregisterGuard?.fileName || t("library.files.dirtyLabel", "文件编辑") },
+              )}
+        </p>
+      </LightDialog>
     </div>
   );
 }

@@ -57,3 +57,61 @@ export function reconcileExportSelections(
   }
   return { selections, removed };
 }
+
+export type UnregisterEditorGuardDecision =
+  | { action: "blocked" }
+  | { action: "proceed" }
+  | { action: "prompt"; fileName: string; canSave: boolean };
+
+/** Determines whether unregistering a workspace must first prompt for unsaved file editor content (M-12). */
+export function planUnregisterWithEditorGuard(input: {
+  hasBoundGroup?: boolean;
+  editorDirty: boolean;
+  dirtyFilePath?: string | null;
+  rootMissing?: boolean;
+}): UnregisterEditorGuardDecision {
+  if (input.hasBoundGroup) return { action: "blocked" };
+  if (!input.editorDirty) return { action: "proceed" };
+  const raw = input.dirtyFilePath?.trim() || "";
+  const fileName = raw ? raw.split(/[\\/]/).pop() || raw : "";
+  return { action: "prompt", fileName, canSave: !input.rootMissing };
+}
+
+/** Executes the user's choice when unregistering with an unsaved editor draft (M-12). */
+export async function runUnregisterGuardChoice(input: {
+  choice: "save" | "discard" | "cancel";
+  saveFile: () => Promise<boolean>;
+  proceedUnregister: () => void;
+}): Promise<"proceeded" | "save-failed" | "cancelled"> {
+  if (input.choice === "cancel") return "cancelled";
+  if (input.choice === "save") {
+    const saved = await input.saveFile();
+    if (!saved) return "save-failed";
+  }
+  input.proceedUnregister();
+  return "proceeded";
+}
+
+export interface GitDrawerRepoSelection {
+  repoId: string;
+  targetInvalid: boolean;
+}
+
+/**
+ * Resolves the initial repository when opening or switching GitActionDrawer (M-13).
+ * If an explicit `requestedRepoId` was passed and is no longer present, refuses to
+ * silently fall back to the first repository.
+ */
+export function resolveGitDrawerRepoSelection(
+  repos: readonly { id: string }[],
+  requestedRepoId?: string,
+): GitDrawerRepoSelection {
+  const requested = requestedRepoId?.trim();
+  if (requested) {
+    if (repos.some((repo) => repo.id === requested)) {
+      return { repoId: requested, targetInvalid: false };
+    }
+    return { repoId: "", targetInvalid: true };
+  }
+  return { repoId: repos[0]?.id ?? "", targetInvalid: false };
+}

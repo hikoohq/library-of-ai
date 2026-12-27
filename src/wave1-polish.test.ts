@@ -54,4 +54,72 @@ describe('library-of-ai file editing and export selection', () => {
     assert.match(appSrc, /<CliWorkbench[\s\S]*surface="standalone"/);
     assert.match(historySrc, /return \{ mode: "embedded", terminalId: res\?\.session\?\.terminalId, cwd, label \};/);
   });
+
+  it('M-12: guards unregister on dirty editor (save/cancel/fail/discard) while keeping bound-group block', async () => {
+    const modUrl = pathToFileURL(resolve(REPO_ROOT, 'ui/src/library-validation.ts')).href;
+    const mod = (await import(modUrl)) as {
+      planUnregisterWithEditorGuard: (input: {
+        hasBoundGroup?: boolean;
+        editorDirty: boolean;
+        dirtyFilePath?: string | null;
+        rootMissing?: boolean;
+      }) => { action: string; fileName?: string; canSave?: boolean };
+      runUnregisterGuardChoice: (input: {
+        choice: 'save' | 'discard' | 'cancel';
+        saveFile: () => Promise<boolean>;
+        proceedUnregister: () => void;
+      }) => Promise<string>;
+    };
+
+    assert.deepEqual(
+      mod.planUnregisterWithEditorGuard({ editorDirty: true, dirtyFilePath: 'docs/notes.md' }),
+      { action: 'prompt', fileName: 'notes.md', canSave: true },
+    );
+    assert.deepEqual(
+      mod.planUnregisterWithEditorGuard({ hasBoundGroup: true, editorDirty: true, dirtyFilePath: 'docs/notes.md' }),
+      { action: 'blocked' },
+    );
+
+    let proceeded = 0;
+    assert.equal(
+      await mod.runUnregisterGuardChoice({ choice: 'save', saveFile: async () => true, proceedUnregister: () => { proceeded += 1; } }),
+      'proceeded',
+    );
+    assert.equal(proceeded, 1);
+
+    assert.equal(
+      await mod.runUnregisterGuardChoice({ choice: 'save', saveFile: async () => false, proceedUnregister: () => { proceeded += 1; } }),
+      'save-failed',
+    );
+    assert.equal(
+      await mod.runUnregisterGuardChoice({ choice: 'cancel', saveFile: async () => true, proceedUnregister: () => { proceeded += 1; } }),
+      'cancelled',
+    );
+    assert.equal(proceeded, 1);
+
+    assert.equal(
+      await mod.runUnregisterGuardChoice({ choice: 'discard', saveFile: async () => false, proceedUnregister: () => { proceeded += 1; } }),
+      'proceeded',
+    );
+    assert.equal(proceeded, 2);
+  });
+
+  it('M-13: switching from worktree to create-branch preserves selected repo and refuses silent fallback when invalid', async () => {
+    const modUrl = pathToFileURL(resolve(REPO_ROOT, 'ui/src/library-validation.ts')).href;
+    const mod = (await import(modUrl)) as {
+      resolveGitDrawerRepoSelection: (repos: readonly { id: string }[], requestedRepoId?: string) => {
+        repoId: string;
+        targetInvalid: boolean;
+      };
+    };
+
+    assert.deepEqual(
+      mod.resolveGitDrawerRepoSelection([{ id: 'repo-a' }, { id: 'repo-b' }], 'repo-b'),
+      { repoId: 'repo-b', targetInvalid: false },
+    );
+    assert.deepEqual(
+      mod.resolveGitDrawerRepoSelection([{ id: 'repo-a' }], 'repo-b'),
+      { repoId: '', targetInvalid: true },
+    );
+  });
 });

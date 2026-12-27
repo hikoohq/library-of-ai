@@ -93,6 +93,7 @@ export interface WorkspaceFilesPaneProps {
   focusDocsSeq: number;
   refreshSignal: number;
   onDirtyChange?: (dirty: boolean, filePath?: string | null) => void;
+  saveEditorRef?: { current: (() => Promise<boolean>) | null };
   onGoRebindRoot: () => void;
   onUnregister: (workspace: { id: string; name: string; rootMissing?: boolean }) => void;
   onWorkspaceChanged: () => void;
@@ -108,6 +109,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   focusDocsSeq,
   refreshSignal,
   onDirtyChange,
+  saveEditorRef,
   onGoRebindRoot,
   onUnregister,
   onWorkspaceChanged,
@@ -1097,7 +1099,8 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     [bridge, canNativeDesktopOpen, detail.id, onStatus, toast],
   );
 
-  const handleSave = useCallback(async () => {
+  const handleSave = useCallback(async (): Promise<boolean> => {
+    if (!editorDirty) return true;
     if (
       !bridge ||
       detail.rootMissing ||
@@ -1108,10 +1111,9 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       !fileData.etag ||
       fileData.relativePath !== activePathRef.current ||
       detail.id !== detailIdRef.current ||
-      saving ||
-      !editorDirty
+      saving
     ) {
-      return;
+      return false;
     }
     if (fileRootPathRef.current && fileRootPathRef.current !== detailRootPathRef.current) {
       const msg = t(
@@ -1120,7 +1122,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       );
       onStatus?.(msg, true);
       toast.push({ tone: "warn", text: msg });
-      return;
+      return false;
     }
     const saveWsId = detail.id;
     const savePath = fileData.relativePath;
@@ -1148,6 +1150,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       onStatus?.(msg, false);
       toast.push({ tone: "ok", text: msg, sound: "knock" });
       void reloadAll({ keepExpanded: true });
+      return true;
     } catch (err) {
       const saveErr = classifyWorkspaceFileSaveError(err);
       const msg = errorText(err);
@@ -1189,10 +1192,19 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
             : {}),
       });
       if ((saveErr.kind === "conflict" || saveErr.kind === "not_found") && id) conflictToastIdRef.current = id;
+      return false;
     } finally {
       setSaving(false);
     }
   }, [bridge, detail.id, detail.rootMissing, dismissConflictToast, editDraft, editorDirty, fileData, fileEol, fileLoading, onStatus, openFile, reloadAll, saving, toast]);
+
+  useEffect(() => {
+    if (!saveEditorRef) return;
+    saveEditorRef.current = handleSave;
+    return () => {
+      if (saveEditorRef.current === handleSave) saveEditorRef.current = null;
+    };
+  }, [handleSave, saveEditorRef]);
 
   // Cmd/Ctrl+S shortcut while editing (blocked whenever any confirm dialog is open or root is disconnected)
   useEffect(() => {

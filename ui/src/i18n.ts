@@ -282,6 +282,12 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.git.cowCopyNotice": { "zh-CN": "当前工作区零拷贝策略：{policy}。本次将使用标准 Git 检出与标准复制。", en: "Workspace copy policy: {policy}. Standard Git checkout and copy will be used." },
   "library.git.cowAutoNotice": { "zh-CN": "当前工作区零拷贝策略：{policy}。已跟踪源码优先写时复制零拷贝，不支持时自动降级。", en: "Workspace copy policy: {policy}. Tracked files use copy-on-write cloning with automatic fallback." },
   "library.git.targetRepo": { "zh-CN": "目标仓库", en: "Target Repository" },
+  "library.git.phChooseRepo": { "zh-CN": "请选择目标仓库", en: "Select a repository" },
+  "library.git.targetRepoRequired": { "zh-CN": "请选择目标仓库。", en: "Please select a target repository." },
+  "library.git.targetRepoInvalid": {
+    "zh-CN": "原目标仓库已失效，请重新选择目标仓库后再继续。",
+    en: "The previously selected repository is no longer available. Select a repository to continue.",
+  },
   "library.git.memberId": { "zh-CN": "成员 ID", en: "Member ID" },
   "library.git.memberPh": { "zh-CN": "例如 author", en: "e.g. author" },
   "library.git.checkoutBranch": { "zh-CN": "检出已有分支", en: "Checkout Existing Branch" },
@@ -396,6 +402,17 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.confirm.unregisterText": { "zh-CN": "仅移除全局工作区登记，保留磁盘目录、.hikoo 数据与原始 Git 仓库；关联的多身份接力会话将随工作区移出列表而隐藏（历史数据仍保留在磁盘）；若仍绑定项目组，请先在「如AI所书」解绑项目组。", en: "Removes only the global workspace registration while keeping local folders, .hikoo data, and source Git repos. Linked relay sessions will be hidden once unregistered (their files stay on disk). Unbind any linked group in As AI Has Written first." },
   "library.confirm.unregisterWithRelaysText": { "zh-CN": "取消登记将从界面隐藏该工作区关联的 {count} 条接力线程（磁盘文件保留，可随时通过「登记已有目录」恢复）。", en: "Unregistering hides {count} linked relay thread(s) from the UI (disk files remain and can be restored via Register Existing)." },
   "library.confirm.unregisterBtn": { "zh-CN": "取消登记", en: "Unregister" },
+  "library.unregister.dirtyTitle": { "zh-CN": "取消登记前保存未保存的文件？", en: "Save unsaved file before unregistering?" },
+  "library.unregister.dirtyText": {
+    "zh-CN": "文件「{name}」存在未保存的编辑内容。取消登记不会删除磁盘目录，但会关闭当前编辑器；请先保存至磁盘，或明确放弃修改后再继续。",
+    en: "\"{name}\" has unsaved edits. Unregistering keeps files on disk but closes the editor; save to disk first or explicitly discard before continuing.",
+  },
+  "library.unregister.dirtyRootMissingText": {
+    "zh-CN": "文件「{name}」存在未保存的编辑内容，但当前根目录无法访问，无法写回磁盘。你可以取消并保留草稿，或明确放弃修改后继续。",
+    en: "\"{name}\" has unsaved edits, but the workspace folder is unavailable so it cannot be saved to disk. Cancel to keep your draft, or discard to continue.",
+  },
+  "library.unregister.saveAndContinue": { "zh-CN": "保存并继续", en: "Save & Continue" },
+  "library.unregister.discardAndContinue": { "zh-CN": "放弃修改并继续", en: "Discard & Continue" },
 
   "library.err.alreadyExists": { "zh-CN": "工作区 ID 已存在", en: "Workspace ID already exists" },
   "library.err.entryExists": { "zh-CN": "同名笔记已存在，请换一个文件名。", en: "A note with this filename already exists." },
