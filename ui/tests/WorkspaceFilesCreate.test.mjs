@@ -14,17 +14,19 @@ async function loadModelModule() {
     stdin: {
       contents: `
         export {
-          EMPTY_BATCH_SELECTION,
           ancestorDirsForPath,
           normalizeNewWorkspaceFilePath,
           isMarkdownRelativePath,
           buildCreatedFileReadState,
-          expandEvictedRolledUpParents,
           pruneDirectoryCacheForRefresh,
-          reconcileBatchSelection,
           removeDirectorySubtreeCache,
-          toggleBatchSelection,
         } from "./workspace-files-model.ts";
+        export {
+          EMPTY_BATCH_SELECTION,
+          expandEvictedRolledUpParents,
+          reconcileBatchSelection,
+          toggleBatchSelection,
+        } from "./workspace-batch-selection.ts";
         export { errorText } from "./library-types.ts";
       `,
       resolveDir,

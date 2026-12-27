@@ -51,22 +51,24 @@ import {
 } from "../library-validation.js";
 import {
   EMPTY_BATCH_SELECTION,
+  expandEvictedRolledUpParents,
+  pruneBatchSelectionAfterTrash,
+  reconcileBatchSelection,
+  toggleBatchSelection,
+  type WorkspaceBatchSelection,
+} from "../workspace-batch-selection.js";
+import {
   ancestorDirsForPath,
   buildCreatedFileReadState,
   classifyWorkspaceFileSaveError,
-  expandEvictedRolledUpParents,
   filterDirtyWorkspaceRepos,
   isProtectedWorkspaceFilePath,
   normalizeNewWorkspaceFilePath,
   pathMatchesDeleted,
-  pruneBatchSelectionAfterTrash,
   pruneDirectoryCacheForRefresh,
   readonlyLabelSpec,
-  reconcileBatchSelection,
   removeDirectorySubtreeCache,
   splitEntryPath,
-  toggleBatchSelection,
-  type WorkspaceBatchSelection,
 } from "../workspace-files-model.js";
 import { WorkspaceFileRow, type WorkspaceFileRowActions } from "./WorkspaceFileRow.js";
 import {
