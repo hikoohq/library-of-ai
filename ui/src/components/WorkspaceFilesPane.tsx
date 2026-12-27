@@ -15,7 +15,6 @@ import {
   StatusBadge,
   dialogStack,
   usePaperToast,
-  useShellCapabilities,
   useUiBridge,
   useUiLocale,
 } from "@hikoo-core/ai-weaver-ui/react";
@@ -117,10 +116,9 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
 }: WorkspaceFilesPaneProps) {
   const locale = useUiLocale();
   const bridge = useUiBridge();
-  const capabilities = useShellCapabilities();
   const toast = usePaperToast();
-  const isLocalRuntime = capabilities.runtimeLocation === "local";
-  const canNativeDesktopOpen = Boolean(bridge && capabilities.container === "electron" && isLocalRuntime);
+  const isLocalRuntime = Boolean(bridge) && (bridge?.nodeId ?? "local") === "local";
+  const canNativeDesktopOpen = isLocalRuntime;
   const isMac = isMacShortcutPlatform(bridge?.platform);
 
   const [onlyChanged, setOnlyChanged] = useState(false);

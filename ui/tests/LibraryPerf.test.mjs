@@ -271,7 +271,6 @@ async function loadWorkspaceFilesPaneHarness() {
           "export function __getToasts() { return pushedToasts; }",
           "export function __clearToasts() { pushedToasts.length = 0; }",
           "export const usePaperToast = () => stableToast;",
-          "export const useShellCapabilities = () => ({ container: 'electron', runtimeLocation: 'local', nativeFileDialog: true, nativeDirectoryTarget: true, nativeWindowControls: true, nativePreviewView: true, powerSaveBlocker: true });",
           "export const useUiBridge = () => activeBridge;",
           "export const useUiLocale = () => 'zh-CN';",
           "export const supportsTuiLaunch = () => false;",
