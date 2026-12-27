@@ -6,6 +6,7 @@ import {
   collapseSelectedPaths,
   getWorkspaceFileCheckState,
   pruneSelectedPaths,
+  reconcilePendingTrashPaths,
   selectAllRootSelectable,
   toggleWorkspaceFileSelection,
   type DirectoryListingMeta,
@@ -290,4 +291,13 @@ test("pruneSelectedPaths drops vanished entries while keeping valid and unloaded
     pruneSelectedPaths(["empty", "folder", "folder/note.md", "folder/deleted.ts", ".hikoo/meta.json"], changedCtx),
     ["folder/note.md"],
   );
+
+  // Filter-scoped pending trash drops stale dirtyConfirm token when paths shrink or become empty
+  const dirtyPending = { paths: ["folder/note.md", "folder/deleted.ts"], dirtyConfirm: { confirmToken: "tok-1" }, filterScoped: true };
+  assert.deepEqual(reconcilePendingTrashPaths(dirtyPending, changedCtx), { paths: ["folder/note.md"], filterScoped: true });
+  assert.equal(reconcilePendingTrashPaths(dirtyPending, { dirEntries: {}, onlyChanged: true }), null);
+  const stillValid = { paths: ["folder/note.md"], dirtyConfirm: { confirmToken: "tok-2" }, filterScoped: true };
+  assert.equal(reconcilePendingTrashPaths(stillValid, changedCtx), stillValid);
+  const viewerPending = { paths: ["README.md"], filterScoped: false };
+  assert.equal(reconcilePendingTrashPaths(viewerPending, { dirEntries: {}, onlyChanged: true }), viewerPending);
 });

@@ -41,6 +41,7 @@ import {
   getWorkspaceFileCheckState,
   isWorkspaceFileSelectable,
   pruneSelectedPaths,
+  reconcilePendingTrashPaths,
   selectAllRootSelectable,
   toggleWorkspaceFileSelection,
   type DirectoryListingMeta,
@@ -269,18 +270,9 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         return next;
       });
       setPendingTrash((prev) => {
-        if (!prev?.filterScoped) return prev;
-        const nextPaths = pruneSelectedPaths(prev.paths, ctx);
-        if (nextPaths.length === 0) {
-          pendingTrashRootRef.current = null;
-          return null;
-        }
-        const unchanged =
-          nextPaths.length === prev.paths.length &&
-          nextPaths.every((p, idx) => p === prev.paths[idx]);
-        if (unchanged) return prev;
-        // Clear any stale dirtyConfirm token when the valid target path set shrinks.
-        return { paths: nextPaths, filterScoped: true };
+        const next = reconcilePendingTrashPaths(prev, ctx);
+        if (!next && prev?.filterScoped) pendingTrashRootRef.current = null;
+        return next;
       });
     },
     [],

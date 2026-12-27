@@ -305,3 +305,24 @@ export function pruneSelectedPaths(
   }
   return collapseSelectedPaths(kept);
 }
+
+/**
+ * Reconciles a filter-scoped pending trash confirmation against refreshed entries.
+ * Clears any stale Git dirtyConfirm token when the valid target path set shrinks.
+ */
+export function reconcilePendingTrashPaths<
+  T extends { paths: string[]; dirtyConfirm?: unknown; filterScoped?: boolean },
+>(
+  pending: T | null,
+  ctx: Pick<TreeSelectionContext, "dirEntries" | "onlyChanged">,
+): T | null {
+  if (!pending?.filterScoped) return pending;
+  const nextPaths = pruneSelectedPaths(pending.paths, ctx);
+  if (nextPaths.length === 0) return null;
+  const unchanged =
+    nextPaths.length === pending.paths.length &&
+    nextPaths.every((p, idx) => p === pending.paths[idx]);
+  if (unchanged) return pending;
+  const { dirtyConfirm: _stale, ...rest } = pending;
+  return { ...rest, paths: nextPaths } as T;
+}
