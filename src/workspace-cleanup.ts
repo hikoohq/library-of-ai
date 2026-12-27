@@ -88,8 +88,10 @@ export class WorkspaceCleanup {
     const archiveGuard = archiveBlocker(activity, historianRunning);
     const groupCompleted = activity.group?.lifecycle === 'completed';
     const archive = resolveWorkspaceArchived(document, activity.group?.lifecycle as string | undefined);
-    const clonePaths = document.clonedPaths?.map(row => row.path) ?? [];
+    const copiedAt = new Map(document.clonedPaths?.map(row => [row.path, Date.parse(row.clonedAt)]));
+    const clonePaths = [...copiedAt.keys()];
     const gitByPath = new Map(repos.map(repo => [repo.summary.relativePath, repo]));
+    const editedMaterials = new Set<string>();
     const ownedWorktrees = new Set(repos.filter(repo => repo.kind === 'linked' && isWorkspaceWorktree(scope, repo.path, repo.worktrees, sourcePaths)));
     const originalRepos = repos.filter(repo => !repo.summary.isCloned && !ownedWorktrees.has(repo));
     const protectedNodes = [...tree.nodes.values()].filter(node => node.protected);
@@ -100,6 +102,7 @@ export class WorkspaceCleanup {
       if (!path || !(node.info.isDirectory() || node.info.isFile())) continue;
       const repo = gitByPath.get(path), worktree = repo !== undefined && ownedWorktrees.has(repo);
       const clone = clonePaths.find(clone => includesPath(clone, path));
+      if (clone && !gitByPath.has(clone) && Math.floor(node.info.mtimeMs) > copiedAt.get(clone)!) editedMaterials.add(clone);
       const isTemp = worktree || classifyTemp(path, clone !== undefined && clone !== path, managedRoot);
       const category: CleanupCategoryId | undefined = path === chatArchive ? 'chatArchive'
         : clonePaths.includes(path) ? repo ? 'clonedRepos' : 'clonedMaterials'
@@ -143,6 +146,13 @@ export class WorkspaceCleanup {
       const selectable = !blocker;
       candidates.set(shortLink, { item: { id: shortLink, categoryId: 'tempAndBuild', label: '临时目录短链', bytes: 0,
         defaultChecked: selectable, selectable, blockedReason: blocker?.reason, reasonCode: blocker?.reasonCode }, blocker });
+    }
+    // Legacy docs clones can share a root with write_doc. Preserve their nested build items too.
+    const edited = [...editedMaterials];
+    for (const { item } of candidates.values()) {
+      const path = item.relativePath;
+      if (path && (path.split('/')[0].toLowerCase() === 'docs' || edited.some(clone => includesPath(clone, path))))
+        item.defaultChecked = false;
     }
     rollUpProtection(candidates);
     for (const { item } of candidates.values()) {

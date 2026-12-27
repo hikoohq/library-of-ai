@@ -1168,6 +1168,64 @@ test('workspace creation rolls back a partial copy and a failed tag write', asyn
   assert.equal(await readWorkspaceFile(first), undefined);
 });
 
+test('isolated docs never share the default cleanup target with workspace deliveries', async t => {
+  const base = await realpath(await temporary(t)), home = join(base, 'home'), sourcePath = join(base, 'docs');
+  await mkdir(join(sourcePath, 'notes'), { recursive: true });
+  await writeFile(join(sourcePath, 'notes', 'source.md'), 'source');
+  const call = await activate(t, home, trashBridge(home, join(base, 'trash')));
+  const { id: workspaceId, rootPath } = await call<WorkspaceDetailData>('workspaces.create',
+    { name: 'Docs', targets: [{ sourcePath }], storageParentDir: join(base, 'managed') });
+  const inspect = () => call<WorkspaceCleanupInspectResponse>('workspaces.cleanup.inspect', { workspaceId });
+  const defaults = (plan: WorkspaceCleanupInspectResponse) => plan.categories.flatMap(c => c.items.filter(i => i.defaultChecked).map(i => i.id));
+  const execute = (plan: WorkspaceCleanupInspectResponse) => call('workspaces.cleanup.execute',
+    { workspaceId, planRevision: plan.planRevision, itemIds: defaults(plan) });
+  const delivery = join(rootPath, 'docs', '001.md');
+  await mkdir(dirname(delivery), { recursive: true });
+  await writeFile(delivery, 'delivery');
+  const initial = await inspect();
+  await execute(initial);
+  assert.equal(await readFile(delivery, 'utf8'), 'delivery');
+  assert.ok(!defaults(initial).includes('docs'));
+
+  await call('workspaces.clone', { workspaceId, sourcePath, targetPath: 'packages/foo/docs' });
+  const doc = (await readWorkspaceFile(rootPath))!;
+  await writeWorkspaceFile(rootPath, { ...doc, clonedPaths: [...doc.clonedPaths!,
+    { path: 'docs', clonedFrom: sourcePath, clonedAt: new Date().toISOString() }] });
+  const before = await inspect();
+  assert.deepEqual(defaults(before), ['packages/foo/docs']);
+  await writeFile(join(rootPath, 'packages/foo/docs/notes/source.md'), 'edited');
+  assert.deepEqual(defaults(await inspect()), []);
+  await assert.rejects(execute(before), { details: { code: 'CLEANUP_PLAN_CHANGED' } });
+});
+
+test('rebinding a moved workspace remaps internal repositories and rolls back a failed registration update', async t => {
+  const base = await realpath(await temporary(t)), home = join(base, 'home'), sourcePath = join(base, 'app');
+  await initFixtureRepo(sourcePath);
+  const portError = unavailable('Port range unavailable.');
+  const call = await activate(t, home, { ...host, async callCapability<T>(_: string, method: string) {
+    if (method === 'workspace.services.save') throw portError;
+    return [] as T;
+  } });
+  const { id: workspaceId, rootPath } = await call<WorkspaceDetailData>('workspaces.create',
+    { name: 'Original', targets: [{ sourcePath }], storageParentDir: join(base, 'managed') });
+  const moved = join(base, 'moved'), repo = join(moved, 'app');
+  const doc = (await readWorkspaceFile(rootPath))!;
+  await writeWorkspaceFile(rootPath, { ...doc, repos: [...doc.repos, { id: 'external', path: sourcePath }] });
+  await rename(rootPath, moved);
+  const update = (extra = {}) => call<WorkspaceDetailData>('workspaces.update', { workspaceId, rootPath: moved, ...extra });
+  const original = await readResource(home, 'workspace', workspaceId);
+  await assert.rejects(update({ name: 'Renamed', portRange: { start: 44000, end: 44020 } }), portError);
+  assert.deepEqual(await readResource(home, 'workspace', workspaceId), original);
+  assert.equal((await readWorkspaceFile(moved))!.repos[0].path, join(rootPath, 'app'));
+  await rename(repo, repo + '-away');
+  await assert.rejects(update(), { code: 'NOT_FOUND' });
+  await rename(repo + '-away', repo);
+  const saved = await update();
+  assert.deepEqual(saved.workspace.repos.map(r => r.path), [repo, sourcePath]);
+  assert.equal((await readWorkspaceFile(moved))!.repos[0].path, repo);
+  assert.deepEqual((await call<{ branches: string[] }>('branches.list', { workspaceId, repoId: 'app' })).branches, ['main']);
+});
+
 test('multi-target isolated-copy preserves relative symlinks between sibling repos under the same parent while rejecting forbidden escapes', async t => {
   const base = await realpath(await temporary(t)), home = join(base, 'home'), storageParentDir = join(base, 'managed');
   const groupDir = join(base, 'rc');

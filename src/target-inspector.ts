@@ -52,7 +52,7 @@ export function reserveTargetName(base: string, used: Set<string>) {
   return name;
 }
 
-export const reservedTargetNames = ['worktrees', 'artifacts'];
+export const reservedTargetNames = ['worktrees', 'artifacts', 'docs'];
 
 export function suggestTargetNames(paths: readonly string[], reserved: Iterable<string> = reservedTargetNames) {
   const used = new Set(reserved);
