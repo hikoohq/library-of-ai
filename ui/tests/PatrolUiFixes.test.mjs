@@ -35,6 +35,7 @@ function loadBundle() {
           'export { WorkspaceCleanupPanel } from "./components/WorkspaceCleanupPanel.tsx";',
           'export { WorkspaceDetail } from "./components/WorkspaceDetail.tsx";',
           'export { errorText, localizeWorkspaceReason, resolveWorkspaceSandboxDraft } from "./library-types.ts";',
+          'export { hasBatchCommaSeparator, mergeExportExcludeRules, parseExportExcludeBatch, replaceExportExcludeRule, validateExportExcludeRule } from "./library-validation.ts";',
         ].join("\n"),
         resolveDir: UI_SRC,
         loader: "ts",
@@ -1194,5 +1195,26 @@ describe("Library patrol UI fixes (PLG-11 UI & PLG-16)", () => {
     } finally {
       i18n.set(prevLocale);
     }
+  });
+
+  it("W16-M09: export excludes split ZH/EN commas & newlines while preserving literal-comma rules", async () => {
+    const {
+      hasBatchCommaSeparator,
+      mergeExportExcludeRules,
+      parseExportExcludeBatch,
+      replaceExportExcludeRule,
+    } = await loadBundle();
+    // Positive: full-width Chinese comma splits cleanly into distinct rules
+    assert.deepEqual(parseExportExcludeBatch("dist，*.log"), ["dist", "*.log"]);
+    assert.deepEqual(parseExportExcludeBatch("node_modules, dist\n*.log，dist"), ["node_modules", "dist", "*.log"]);
+    // Boundary 1: literal-comma single path can be edited & preserved without auto-resplitting existing items
+    assert.equal(hasBatchCommaSeparator("data，v1"), true);
+    const merged = mergeExportExcludeRules(["keep,literal"], parseExportExcludeBatch("dist，*.log"));
+    assert.deepEqual(merged, { rules: ["keep,literal", "dist", "*.log"], overflow: 0 });
+    const edited = replaceExportExcludeRule(merged.rules, 0, "报告，草稿");
+    assert.deepEqual(edited, { ok: true, rules: ["报告，草稿", "dist", "*.log"] });
+    // Boundary 2: clearing produces empty array and rejects absolute/parent escape rules
+    assert.deepEqual(mergeExportExcludeRules([], []).rules, []);
+    assert.deepEqual(replaceExportExcludeRule(["dist"], 0, "../escape"), { ok: false, issue: "invalid" });
   });
 });
