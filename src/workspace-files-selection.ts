@@ -326,3 +326,22 @@ export function reconcilePendingTrashPaths<
   const { dirtyConfirm: _stale, ...rest } = pending;
   return { ...rest, paths: nextPaths } as T;
 }
+
+export interface WorkspaceFilesFilterState {
+  showHidden: boolean;
+  onlyChanged: boolean;
+}
+
+/**
+ * Resolves the effective root reload filter against the live filter state so delayed
+ * refreshes (post-save or conflict-toast actions) never overwrite "onlyChanged" with stale closures.
+ */
+export function resolveWorkspaceFilesReloadFilter(
+  current: WorkspaceFilesFilterState,
+  override?: Partial<WorkspaceFilesFilterState>,
+): WorkspaceFilesFilterState {
+  return {
+    showHidden: override?.showHidden ?? current.showHidden,
+    onlyChanged: override?.onlyChanged ?? current.onlyChanged,
+  };
+}

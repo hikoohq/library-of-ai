@@ -42,6 +42,7 @@ import {
   isWorkspaceFileSelectable,
   pruneSelectedPaths,
   reconcilePendingTrashPaths,
+  resolveWorkspaceFilesReloadFilter,
   selectAllRootSelectable,
   toggleWorkspaceFileSelection,
   type DirectoryListingMeta,
@@ -168,10 +169,10 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   const treeRef = useRef<HTMLDivElement | null>(null);
   const rootDataRef = useRef(rootData);
   rootDataRef.current = rootData;
-  const rootLoadingRef = useRef(rootLoading);
-  rootLoadingRef.current = rootLoading;
   const onlyChangedRef = useRef(onlyChanged);
   onlyChangedRef.current = onlyChanged;
+  const showHiddenRef = useRef(showHidden);
+  showHiddenRef.current = showHidden;
   const dirEntriesRef = useRef(dirEntries);
   dirEntriesRef.current = dirEntries;
   const expandedDirsRef = useRef(expandedDirs);
@@ -283,7 +284,6 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     subdirStatsQueueRef.current = [];
     onlyChangedRef.current = nextOnlyChanged;
     rootDataRef.current = null;
-    rootLoadingRef.current = true;
     dirEntriesRef.current = {};
     setRootLoading(true);
     setRootData(null);
@@ -319,7 +319,6 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       const useShallow = opts.shallow ?? !opts.onlyChanged;
       if (isRoot) {
         subdirStatsQueueRef.current = [];
-        rootLoadingRef.current = true;
         setRootLoading(true);
         setDirStatsLoading({});
         setRootStatsFailed(false);
@@ -338,7 +337,13 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
             ...(useShallow ? { shallow: true } : {}),
           },
         );
-        if (seq !== listSeqRef.current || detailIdRef.current !== workspaceId) return { kind: "stale" };
+        if (
+          seq !== listSeqRef.current ||
+          detailIdRef.current !== workspaceId ||
+          onlyChangedRef.current !== opts.onlyChanged
+        ) {
+          return { kind: "stale" };
+        }
         const meta: DirectoryListingMeta = {
           hiddenCount: res.hiddenCount ?? 0,
           truncated: Boolean(res.truncated),
@@ -471,10 +476,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         return notFoundDir ? { kind: "not_found" } : { kind: "error", error: err };
       } finally {
         if (isRoot) {
-          if (seq === listSeqRef.current) {
-            rootLoadingRef.current = false;
-            setRootLoading(false);
-          }
+          if (seq === listSeqRef.current) setRootLoading(false);
         } else {
           setLoadingDirs((prev) => {
             if (!prev[relativePath]) return prev;
@@ -594,10 +596,12 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
 
   const reloadAll = useCallback(
     async (opts?: { showHidden?: boolean; onlyChanged?: boolean; keepExpanded?: boolean; syncOpenFile?: boolean }) => {
-      if (detail.rootMissing) return;
-      const reloadWsId = detail.id;
-      const nextShowHidden = opts?.showHidden ?? showHidden;
-      const nextOnlyChanged = opts?.onlyChanged ?? onlyChanged;
+      if (detailRootMissingRef.current) return;
+      const reloadWsId = detailIdRef.current;
+      const { showHidden: nextShowHidden, onlyChanged: nextOnlyChanged } = resolveWorkspaceFilesReloadFilter(
+        { showHidden: showHiddenRef.current, onlyChanged: onlyChangedRef.current },
+        opts,
+      );
       const expandedToReload =
         !nextOnlyChanged && opts?.keepExpanded !== false
           ? Object.keys(expandedDirsRef.current).filter((k) => expandedDirsRef.current[k])
@@ -606,10 +610,9 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       if (rootOutcome.kind !== "ok") return;
       const reloadSeq = rootOutcome.seq;
       if (detailIdRef.current !== reloadWsId || listSeqRef.current !== reloadSeq) return;
-      const freshEntries: Record<string, WorkspaceFileEntry[]> = {
-        ...dirEntriesRef.current,
-        "": rootOutcome.data.entries,
-      };
+      const freshEntries: Record<string, WorkspaceFileEntry[]> = nextOnlyChanged
+        ? { "": rootOutcome.data.entries }
+        : { ...dirEntriesRef.current, "": rootOutcome.data.entries };
       const completeParents = new Set<string>();
       if (!rootOutcome.data.truncated && !nextOnlyChanged) {
         completeParents.add("");
@@ -786,7 +789,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         }
       }
     },
-    [bridge, detail.id, detail.rootMissing, dismissConflictToast, loadDirectory, onStatus, onlyChanged, openFile, reconcileFilterSelections, showHidden, toast],
+    [bridge, dismissConflictToast, loadDirectory, onStatus, openFile, reconcileFilterSelections, toast],
   );
   const reloadAllRef = useRef(reloadAll);
   reloadAllRef.current = reloadAll;
@@ -844,6 +847,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
 
     if (!isSameWorkspace) {
       onlyChangedRef.current = false;
+      showHiddenRef.current = false;
       setOnlyChanged(false);
       setShowHidden(false);
       resetTree();
@@ -863,7 +867,6 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     }
 
     if (detail.rootMissing) {
-      rootLoadingRef.current = false;
       setRootLoading(false);
       setLoadingDirs({});
       setFileLoading(false);
@@ -934,8 +937,9 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
 
   const handleToggleShowHidden = () => {
     const next = !showHidden;
+    showHiddenRef.current = next;
     setShowHidden(next);
-    invalidateDirectoryListing(onlyChanged);
+    setSelectedPaths([]);
     void reloadAll({ showHidden: next, onlyChanged, keepExpanded: true });
   };
 
@@ -1123,10 +1127,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     (relativePath: string, checked: boolean) => {
       if (!rootListReady) return;
       setSelectedPaths((prev) =>
-        pruneSelectedPaths(
-          toggleWorkspaceFileSelection(prev, relativePath, checked, selectionCtx),
-          selectionCtx,
-        ),
+        toggleWorkspaceFileSelection(prev, relativePath, checked, selectionCtx),
       );
     },
     [rootListReady, selectionCtx],
@@ -1237,7 +1238,9 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       dismissConflictToast();
       onStatus?.(msg, false);
       toast.push({ tone: "ok", text: msg, sound: "knock" });
-      void reloadAll({ keepExpanded: true });
+      if (detailIdRef.current === saveWsId) {
+        void reloadAllRef.current({ keepExpanded: true });
+      }
     } catch (err) {
       const saveErr = classifyWorkspaceFileSaveError(err);
       const msg = errorText(err);
@@ -1258,7 +1261,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                   guardEditorThenRef.current(() => {
                     onStatus?.("", false);
                     void openFile(conflictWsId, conflictPath);
-                    void reloadAll({ keepExpanded: true });
+                    void reloadAllRef.current({ keepExpanded: true });
                   });
                 },
               },
@@ -1271,7 +1274,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                   onClick: () => {
                     conflictToastIdRef.current = null;
                     if (detailIdRef.current !== conflictWsId) return;
-                    void reloadAll({ keepExpanded: true, syncOpenFile: false });
+                    void reloadAllRef.current({ keepExpanded: true, syncOpenFile: false });
                   },
                 },
                 durationMs: 7000,
@@ -1282,7 +1285,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     } finally {
       setSaving(false);
     }
-  }, [bridge, detail.id, detail.rootMissing, dismissConflictToast, editDraft, editorDirty, fileData, fileEol, fileLoading, onStatus, openFile, reloadAll, saving, toast]);
+  }, [bridge, detail.id, detail.rootMissing, dismissConflictToast, editDraft, editorDirty, fileData, fileEol, fileLoading, onStatus, openFile, saving, toast]);
 
   // Cmd/Ctrl+S shortcut while editing (blocked whenever any confirm dialog is open or root is disconnected)
   useEffect(() => {
@@ -1300,33 +1303,24 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
 
   const requestTrashPaths = (paths: string[], opts?: { filterScoped?: boolean }) => {
     const filterScoped = opts?.filterScoped !== false;
-    if (filterScoped) {
-      if (!rootListReady) return;
-    }
+    if (filterScoped && !rootListReady) return;
     const clean = filterScoped
       ? pruneSelectedPaths(paths.filter(Boolean), selectionCtx)
       : collapseSelectedPaths(paths.filter(Boolean));
-    if (clean.length === 0) {
-      if (filterScoped) setSelectedPaths((prev) => pruneSelectedPaths(prev, selectionCtx));
-      return;
-    }
+    if (clean.length === 0) return;
     const reqWsId = detail.id;
     const reqRootPath = detailRootPathRef.current;
+    const reqListSeq = listSeqRef.current;
     const openTrashConfirm = () => {
-      if (detailIdRef.current !== reqWsId || detailRootPathRef.current !== reqRootPath) return;
-      if (filterScoped) {
-        if (rootLoadingRef.current || !dirEntriesRef.current[""]) return;
-        const latestClean = pruneSelectedPaths(clean, {
-          dirEntries: dirEntriesRef.current,
-          onlyChanged: onlyChangedRef.current,
-        });
-        if (latestClean.length === 0) return;
-        pendingTrashRootRef.current = reqRootPath;
-        setPendingTrash({ paths: latestClean, filterScoped: true });
+      if (
+        detailIdRef.current !== reqWsId ||
+        detailRootPathRef.current !== reqRootPath ||
+        (filterScoped && listSeqRef.current !== reqListSeq)
+      ) {
         return;
       }
       pendingTrashRootRef.current = reqRootPath;
-      setPendingTrash({ paths: clean, filterScoped: false });
+      setPendingTrash({ paths: clean, filterScoped });
     };
     if (activePath && editorDirty && pathMatchesDeleted(activePath, clean)) {
       guardEditorThen(openTrashConfirm);
@@ -1345,28 +1339,25 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       return;
     }
     const { paths, dirtyConfirm, filterScoped = false } = pendingTrash;
-    const submitOnlyChanged = onlyChangedRef.current;
+    const submitSeq = listSeqRef.current;
     if (filterScoped) {
-      if (rootLoadingRef.current || !dirEntriesRef.current[""]) return;
-      const validPaths = pruneSelectedPaths(paths, {
+      const reconciled = reconcilePendingTrashPaths(pendingTrash, {
         dirEntries: dirEntriesRef.current,
-        onlyChanged: submitOnlyChanged,
+        onlyChanged: onlyChangedRef.current,
       });
-      if (validPaths.length === 0) {
+      if (!reconciled) {
         pendingTrashRootRef.current = null;
         setPendingTrash(null);
         setSelectedPaths([]);
         return;
       }
-      const matchesConfirmed =
-        validPaths.length === paths.length && validPaths.every((p, idx) => p === paths[idx]);
-      if (!matchesConfirmed) {
-        // Keep confirm list and submitted paths strictly 1:1; drop stale dirtyConfirm token.
-        setPendingTrash({ paths: validPaths, filterScoped: true });
+      if (reconciled !== pendingTrash) {
+        // Keep confirm list and submitted paths strictly 1:1; stale dirtyConfirm token was dropped.
+        setPendingTrash(reconciled);
         setSelectedPaths((prev) =>
           pruneSelectedPaths(prev, {
             dirEntries: dirEntriesRef.current,
-            onlyChanged: submitOnlyChanged,
+            onlyChanged: onlyChangedRef.current,
           }),
         );
         return;
@@ -1422,7 +1413,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
           durationMs: 6000,
         });
       }
-      await reloadAll({ keepExpanded: true });
+      await reloadAllRef.current({ keepExpanded: true });
       if (res.prunedRepoIds.length > 0) {
         onWorkspaceChanged();
       }
@@ -1430,33 +1421,13 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       if (detailIdRef.current !== trashWsId || detailRootPathRef.current !== trashRootPath) return;
       const dirty = parseDirtyGitConfirmation(err);
       if (dirty) {
-        if (filterScoped) {
-          if (
-            rootLoadingRef.current ||
-            onlyChangedRef.current !== submitOnlyChanged ||
-            !dirEntriesRef.current[""]
-          ) {
-            pendingTrashRootRef.current = null;
-            setPendingTrash(null);
-            return;
-          }
-          const latestValid = pruneSelectedPaths(paths, {
-            dirEntries: dirEntriesRef.current,
-            onlyChanged: onlyChangedRef.current,
-          });
-          if (latestValid.length === 0) {
-            pendingTrashRootRef.current = null;
-            setPendingTrash(null);
-            return;
-          }
-          const unchanged =
-            latestValid.length === paths.length && latestValid.every((p, idx) => p === paths[idx]);
-          pendingTrashRootRef.current = trashRootPath;
-          setPendingTrash(
-            unchanged
-              ? { paths: latestValid, dirtyConfirm: dirty, filterScoped: true }
-              : { paths: latestValid, filterScoped: true },
+        if (filterScoped && listSeqRef.current !== submitSeq) {
+          const reconciled = reconcilePendingTrashPaths(
+            { paths, dirtyConfirm: dirty, filterScoped: true },
+            { dirEntries: dirEntriesRef.current, onlyChanged: onlyChangedRef.current },
           );
+          pendingTrashRootRef.current = reconciled ? trashRootPath : null;
+          setPendingTrash(reconciled);
           return;
         }
         pendingTrashRootRef.current = trashRootPath;
@@ -1802,10 +1773,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                 size="small"
                 variant="quiet"
                 disabled={!rootListReady || trashing || selectableRootPaths.length === 0}
-                onClick={() => {
-                  if (!rootListReady) return;
-                  setSelectedPaths(selectableRootPaths);
-                }}
+                onClick={() => setSelectedPaths(selectableRootPaths)}
               >
                 {t("library.files.selectAll", "全选")}
               </Button>
@@ -1826,10 +1794,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
               className="sp-button--danger"
               busy={trashing}
               disabled={!rootListReady || effectiveSelectedCount === 0 || trashing}
-              onClick={() => {
-                if (!rootListReady) return;
-                requestTrashPaths(selectionIndex.effectivePaths, { filterScoped: true });
-              }}
+              onClick={() => requestTrashPaths(selectionIndex.effectivePaths, { filterScoped: true })}
             >
               {effectiveSelectedCount > 0
                 ? t("library.files.trashSelected", "移入废纸篓 ({count})", { count: effectiveSelectedCount })

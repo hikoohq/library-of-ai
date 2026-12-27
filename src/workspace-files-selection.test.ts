@@ -7,6 +7,7 @@ import {
   getWorkspaceFileCheckState,
   pruneSelectedPaths,
   reconcilePendingTrashPaths,
+  resolveWorkspaceFilesReloadFilter,
   selectAllRootSelectable,
   toggleWorkspaceFileSelection,
   type DirectoryListingMeta,
@@ -300,4 +301,13 @@ test("pruneSelectedPaths drops vanished entries while keeping valid and unloaded
   assert.equal(reconcilePendingTrashPaths(stillValid, changedCtx), stillValid);
   const viewerPending = { paths: ["README.md"], filterScoped: false };
   assert.equal(reconcilePendingTrashPaths(viewerPending, { dirEntries: {}, onlyChanged: true }), viewerPending);
+
+  // Delayed refresh (e.g., post-save or 6s/7s conflict toast) inherits live onlyChanged=true instead of stale false
+  const liveFilter = resolveWorkspaceFilesReloadFilter({ showHidden: false, onlyChanged: true });
+  assert.deepEqual(liveFilter, { showHidden: false, onlyChanged: true });
+  assert.deepEqual(
+    resolveWorkspaceFilesReloadFilter({ showHidden: false, onlyChanged: true }, { showHidden: true }),
+    { showHidden: true, onlyChanged: true },
+  );
+  assert.deepEqual(selectAllRootSelectable(changedCtx.dirEntries), ["folder/note.md"]);
 });
