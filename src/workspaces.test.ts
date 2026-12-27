@@ -331,6 +331,25 @@ function useFileTestProfile(t: TestContext, profile: string) {
   t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
 }
 
+test('W5-18 only successful top-level workspace Markdown changes invalidate documents', async t => {
+  const base = await temporary(t, tmpdir()), home = join(base, 'home'), rootPath = join(base, 'workspace'), workspaceId = 'lab';
+  useFileTestProfile(t, base);
+  await mkdir(rootPath);
+  await createWorkspace(home, { id: workspaceId, name: 'Lab', rootPath, repos: [] });
+  const changes: unknown[] = [];
+  const call = await activate(t, home, { ...host, emitEvent(topic, payload) {
+    if (topic === PLUGIN_ID + '.changed') changes.push(payload);
+  } });
+  const relativePath = 'docs/plan.md';
+  const { etag } = await call<WorkspaceFileCreateResponse>('workspaces.files.create', { workspaceId, relativePath });
+  const write = () => call('workspaces.files.write', { workspaceId, relativePath, content: 'updated', expectedEtag: etag });
+  await write();
+  await assert.rejects(write(), { details: { code: 'FILE_CONFLICT' } });
+  await call('workspaces.files.create', { workspaceId, relativePath: 'notes/plan.md' });
+  const files = { workspaceId, filesChanged: true }, docs = { ...files, docsChanged: true };
+  assert.deepEqual(changes, [docs, docs, files]);
+});
+
 test('workspace file creation handles an empty workspace, nested folders, and exclusive names', async t => {
   const base = await temporary(t, tmpdir()), home = join(base, 'home'), root = join(base, 'workspace'), workspaceId = 'lab';
   useFileTestProfile(t, base);
