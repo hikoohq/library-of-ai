@@ -126,10 +126,11 @@ export const createLibraryOfAiPlugin = (
   kit.onDispose(() => historian.dispose());
   const files = new WorkspaceFiles(service);
   const cleanup = new WorkspaceCleanup(service, historian);
-  const filesChanged = (workspaceId: string, removed = false) => {
+  const filesChanged = (workspaceId: string, removed = false, relativePath?: string) => {
     if (typeof context.host.emitEvent !== 'function') return;
+    const docsChanged = relativePath && /^docs\/[^/\\\p{Cc}]+\.md$/u.test(relativePath) && !relativePath.includes('..');
     kit.events.emit('changed', removed ? { workspaceId, workspaceChanged: true, removed: true } :
-      { workspaceId, filesChanged: true });
+      { workspaceId, filesChanged: true, ...(docsChanged && { docsChanged: true }) });
   };
 
   return {
@@ -191,7 +192,7 @@ export const createLibraryOfAiPlugin = (
         input: workspaceIdSchema.extend({ relativePath: nonEmptyStringSchema, content: z.string().optional() }).strict(),
         handler: async input => {
           const result = await files.create(input);
-          filesChanged(input.workspaceId);
+          filesChanged(input.workspaceId, false, result.relativePath);
           return result;
         },
       }),
@@ -200,7 +201,7 @@ export const createLibraryOfAiPlugin = (
         input: workspaceIdSchema.extend({ relativePath: nonEmptyStringSchema, content: z.string(), expectedEtag: nonEmptyStringSchema }).strict(),
         handler: async input => {
           const result = await files.write(input);
-          filesChanged(input.workspaceId);
+          filesChanged(input.workspaceId, false, result.relativePath);
           return result;
         },
       }),
