@@ -87,6 +87,23 @@ function makeFixture(): {
   };
 }
 
+test("W8-16 a hidden child missing from the listing prevents selecting its parent implicitly", () => {
+  const { dirEntries, dirMeta, ctx } = makeFixture();
+  const current = { ...ctx, showHidden: true };
+  const file = "single/only.txt";
+  dirMeta.single = { hiddenCount: 1, truncated: false };
+  assert.deepEqual(toggleWorkspaceFileSelection([], file, true, current), [file]);
+  assert.deepEqual(toggleWorkspaceFileSelection([], "single", true, current), ["single"]);
+  dirEntries.single.push(makeEntry("single/node_modules", "dir", { hidden: true }));
+  assert.deepEqual(toggleWorkspaceFileSelection([file], "single/node_modules", true, current), ["single"]);
+});
+
+test("W8-16 missing listing metadata cannot prove a directory is fully selected", () => {
+  const { ctx } = makeFixture();
+  const file = "single/only.txt";
+  assert.deepEqual(toggleWorkspaceFileSelection([], file, true, { ...ctx, dirMeta: {} }), [file]);
+});
+
 test("parent selection cascades to loaded and newly expanded children with deduplicated count", () => {
   const { dirEntries, dirMeta } = makeFixture();
   // Initially docs/sub is NOT loaded yet (lazy tree)
