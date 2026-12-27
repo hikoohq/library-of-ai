@@ -7,7 +7,6 @@ import {
   PaperSelect,
   ResourceIdField,
   focusFormField,
-  resolveReadableName,
   usePaperToast,
   useUiBridge,
   useUiLocale,
@@ -17,7 +16,7 @@ import {
 
 const RESERVED_MEMBER_IDS = ["user", "system", "secretary"] as const;
 import { t } from "../i18n.js";
-import { resolveGitDrawerRepoSelection } from "../library-validation.js";
+import { formatGitRepoSelectOption, resolveGitDrawerRepoSelection } from "../library-validation.js";
 import {
   cowPolicyLabel,
   errorText,
@@ -84,15 +83,6 @@ export function GitActionDrawer({
   }, [open, openSeq]);
 
   useEffect(() => {
-    if (!open || !repoId) return;
-    const repos = detail?.workspace.repos ?? [];
-    if (!repos.some((r) => r.id === repoId)) {
-      setRepoId("");
-      setTargetRepoInvalid(true);
-    }
-  }, [detail?.workspace.repos, open, repoId]);
-
-  useEffect(() => {
     if (!open || !worktree || !bridge || !detail?.id || !repoId) {
       branchesSeqRef.current += 1;
       setBranches([]);
@@ -137,12 +127,7 @@ export function GitActionDrawer({
   }, [bridge, detail?.id, open, repoId, worktree]);
 
   const repoOptions = useMemo<PaperSelectOption[]>(
-    () =>
-      (detail?.workspace.repos ?? []).map((r) => ({
-        value: r.id,
-        label: resolveReadableName((r as { name?: string }).name, r.path),
-        description: r.path,
-      })),
+    () => (detail?.workspace.repos ?? []).map((r) => formatGitRepoSelectOption(r as { id: string; name?: string; path: string })),
     [detail?.workspace.repos],
   );
 
@@ -180,9 +165,7 @@ export function GitActionDrawer({
 
   const targetRepoError = targetRepoInvalid
     ? t("library.git.targetRepoInvalid", "原目标仓库已失效，请重新选择目标仓库后再继续。")
-    : submitAttempted && !repoValid
-      ? t("library.git.targetRepoRequired", "请选择目标仓库。")
-      : undefined;
+    : undefined;
 
   const branchValidationError = useMemo(() => {
     void locale;
@@ -195,10 +178,6 @@ export function GitActionDrawer({
   const handleSubmit = async () => {
     if (!bridge || !detail || busy || submitBlocked) return;
     setSubmitAttempted(true);
-    if (!repoValid) {
-      setTargetRepoInvalid(true);
-      return;
-    }
     const trimmedBranch = branch.trim();
     if (worktree) {
       const idCheck = validateHikooIdInput(memberId, {

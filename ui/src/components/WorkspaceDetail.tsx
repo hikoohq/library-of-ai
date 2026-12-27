@@ -51,8 +51,8 @@ const RESERVED_REPO_IDS = ["worktrees", "artifacts"] as const;
 import { t } from "../i18n.js";
 import {
   planUnregisterWithEditorGuard,
-  runUnregisterGuardChoice,
   validateWorkspaceName,
+  type UnregisterGuardKind,
 } from "../library-validation.js";
 import {
   buildWorkspaceDetailValidationIssues,
@@ -332,6 +332,7 @@ export function WorkspaceDetail({
   const filesSaveRef = useRef<(() => Promise<boolean>) | null>(null);
   const [pendingUnregisterGuard, setPendingUnregisterGuard] = useState<{
     workspace: { id: string; name: string; rootMissing?: boolean; relayThreadCount?: number };
+    kind: UnregisterGuardKind;
     fileName: string;
     canSave: boolean;
   } | null>(null);
@@ -821,8 +822,8 @@ export function WorkspaceDetail({
     payload: Record<string, unknown>,
     snap: WorkspacePageDraft,
     flags: { rootPath: boolean; repos: boolean; sandbox: boolean; portRange: boolean },
-  ) => {
-    if (!bridge || saving) return;
+  ): Promise<boolean> => {
+    if (!bridge || saving) return false;
     const workspaceId = detail.id;
     setSaving(true);
     setSaveError(null);
@@ -875,6 +876,7 @@ export function WorkspaceDetail({
       if (flags.rootPath || flags.repos || flags.sandbox) {
         void loadCleanupInspect(workspaceId);
       }
+      return true;
     } catch (err) {
       onSaveFailed?.(workspaceId);
       const msg = errorText(err);
@@ -884,13 +886,15 @@ export function WorkspaceDetail({
         title: t("library.detail.saveFailed", "保存工作区配置失败"),
         text: msg,
       });
+      return false;
     } finally {
       setSaving(false);
     }
   };
 
-  const handleSaveAll = async () => {
-    if (!bridge || saving || !pageConfigDirty) return;
+  const handleSaveAll = async (): Promise<boolean> => {
+    if (!bridge || saving) return false;
+    if (!pageConfigDirty) return true;
     const snap = pageDraft.draft;
     const base = pageDraft.baseline;
 
@@ -908,7 +912,7 @@ export function WorkspaceDetail({
       toast.push({ tone: "error", text: msg });
       jumpToOverviewCard("basic");
       window.requestAnimationFrame(() => focusFormField(`${idPrefix}-name`));
-      return;
+      return false;
     }
 
     if (tagsDirty) {
@@ -917,14 +921,14 @@ export function WorkspaceDetail({
         setSaveError(msg);
         toast.push({ tone: "error", text: msg });
         jumpToOverviewCard("overview");
-        return;
+        return false;
       }
       if (snap.userTags.some((tag) => tag.length > 40)) {
         const msg = t("library.ws.tagsTooLong", "存在超过 40 字的标签，请先移除后再保存。");
         setSaveError(msg);
         toast.push({ tone: "error", text: msg });
         jumpToOverviewCard("overview");
-        return;
+        return false;
       }
     }
 
@@ -945,7 +949,7 @@ export function WorkspaceDetail({
           toast.push({ tone: "error", text: idCheck.message });
           jumpToOverviewCard("repos");
           window.requestAnimationFrame(() => focusFormField(`${idPrefix}-repo-id-${row.uid}`));
-          return;
+          return false;
         }
         seenIds.add(row.id.trim());
         if (!row.path.trim()) {
@@ -954,7 +958,7 @@ export function WorkspaceDetail({
           toast.push({ tone: "error", text: msg });
           jumpToOverviewCard("repos");
           window.requestAnimationFrame(() => focusFormField(`${idPrefix}-repo-path-${row.uid}`));
-          return;
+          return false;
         }
       }
       normalizedRepos = snap.repos.map((row) => ({
@@ -972,7 +976,7 @@ export function WorkspaceDetail({
         setSaveError(checked.error);
         toast.push({ tone: "error", text: checked.error });
         setSubTab("services");
-        return;
+        return false;
       }
       validatedPortRange = checked.value;
     }
@@ -989,7 +993,7 @@ export function WorkspaceDetail({
         const focusId = flushedSandbox.focusFieldId;
         window.requestAnimationFrame(() => focusFormField(focusId));
       }
-      return;
+      return false;
     }
     const effectiveSnap: WorkspacePageDraft = flushedSandbox
       ? { ...snap, sandbox: flushedSandbox.sandbox }
@@ -1045,7 +1049,7 @@ export function WorkspaceDetail({
           : validatedPortRange;
     }
 
-    if (Object.keys(payload).length === 0) return;
+    if (Object.keys(payload).length === 0) return true;
 
     const flags = {
       rootPath: rootPathChanged,
@@ -1087,11 +1091,11 @@ export function WorkspaceDetail({
           { actions: parts.join("、") },
         );
         setPendingRelaxConfirm({ text: relaxDialogText, payload, snap: effectiveSnap, flags });
-        return;
+        return false;
       }
     }
 
-    await executeUnifiedSave(payload, effectiveSnap, flags);
+    return await executeUnifiedSave(payload, effectiveSnap, flags);
   };
 
   const handleResetAll = useCallback(() => {
@@ -1166,24 +1170,25 @@ export function WorkspaceDetail({
 
   const handleGuardedUnregister = useCallback(
     (workspace: { id: string; name: string; rootMissing?: boolean; relayThreadCount?: number }) => {
+      if (!workspace.rootMissing && detail.group) return;
       const decision = planUnregisterWithEditorGuard({
-        hasBoundGroup: Boolean(!workspace.rootMissing && detail.group),
-        editorDirty: filesEditorDirty,
+        fileDirty: filesEditorDirty,
+        configDirty: pageConfigDirty,
         dirtyFilePath: filesDirtyPath,
         rootMissing: Boolean(workspace.rootMissing || detail.rootMissing),
       });
-      if (decision.action === "blocked") return;
       if (decision.action === "proceed") {
         onUnregister(workspace);
         return;
       }
       setPendingUnregisterGuard({
         workspace,
+        kind: decision.kind,
         fileName: decision.fileName,
         canSave: decision.canSave,
       });
     },
-    [detail.group, detail.rootMissing, filesDirtyPath, filesEditorDirty, onUnregister],
+    [detail.group, detail.rootMissing, filesDirtyPath, filesEditorDirty, onUnregister, pageConfigDirty],
   );
 
   const panelClass = `spc-panel library-detail-cards${justCreated ? " spc-unlock-enter" : ""}`;
@@ -2075,7 +2080,9 @@ export function WorkspaceDetail({
         onSwitchTab={(tabId) => setSubTab(tabId as WorkspaceSubTabId)}
         errorText={saveError}
         changeToken={pageDraft.changeToken}
-        onSave={handleSaveAll}
+        onSave={() => {
+          void handleSaveAll();
+        }}
         onReset={handleResetAll}
       />
 
@@ -2102,7 +2109,13 @@ export function WorkspaceDetail({
         size="sm"
         busy={savingBeforeUnregister}
         closeOnBackdrop={!savingBeforeUnregister}
-        title={t("library.unregister.dirtyTitle", "取消登记前保存未保存的文件？")}
+        title={
+          pendingUnregisterGuard?.kind === "config"
+            ? t("library.unregister.dirtyConfigTitle", "取消登记前保存未保存的配置？")
+            : pendingUnregisterGuard?.kind === "both"
+              ? t("library.unregister.dirtyBothTitle", "取消登记前保存未保存的修改？")
+              : t("library.unregister.dirtyTitle", "取消登记前保存未保存的文件？")
+        }
         onClose={() => {
           if (!savingBeforeUnregister) setPendingUnregisterGuard(null);
         }}
@@ -2124,11 +2137,7 @@ export function WorkspaceDetail({
                 if (!pendingUnregisterGuard) return;
                 const target = pendingUnregisterGuard.workspace;
                 setPendingUnregisterGuard(null);
-                void runUnregisterGuardChoice({
-                  choice: "discard",
-                  saveFile: async () => false,
-                  proceedUnregister: () => onUnregister(target),
-                });
+                onUnregister(target);
               }}
             >
               {t("library.unregister.discardAndContinue", "放弃修改并继续")}
@@ -2141,19 +2150,22 @@ export function WorkspaceDetail({
                 disabled={savingBeforeUnregister}
                 onClick={() => {
                   if (!pendingUnregisterGuard || savingBeforeUnregister) return;
-                  const target = pendingUnregisterGuard.workspace;
+                  const { workspace: target, kind } = pendingUnregisterGuard;
                   setSavingBeforeUnregister(true);
-                  void runUnregisterGuardChoice({
-                    choice: "save",
-                    saveFile: async () => (await filesSaveRef.current?.()) === true,
-                    proceedUnregister: () => {
-                      setPendingUnregisterGuard(null);
+                  void (async () => {
+                    try {
+                      if (kind === "config" || kind === "both") {
+                        if (!(await handleSaveAll())) return;
+                      }
+                      if (kind === "file" || kind === "both") {
+                        if ((await filesSaveRef.current?.()) !== true) return;
+                      }
                       onUnregister(target);
-                    },
-                  }).finally(() => {
-                    setSavingBeforeUnregister(false);
-                    setPendingUnregisterGuard(null);
-                  });
+                    } finally {
+                      setSavingBeforeUnregister(false);
+                      setPendingUnregisterGuard(null);
+                    }
+                  })();
                 }}
               >
                 {t("library.unregister.saveAndContinue", "保存并继续")}
@@ -2163,17 +2175,34 @@ export function WorkspaceDetail({
         }
       >
         <p className="sp-confirm-text" style={{ margin: 0 }}>
-          {pendingUnregisterGuard?.canSave
+          {pendingUnregisterGuard?.kind === "config"
             ? t(
-                "library.unregister.dirtyText",
-                "文件「{name}」存在未保存的编辑内容。取消登记不会删除磁盘目录，但会关闭当前编辑器；请先保存至磁盘，或明确放弃修改后再继续。",
-                { name: pendingUnregisterGuard.fileName || t("library.files.dirtyLabel", "文件编辑") },
+                "library.unregister.dirtyConfigText",
+                "当前工作区配置存在未保存的修改。取消登记会移除当前工作区登记并关闭配置页；请先保存，或明确放弃修改后再继续。",
               )
-            : t(
-                "library.unregister.dirtyRootMissingText",
-                "文件「{name}」存在未保存的编辑内容，但当前根目录无法访问，无法写回磁盘。你可以取消并保留草稿，或明确放弃修改后继续。",
-                { name: pendingUnregisterGuard?.fileName || t("library.files.dirtyLabel", "文件编辑") },
-              )}
+            : pendingUnregisterGuard?.kind === "both"
+              ? pendingUnregisterGuard.canSave
+                ? t(
+                    "library.unregister.dirtyBothText",
+                    "当前工作区配置与文件「{name}」均存在未保存的修改。请先保存，或明确放弃修改后再继续。",
+                    { name: pendingUnregisterGuard.fileName || t("library.files.dirtyLabel", "文件编辑") },
+                  )
+                : t(
+                    "library.unregister.dirtyBothRootMissingText",
+                    "当前工作区配置与文件「{name}」均存在未保存的修改，但当前根目录无法访问，文件无法写回磁盘。你可以取消并保留草稿，或明确放弃修改后继续。",
+                    { name: pendingUnregisterGuard.fileName || t("library.files.dirtyLabel", "文件编辑") },
+                  )
+              : pendingUnregisterGuard?.canSave
+                ? t(
+                    "library.unregister.dirtyText",
+                    "文件「{name}」存在未保存的编辑内容。取消登记不会删除磁盘目录，但会关闭当前编辑器；请先保存至磁盘，或明确放弃修改后再继续。",
+                    { name: pendingUnregisterGuard.fileName || t("library.files.dirtyLabel", "文件编辑") },
+                  )
+                : t(
+                    "library.unregister.dirtyRootMissingText",
+                    "文件「{name}」存在未保存的编辑内容，但当前根目录无法访问，无法写回磁盘。你可以取消并保留草稿，或明确放弃修改后继续。",
+                    { name: pendingUnregisterGuard?.fileName || t("library.files.dirtyLabel", "文件编辑") },
+                  )}
         </p>
       </LightDialog>
     </div>
