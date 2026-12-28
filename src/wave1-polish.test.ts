@@ -54,4 +54,56 @@ describe('library-of-ai file editing and export selection', () => {
     assert.match(appSrc, /<CliWorkbench[\s\S]*surface="standalone"/);
     assert.match(historySrc, /return \{ mode: "embedded", terminalId: res\?\.session\?\.terminalId, cwd, label \};/);
   });
+
+  it('M-12: guards unregister when either config or file editor has unsaved edits', async () => {
+    const modUrl = pathToFileURL(resolve(REPO_ROOT, 'ui/src/library-validation.ts')).href;
+    const mod = (await import(modUrl)) as {
+      planUnregisterWithEditorGuard: (input: {
+        fileDirty: boolean;
+        configDirty: boolean;
+        dirtyFilePath?: string | null;
+        rootMissing?: boolean;
+      }) => { action: string; kind?: string; fileName?: string; canSave?: boolean };
+    };
+
+    assert.deepEqual(
+      mod.planUnregisterWithEditorGuard({ fileDirty: false, configDirty: false }),
+      { action: 'proceed' },
+    );
+    assert.deepEqual(
+      mod.planUnregisterWithEditorGuard({ fileDirty: false, configDirty: true }),
+      { action: 'prompt', kind: 'config', fileName: '', canSave: true },
+    );
+    assert.deepEqual(
+      mod.planUnregisterWithEditorGuard({ fileDirty: true, configDirty: true, dirtyFilePath: 'docs/notes.md', rootMissing: true }),
+      { action: 'prompt', kind: 'both', fileName: 'notes.md', canSave: false },
+    );
+  });
+
+  it('M-13: preserves selected repo on switch, refuses silent fallback, and formats readable repo labels', async () => {
+    const modUrl = pathToFileURL(resolve(REPO_ROOT, 'ui/src/library-validation.ts')).href;
+    const mod = (await import(modUrl)) as {
+      resolveGitDrawerRepoSelection: (repos: readonly { id: string }[], requestedRepoId?: string) => {
+        repoId: string;
+        targetInvalid: boolean;
+      };
+      formatGitRepoSelectOption: (repo: { id: string; name?: string; path: string }) => {
+        value: string;
+        label: string;
+      };
+    };
+
+    assert.deepEqual(
+      mod.resolveGitDrawerRepoSelection([{ id: 'repo-a' }, { id: 'repo-b' }], 'repo-b'),
+      { repoId: 'repo-b', targetInvalid: false },
+    );
+    assert.deepEqual(
+      mod.resolveGitDrawerRepoSelection([{ id: 'repo-a' }], 'repo-b'),
+      { repoId: '', targetInvalid: true },
+    );
+    assert.deepEqual(
+      mod.formatGitRepoSelectOption({ id: 'repo-b', path: '/private/tmp/sk/6e39e568/ws/repo-b' }),
+      { value: 'repo-b', label: 'repo-b · …/ws/repo-b' },
+    );
+  });
 });

@@ -58,7 +58,7 @@ import {
   resolveUnregisterConfirmText,
 } from "./workspace-relay-summary.js";
 
-type ActiveDrawer = null | { kind: "clone" | "branch" | "worktree"; seq: number };
+type ActiveDrawer = null | { kind: "clone" | "branch" | "worktree"; seq: number; repoId?: string };
 type OpenDataChangedPayload = { kind?: string; resourceKind?: string; id?: string };
 
 interface WorkspaceLaunchTarget {
@@ -876,6 +876,9 @@ export function LibraryApp() {
   const handleOpenBranchDrawer = useCallback(() => {
     setDrawer({ kind: "branch", seq: ++drawerSeqRef.current });
   }, []);
+  const handleSwitchWorktreeToBranchDrawer = useCallback((repoId: string) => {
+    setDrawer({ kind: "branch", seq: ++drawerSeqRef.current, ...(repoId ? { repoId } : {}) });
+  }, []);
   const handleOpenWorktreeDrawer = useCallback(() => {
     setDrawer({ kind: "worktree", seq: ++drawerSeqRef.current });
   }, []);
@@ -1486,9 +1489,10 @@ export function LibraryApp() {
         open={drawer?.kind === "branch" || drawer?.kind === "worktree"}
         openSeq={drawer?.kind === "branch" || drawer?.kind === "worktree" ? drawer.seq : 0}
         worktree={drawer?.kind === "worktree"}
+        initialRepoId={drawer?.kind === "branch" || drawer?.kind === "worktree" ? drawer.repoId : undefined}
         detail={detail}
         onClose={() => setDrawer(null)}
-        onSwitchToCreateBranch={handleOpenBranchDrawer}
+        onSwitchToCreateBranch={handleSwitchWorktreeToBranchDrawer}
         onDone={(workspaceId, wasWorktree, res, createdTree) => {
           setDrawer(null);
           const notice = wasWorktree && res ? worktreeResultNotice(res) : null;

@@ -648,6 +648,7 @@ const CODE_ERROR_KEYS: Record<string, [string, string]> = {
     "library.err.targetGitPointer",
     "所选目录包含指向外部仓库的 Git 工作树或子模块，不能直接零拷贝为资料副本；请改用新建分支副本或选择独立完整目录。",
   ],
+  TARGET_PROTECTED: ["library.err.targetProtected", "目标与受保护的位置重叠。"],
   EXPORT_DEST_ANCESTOR_OF_WORKSPACE: ["library.err.exportAncestor", "导出目标不能包含当前工作区。"],
   EXPORT_DEST_INSIDE_WORKSPACE: ["library.err.exportInsideWorkspace", "导出目标目录不能位于当前工作区内部，请选择工作区外的目录。"],
   FILE_TOO_LARGE: ["library.err.fileTooLarge", "文件超过 512 KB 在线编辑上限，请在访达/文件管理器中打开编辑。"],

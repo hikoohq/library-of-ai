@@ -7,7 +7,6 @@ import {
   PaperSelect,
   ResourceIdField,
   focusFormField,
-  resolveReadableName,
   usePaperToast,
   useUiBridge,
   useUiLocale,
@@ -17,6 +16,7 @@ import {
 
 const RESERVED_MEMBER_IDS = ["user", "system", "secretary"] as const;
 import { t } from "../i18n.js";
+import { formatGitRepoSelectOption, resolveGitDrawerRepoSelection } from "../library-validation.js";
 import {
   cowPolicyLabel,
   errorText,
@@ -31,6 +31,7 @@ export function GitActionDrawer({
   open,
   openSeq,
   worktree,
+  initialRepoId,
   detail,
   onClose,
   onSwitchToCreateBranch,
@@ -39,9 +40,10 @@ export function GitActionDrawer({
   open: boolean;
   openSeq: number;
   worktree: boolean;
+  initialRepoId?: string;
   detail?: WorkspaceDetailData;
   onClose: () => void;
-  onSwitchToCreateBranch?: () => void;
+  onSwitchToCreateBranch?: (repoId: string) => void;
   onDone: (workspaceId: string, wasWorktree: boolean, result?: WorktreeCreateResult, createdTree?: WorktreeLaunchTree) => void;
 }) {
   const locale = useUiLocale();
@@ -50,6 +52,7 @@ export function GitActionDrawer({
   const idPrefix = useId();
   const branchesSeqRef = useRef(0);
   const [repoId, setRepoId] = useState("");
+  const [targetRepoInvalid, setTargetRepoInvalid] = useState(false);
   const [memberId, setMemberId] = useState("");
   const [branch, setBranch] = useState("");
   const [from, setFrom] = useState("");
@@ -63,7 +66,9 @@ export function GitActionDrawer({
 
   useEffect(() => {
     if (!open) return;
-    setRepoId(detail?.workspace.repos[0]?.id ?? "");
+    const resolved = resolveGitDrawerRepoSelection(detail?.workspace.repos ?? [], initialRepoId);
+    setRepoId(resolved.repoId);
+    setTargetRepoInvalid(resolved.targetInvalid);
     setMemberId("");
     setBranch("");
     setFrom("");
@@ -122,12 +127,7 @@ export function GitActionDrawer({
   }, [bridge, detail?.id, open, repoId, worktree]);
 
   const repoOptions = useMemo<PaperSelectOption[]>(
-    () =>
-      (detail?.workspace.repos ?? []).map((r) => ({
-        value: r.id,
-        label: resolveReadableName((r as { name?: string }).name, r.path),
-        description: r.path,
-      })),
+    () => (detail?.workspace.repos ?? []).map((r) => formatGitRepoSelectOption(r as { id: string; name?: string; path: string })),
     [detail?.workspace.repos],
   );
 
@@ -158,8 +158,14 @@ export function GitActionDrawer({
     return [...ids];
   }, [detail?.group?.leadMemberId, detail?.worktrees]);
 
+  const repoValid = Boolean(repoId && (detail?.workspace.repos ?? []).some((r) => r.id === repoId));
   const worktreeSubmitBlocked =
     worktree && (!branch.trim() || (!manualBranch && checkedOutSet.has(branch.trim())));
+  const submitBlocked = !repoValid || worktreeSubmitBlocked;
+
+  const targetRepoError = targetRepoInvalid
+    ? t("library.git.targetRepoInvalid", "原目标仓库已失效，请重新选择目标仓库后再继续。")
+    : undefined;
 
   const branchValidationError = useMemo(() => {
     void locale;
@@ -170,7 +176,7 @@ export function GitActionDrawer({
   }, [branch, locale, submitAttempted, worktree]);
 
   const handleSubmit = async () => {
-    if (!bridge || !detail || busy || worktreeSubmitBlocked) return;
+    if (!bridge || !detail || busy || submitBlocked) return;
     setSubmitAttempted(true);
     const trimmedBranch = branch.trim();
     if (worktree) {
@@ -242,7 +248,7 @@ export function GitActionDrawer({
           <Button size="small" disabled={busy} onClick={onClose}>
             {t("library.action.cancel", "取消")}
           </Button>
-          <Button size="small" variant="primary" type="submit" form="git-drawer-form" busy={busy} disabled={busy || worktreeSubmitBlocked}>
+          <Button size="small" variant="primary" type="submit" form="git-drawer-form" busy={busy} disabled={busy || submitBlocked}>
             {t("library.git.create", "创建")}
           </Button>
         </>
@@ -276,15 +282,19 @@ export function GitActionDrawer({
               }
             />
           )}
-          <Field label={t("library.git.targetRepo", "目标仓库")} htmlFor={`${idPrefix}-repo`} required>
+          <Field label={t("library.git.targetRepo", "目标仓库")} htmlFor={`${idPrefix}-repo`} required error={targetRepoError}>
             <PaperSelect
               label={t("library.git.targetRepo", "目标仓库")}
               hideLabel
               options={repoOptions}
               values={repoId ? [repoId] : []}
               allowEmpty={false}
+              placeholder={t("library.git.phChooseRepo", "请选择目标仓库")}
               onChange={(vals) => {
-                if (vals[0]) setRepoId(vals[0]);
+                if (vals[0]) {
+                  setRepoId(vals[0]);
+                  setTargetRepoInvalid(false);
+                }
               }}
             />
           </Field>
@@ -377,7 +387,7 @@ export function GitActionDrawer({
                       text={t("library.git.allOccupiedNotice", "所有本地分支均已被工作树占用，Git 不允许重复检出同一分支，请先创建新分支。")}
                       actions={
                         onSwitchToCreateBranch ? (
-                          <Button size="small" onClick={onSwitchToCreateBranch}>
+                          <Button size="small" onClick={() => onSwitchToCreateBranch(repoId)}>
                             {t("library.git.switchCreateBranch", "去创建分支")}
                           </Button>
                         ) : undefined
