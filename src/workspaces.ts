@@ -15,7 +15,7 @@ import { absent, checkCloneTargetPath, id, inside, invalidClonePath, text } from
 import { cleanupBlockers, createBranch, createWorktree, git, linkedWorktreeInfo, listBranches, listWorktrees,
   normalizeClonePaths, removeWorktree, resolveRepoCommonDir, scanWorktreePaths, type Worktree } from './git.js';
 import { exportWorkspace, normalizeExportExcludes } from './export.js';
-import { cloneProvenance, relativeTo } from './workspace-tree.js';
+import { cloneProvenance, includesPath, relativeTo } from './workspace-tree.js';
 import { cleanupActivity, workdirBlocker } from './workspace-trash.js';
 import { containsTargetPath, inspectTargets, reservedTargetNames, reserveTargetName, scanTargetRepositories, targetPathsOverlap } from './target-inspector.js';
 import type { ActiveSession, LaunchIdentitiesResponse, LaunchIdentityRouteMode, WorkspaceAdapterCapabilities, WorkspaceCreateInput,
@@ -194,6 +194,17 @@ async function validateRepoPath(path: string): Promise<void> {
     throw error;
   });
   await git(path, ['rev-parse', '--git-dir']);
+}
+
+async function validateTargetRepo(path: string, copyRoot?: string) {
+  const [top, own, common] = (await git(path, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-dir', '--git-common-dir']))
+    .trimEnd().split('\n');
+  if (!top || await realpath(top) !== path) throw failedPrecondition('目标不是独立的 Git 仓库。', { path });
+  if (!copyRoot) return;
+  const commonDir = common && await realpath(common);
+  if (!own || !commonDir || !inside(copyRoot, await realpath(own)) || !inside(copyRoot, commonDir))
+    throw failedPrecondition('Git 元数据位于复制范围之外。', { code: 'TARGET_GIT_POINTER', path });
+  return commonDir;
 }
 
 function worktreeRepoMismatch(repoId: string, memberIds: string[]) {
@@ -416,13 +427,8 @@ export class Workspaces {
     isolated: boolean, repos: WorkspaceRepo[], repoIds: Set<string>) {
     const paths = row.isGitRepo ? [directory] : (await scanTargetRepositories(directory)).repos;
     for (const path of paths) {
-      const [top, own, common] = (await git(path, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-dir', '--git-common-dir']))
-        .trimEnd().split('\n');
-      if (!top || await realpath(top) !== path) throw failedPrecondition('目标不是独立的 Git 仓库。', { path });
-      if (isolated) {
-        const commonDir = common && await realpath(common);
-        if (!own || !commonDir || !inside(directory, await realpath(own)) || !inside(directory, commonDir))
-          throw failedPrecondition('Git 元数据位于复制范围之外。', { code: 'TARGET_GIT_POINTER', path });
+      const commonDir = await validateTargetRepo(path, isolated ? directory : undefined);
+      if (commonDir) {
         // A copied Git registry can still point at the original repo's linked worktrees.
         await rm(join(commonDir, 'worktrees'), { recursive: true, force: true });
       }
@@ -511,8 +517,9 @@ export class Workspaces {
     const root = await realpath(requested).catch(error => {
       throw workspaceLocationError(error) ?? error;
     });
-    const rebound = value !== undefined && root !== await realpath(entry.rootPath).catch(() => resolve(entry.rootPath));
-    if (!rebound) return { root, document: await matchingWorkspace(root, entry.id), rebound };
+    const oldRoot = value === undefined ? root : await canonicalSandboxPath(entry.rootPath);
+    const rebound = root !== oldRoot;
+    if (!rebound) return { root, oldRoot, document: await matchingWorkspace(root, entry.id), rebound };
 
     if (!(await stat(root)).isDirectory()) throw failedPrecondition('rootPath must be an existing directory.');
     if ((await this.active(entry.id)).length) throw failedPrecondition('Workspace has active sessions.');
@@ -524,7 +531,7 @@ export class Workspaces {
     if ((await scanWorktreePaths(root)).length > 0) {
       throw failedPrecondition('Workspace contains member worktrees; remove or recreate them at the original location before rebinding rootPath.');
     }
-    return { root, document, rebound };
+    return { root, oldRoot, document, rebound };
   }
   private async sandboxPatch(input: SandboxPatch) {
     const patch = validateWorkspaceSandboxPolicy(input);
@@ -582,18 +589,30 @@ export class Workspaces {
       const detail = await this.get({ workspaceId });
       return { ...detail, userTags: await this.writeUserTags(entry.id, userTags) };
     }
-    const { root, document, rebound } = await this.updateLocation(entry, p.rootPath);
+    const { root, oldRoot, document, rebound } = await this.updateLocation(entry, p.rootPath);
     const portRange = p.portRange == null ? p.portRange : validateWorkspacePortRange(p.portRange);
     const patch: Partial<WorkspaceFile> = {};
     if (p.name !== undefined) patch.name = workspaceName(p.name);
-    if (p.repos !== undefined) {
-      const repos = this.repos(p.repos);
-      await Promise.all(repos.map(repo => validateRepoPath(repo.path)));
-      patch.repos = repos.map(repo => {
+    if (p.repos !== undefined || rebound) {
+      const repos = p.repos === undefined ? document.repos : this.repos(p.repos);
+      patch.repos = await Promise.all(repos.map(async repo => {
+        if (rebound && inside(oldRoot, repo.path)) {
+          const relative = relativeTo(oldRoot, repo.path);
+          const target = join(root, relative);
+          const path = await realpath(target).catch(error => {
+            if (absent(error)) throw notFound('找不到仓库路径。', { code: 'REPO_PATH_NOT_FOUND', path: target });
+            throw error;
+          });
+          if (!inside(root, path)) throw failedPrecondition('仓库路径超出新工作区。', { path });
+          const copy = document.clonedPaths?.find(row => includesPath(row.path, relative));
+          await validateTargetRepo(path, copy && join(root, copy.path));
+          repo = { ...repo, path };
+        } else if (p.repos !== undefined) await validateRepoPath(repo.path);
+        if (p.repos === undefined) return repo;
         const previous = document.repos.find(r => r.id === repo.id);
         const { defaultBranch: _cleared, ...prev } = previous ? withoutSource(previous) : {};
         return { ...prev, ...repo };
-      });
+      }));
     }
     if (p.description !== undefined) patch.description = p.description.trim() || undefined;
     if (p.archived === true) patch.archived = true;
@@ -632,12 +651,16 @@ export class Workspaces {
     const changedFields = Object.keys(changes);
     let savedTags: string[] | undefined;
     let savedRange: WorkspacePortRange | undefined;
+    let registered = false;
     try {
       if (p.archived === true) {
         const group = await readGroup(root).catch(() => undefined);
         if (group && group.lifecycle !== 'completed') await writeGroup(root, { ...group, lifecycle: 'completed' });
       }
-      if (rebound || name !== entry.name) await writeResource(this.home, 'workspace', entry.id, registration);
+      if (rebound || name !== entry.name) {
+        await writeResource(this.home, 'workspace', entry.id, registration);
+        registered = true;
+      }
       if (userTags !== undefined) savedTags = await this.writeUserTags(entry.id, userTags);
       if (portRange !== undefined) {
         const result = await this.host.callCapability<WorkspaceServicesRpc['workspace.services.save']['result']>(
@@ -646,6 +669,8 @@ export class Workspaces {
       }
       if (p.archived === false && !delegatedRestore) await this.restoreLocally(root, entry.id);
     } catch (error) {
+      if (registered) await writeResource(this.home, 'workspace', entry.id, { name: entry.name, rootPath: entry.rootPath })
+        .catch(rollback => this.logger.warn('Could not restore workspace registration.', { workspaceId, error: String(rollback) }));
       if (changedFields.length) {
         try {
           await this.writeWorkspacePatch(root, entry.id, latest => Object.fromEntries(

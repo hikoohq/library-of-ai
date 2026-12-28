@@ -35,6 +35,7 @@ export function checkCloneTargetPath(input: unknown, resolvedRelative?: string):
   if (parts.includes('..')) throw invalidClonePath(input, 'escape');
   if (parts.some(part => /^\.(?:hikoo|git)$/i.test(part))) throw invalidClonePath(input, 'reserved');
   const path = resolvedRelative ?? posix.normalize(parts.join('/')).replace(/\/$/, '');
+  if (path.split('/')[0].toLowerCase() === 'docs') throw invalidClonePath(input, 'reserved');
   if (path === '.') throw invalidClonePath(input, 'empty');
   try {
     return workspaceRelativePath(path);
