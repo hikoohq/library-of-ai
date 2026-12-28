@@ -681,24 +681,12 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     const relativePath = activePathRef.current;
     if (!bridge || !isLocalRuntime || !workspaceId || !relativePath) return null;
     const seq = readSeqRef.current;
-    let res: WorkspaceFileReadResponse;
-    try {
-      res = await bridge.invoke<WorkspaceFileReadResponse>("workspaces.files.read", {
-        workspaceId,
-        relativePath,
-        includeMedia: true,
-        includeMediaStream: true,
-      });
-    } catch (err) {
-      if (isUnrecognizedKeyRpcError(err, LEGACY_WORKSPACE_FILE_READ_KEYS)) {
-        res = await bridge.invoke<WorkspaceFileReadResponse>("workspaces.files.read", {
-          workspaceId,
-          relativePath,
-        });
-      } else {
-        throw err;
-      }
-    }
+    const res = await bridge.invoke<WorkspaceFileReadResponse>("workspaces.files.read", {
+      workspaceId,
+      relativePath,
+      includeMedia: true,
+      includeMediaStream: true,
+    });
     if (
       seq !== readSeqRef.current ||
       detailIdRef.current !== workspaceId ||
@@ -706,9 +694,12 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     ) {
       return null;
     }
-    fileDataRef.current = res;
-    setFileData(res);
-    return res.mediaStreamUrl ?? null;
+    const nextUrl = res.mediaStreamUrl?.trim() ? res.mediaStreamUrl : null;
+    if (nextUrl) {
+      fileDataRef.current = res;
+      setFileData(res);
+    }
+    return nextUrl;
   }, [bridge, isLocalRuntime]);
 
   const guardEditorThen = useCallback(
