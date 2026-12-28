@@ -7,11 +7,32 @@ import type { WorkspaceFileEntry } from "../library-types.js";
 export interface PendingTrashState {
   paths: string[];
   dirtyConfirm?: WorkspaceDirtyGitConfirmation;
+  filterScoped?: boolean;
 }
 
 export interface PendingDiscardAction {
   fileName: string;
   run: () => void;
+}
+
+function renderConfirmPathList(
+  paths: readonly string[],
+  selectionCtx: {
+    dirEntries: Record<string, WorkspaceFileEntry[]>;
+    dirMeta: Record<string, DirectoryListingMeta>;
+    showHidden: boolean;
+    onlyChanged: boolean;
+  },
+) {
+  return (
+    <ul className="library-confirm-path-list sp-mono">
+      {paths.slice(0, 8).map((p) => {
+        const isDir = findEntryByPath(p, selectionCtx)?.kind === "dir";
+        return <li key={p}>{isDir ? `${p}/` : p}</li>;
+      })}
+      {paths.length > 8 && <li>+{paths.length - 8} …</li>}
+    </ul>
+  );
 }
 
 export function WorkspaceFilesConfirmDialogs({
@@ -112,19 +133,12 @@ export function WorkspaceFilesConfirmDialogs({
                   </li>
                 ))}
               </ul>
+              {pendingTrash.paths.length > 0 && renderConfirmPathList(pendingTrash.paths, selectionCtx)}
             </div>
           ) : (
             <div className="library-confirm-paths">
               <p>{t("library.files.trashConfirmBody", "所选内容将安全移入系统废纸篓，必要时可在系统废纸篓中恢复。")}</p>
-              {pendingTrash && (
-                <ul className="library-confirm-path-list sp-mono">
-                  {pendingTrash.paths.slice(0, 8).map((p) => {
-                    const isDir = findEntryByPath(p, selectionCtx)?.kind === "dir";
-                    return <li key={p}>{isDir ? `${p}/` : p}</li>;
-                  })}
-                  {pendingTrash.paths.length > 8 && <li>+{pendingTrash.paths.length - 8} …</li>}
-                </ul>
-              )}
+              {pendingTrash && renderConfirmPathList(pendingTrash.paths, selectionCtx)}
             </div>
           )
         }

@@ -41,6 +41,9 @@ import {
   collapseSelectedPaths,
   getWorkspaceFileCheckState,
   isWorkspaceFileSelectable,
+  pruneSelectedPaths,
+  reconcilePendingTrashPaths,
+  resolveWorkspaceFilesReloadFilter,
   selectAllRootSelectable,
   type DirectoryListingMeta,
 } from "../../../src/workspace-files-selection.js";
@@ -177,8 +180,14 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   const treeRef = useRef<HTMLDivElement | null>(null);
   const rootDataRef = useRef(rootData);
   rootDataRef.current = rootData;
+  const onlyChangedRef = useRef(onlyChanged);
+  onlyChangedRef.current = onlyChanged;
+  const showHiddenRef = useRef(showHidden);
+  showHiddenRef.current = showHidden;
   const dirEntriesRef = useRef(dirEntries);
   dirEntriesRef.current = dirEntries;
+  const dirMetaRef = useRef(dirMeta);
+  dirMetaRef.current = dirMeta;
   const expandedDirsRef = useRef(expandedDirs);
   expandedDirsRef.current = expandedDirs;
   const subdirStatsActiveRef = useRef(0);
@@ -268,9 +277,64 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     }
   }, []);
 
+  const reconcileFilterSelections = useCallback(
+    (
+      nextDirEntries: Readonly<Record<string, readonly WorkspaceFileEntry[]>>,
+      nextDirMeta: Readonly<Record<string, DirectoryListingMeta>>,
+      nextShowHidden: boolean,
+      nextOnlyChanged: boolean,
+    ) => {
+      const fullCtx = {
+        dirEntries: nextDirEntries,
+        dirMeta: nextDirMeta,
+        showHidden: nextShowHidden,
+        onlyChanged: nextOnlyChanged,
+      };
+      setBatchSelection((prev) => {
+        if (prev.paths.length === 0) return prev;
+        const rolledDirs = Object.keys(prev.rolledUpSources);
+        const canReconcileRollups =
+          nextOnlyChanged ||
+          rolledDirs.length === 0 ||
+          rolledDirs.every((dir) => Object.hasOwn(nextDirMeta, dir));
+        let next: WorkspaceBatchSelection;
+        if (canReconcileRollups) {
+          next = reconcileBatchSelection(prev, fullCtx);
+        } else {
+          const kept = pruneSelectedPaths(prev.paths, fullCtx);
+          if (kept.length === 0) {
+            next = EMPTY_BATCH_SELECTION;
+          } else {
+            const keptSet = new Set(kept);
+            const nextRolled: Record<string, string[]> = {};
+            for (const [dir, sources] of Object.entries(prev.rolledUpSources)) {
+              if (keptSet.has(dir)) nextRolled[dir] = sources;
+            }
+            next = { paths: kept, rolledUpSources: nextRolled };
+          }
+        }
+        if (
+          next.paths.length === prev.paths.length &&
+          next.paths.every((p, idx) => p === prev.paths[idx]) &&
+          Object.keys(next.rolledUpSources).length === Object.keys(prev.rolledUpSources).length
+        ) {
+          return prev;
+        }
+        return next;
+      });
+      setPendingTrash((prev) => {
+        const next = reconcilePendingTrashPaths(prev, fullCtx);
+        if (!next && prev?.filterScoped) pendingTrashRootRef.current = null;
+        return next;
+      });
+    },
+    [],
+  );
+
   const invalidateDirectoryCache = useCallback((mode: "all-subdirs" | "collapsed-subdirs") => {
     const prunedEntries = pruneDirectoryCacheForRefresh(dirEntriesRef.current, expandedDirsRef.current, mode);
     dirEntriesRef.current = prunedEntries;
+    dirMetaRef.current = {};
     setDirEntries((prev) => pruneDirectoryCacheForRefresh(prev, expandedDirsRef.current, mode));
     // Clear directory completeness metadata until fresh responses for the current filter/refresh arrive.
     setDirMeta((prev) => (Object.keys(prev).length === 0 ? prev : {}));
@@ -283,11 +347,35 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     if (dirPaths.length === 0) return;
     const prunedEntries = removeDirectorySubtreeCache(dirEntriesRef.current, dirPaths);
     dirEntriesRef.current = prunedEntries;
+    dirMetaRef.current = removeDirectorySubtreeCache(dirMetaRef.current, dirPaths);
     setDirEntries((prev) => removeDirectorySubtreeCache(prev, dirPaths));
     setDirMeta((prev) => removeDirectorySubtreeCache(prev, dirPaths));
     setLoadingDirs((prev) => removeDirectorySubtreeCache(prev, dirPaths));
     setDirStatsLoading((prev) => removeDirectorySubtreeCache(prev, dirPaths));
     setBatchSelection((prev) => expandEvictedRolledUpParents(prev, prunedEntries));
+  }, []);
+
+  const invalidateDirectoryListing = useCallback((nextOnlyChanged: boolean) => {
+    listSeqRef.current += 1;
+    subdirStatsQueueRef.current = [];
+    onlyChangedRef.current = nextOnlyChanged;
+    rootDataRef.current = null;
+    dirEntriesRef.current = {};
+    dirMetaRef.current = {};
+    setRootLoading(true);
+    setRootData(null);
+    setDirEntries({});
+    setDirMeta({});
+    setLoadingDirs({});
+    setDirStatsLoading({});
+    setRootStatsFailed(false);
+    setRootError(null);
+    setBatchSelection(EMPTY_BATCH_SELECTION);
+    setPendingTrash((prev) => {
+      if (!prev?.filterScoped) return prev;
+      pendingTrashRootRef.current = null;
+      return null;
+    });
   }, []);
 
   const loadDirectory = useCallback(
@@ -326,7 +414,13 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
             ...(useShallow ? { shallow: true } : {}),
           },
         );
-        if (seq !== listSeqRef.current || detailIdRef.current !== workspaceId) return { kind: "stale" };
+        if (
+          seq !== listSeqRef.current ||
+          detailIdRef.current !== workspaceId ||
+          onlyChangedRef.current !== opts.onlyChanged
+        ) {
+          return { kind: "stale" };
+        }
         if (!isRoot && !expandedDirsRef.current[relativePath]) {
           return { kind: "stale" };
         }
@@ -335,10 +429,19 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
           truncated: Boolean(res.truncated),
         };
         if (isRoot) {
+          const nextEntries: Record<string, WorkspaceFileEntry[]> = opts.onlyChanged
+            ? { "": res.entries }
+            : { ...dirEntriesRef.current, "": res.entries };
+          const nextMeta: Record<string, DirectoryListingMeta> = opts.onlyChanged
+            ? { "": meta }
+            : { ...dirMetaRef.current, "": meta };
+          rootDataRef.current = res;
+          dirEntriesRef.current = nextEntries;
+          dirMetaRef.current = nextMeta;
           setRootData(res);
-          dirEntriesRef.current = { ...dirEntriesRef.current, "": res.entries };
-          setDirEntries((prev) => ({ ...prev, "": res.entries }));
-          setDirMeta((prev) => ({ ...prev, "": meta }));
+          setDirEntries(nextEntries);
+          setDirMeta(nextMeta);
+          reconcileFilterSelections(nextEntries, nextMeta, opts.showHidden, opts.onlyChanged);
           if (useShallow && !opts.onlyChanged && res.statsPending) {
             setPathStatsLoading("", true);
             setRootStatsFailed(false);
@@ -355,11 +458,16 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                   hiddenCount: fullRes.hiddenCount ?? 0,
                   truncated: Boolean(fullRes.truncated),
                 };
+                const nextFullEntries = { ...dirEntriesRef.current, "": fullRes.entries };
+                const nextFullMeta = { ...dirMetaRef.current, "": fullMeta };
+                rootDataRef.current = { ...fullRes, statsPending: false };
+                dirEntriesRef.current = nextFullEntries;
+                dirMetaRef.current = nextFullMeta;
                 setRootStatsFailed(false);
                 setRootData({ ...fullRes, statsPending: false });
-                dirEntriesRef.current = { ...dirEntriesRef.current, "": fullRes.entries };
-                setDirEntries((prev) => ({ ...prev, "": fullRes.entries }));
-                setDirMeta((prev) => ({ ...prev, "": fullMeta }));
+                setDirEntries(nextFullEntries);
+                setDirMeta(nextFullMeta);
+                reconcileFilterSelections(nextFullEntries, nextFullMeta, opts.showHidden, false);
               })
               .catch(() => {
                 // Preserve Phase 1 shallow directory entries and exit calculating state cleanly on Phase 2 failure.
@@ -375,9 +483,13 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
               });
           }
         } else {
-          dirEntriesRef.current = { ...dirEntriesRef.current, [relativePath]: res.entries };
-          setDirEntries((prev) => ({ ...prev, [relativePath]: res.entries }));
-          setDirMeta((prev) => ({ ...prev, [relativePath]: meta }));
+          const nextSubEntries = { ...dirEntriesRef.current, [relativePath]: res.entries };
+          const nextSubMeta = { ...dirMetaRef.current, [relativePath]: meta };
+          dirEntriesRef.current = nextSubEntries;
+          dirMetaRef.current = nextSubMeta;
+          setDirEntries(nextSubEntries);
+          setDirMeta(nextSubMeta);
+          reconcileFilterSelections(nextSubEntries, nextSubMeta, opts.showHidden, opts.onlyChanged);
           if (useShallow && !opts.onlyChanged && res.statsPending) {
             const runSubdirPhase2 = () => {
               if (
@@ -410,9 +522,13 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                     hiddenCount: fullSub.hiddenCount ?? 0,
                     truncated: Boolean(fullSub.truncated),
                   };
-                  dirEntriesRef.current = { ...dirEntriesRef.current, [relativePath]: fullSub.entries };
-                  setDirEntries((prev) => ({ ...prev, [relativePath]: fullSub.entries }));
-                  setDirMeta((prev) => ({ ...prev, [relativePath]: fullSubMeta }));
+                  const nextFullSubEntries = { ...dirEntriesRef.current, [relativePath]: fullSub.entries };
+                  const nextFullSubMeta = { ...dirMetaRef.current, [relativePath]: fullSubMeta };
+                  dirEntriesRef.current = nextFullSubEntries;
+                  dirMetaRef.current = nextFullSubMeta;
+                  setDirEntries(nextFullSubEntries);
+                  setDirMeta(nextFullSubMeta);
+                  reconcileFilterSelections(nextFullSubEntries, nextFullSubMeta, opts.showHidden, false);
                 })
                 .catch(() => {
                   // Keep Phase 1 direct entries intact if subtree Git/size enrichment fails.
@@ -464,7 +580,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         }
       }
     },
-    [bridge, drainSubdirStatsQueue, evictSubdirCache, onStatus, setPathStatsLoading, toast],
+    [bridge, drainSubdirStatsQueue, evictSubdirCache, onStatus, reconcileFilterSelections, setPathStatsLoading, toast],
   );
 
   const openFile = useCallback(
@@ -579,10 +695,12 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       syncOpenFile?: boolean;
       invalidateAllSubdirs?: boolean;
     }): Promise<{ hasDocsDir: boolean; seq: number } | null> => {
-      if (detail.rootMissing) return null;
-      const reloadWsId = detail.id;
-      const nextShowHidden = opts?.showHidden ?? showHidden;
-      const nextOnlyChanged = opts?.onlyChanged ?? onlyChanged;
+      if (detailRootMissingRef.current) return null;
+      const reloadWsId = detailIdRef.current;
+      const { showHidden: nextShowHidden, onlyChanged: nextOnlyChanged } = resolveWorkspaceFilesReloadFilter(
+        { showHidden: showHiddenRef.current, onlyChanged: onlyChangedRef.current },
+        opts,
+      );
       const invalidateMode = opts?.invalidateAllSubdirs || nextOnlyChanged ? "all-subdirs" : "collapsed-subdirs";
       invalidateDirectoryCache(invalidateMode);
       const expandedToReload =
@@ -680,14 +798,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         }
       }
       if (detailIdRef.current !== reloadWsId || listSeqRef.current !== reloadSeq) return null;
-      setBatchSelection((prev) =>
-        reconcileBatchSelection(prev, {
-          dirEntries: freshEntries,
-          dirMeta: freshMeta,
-          showHidden: nextShowHidden,
-          onlyChanged: nextOnlyChanged,
-        }),
-      );
+      reconcileFilterSelections(freshEntries, freshMeta, nextShowHidden, nextOnlyChanged);
       if (opts?.syncOpenFile && bridge && activePathRef.current && !activeDeletedRef.current) {
         const currentWs = reloadWsId;
         const currentPath = activePathRef.current;
@@ -762,7 +873,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       }
       return { hasDocsDir: Boolean(rootOutcome.data.hasDocsDir), seq: reloadSeq };
     },
-    [bridge, detail.id, detail.rootMissing, dismissConflictToast, evictSubdirCache, invalidateDirectoryCache, loadDirectory, onStatus, onlyChanged, openFile, showHidden, toast],
+    [bridge, dismissConflictToast, evictSubdirCache, invalidateDirectoryCache, loadDirectory, onStatus, openFile, reconcileFilterSelections, toast],
   );
   const reloadAllRef = useRef(reloadAll);
   reloadAllRef.current = reloadAll;
@@ -788,6 +899,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       setCreatingFile(false);
       rootDataRef.current = null;
       dirEntriesRef.current = {};
+      dirMetaRef.current = {};
       expandedDirsRef.current = {};
       pendingTrashRootRef.current = null;
       setRootData(null);
@@ -819,6 +931,8 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     };
 
     if (!isSameWorkspace) {
+      onlyChangedRef.current = false;
+      showHiddenRef.current = false;
       setOnlyChanged(false);
       setShowHidden(false);
       resetTree();
@@ -875,10 +989,15 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     if (!active || detail.rootMissing || focusDocsSeq <= 0 || focusDocsSeq === lastFocusDocsRef.current) return;
     lastFocusDocsRef.current = focusDocsSeq;
     void (async () => {
-      const wasOnlyChanged = onlyChanged;
-      if (wasOnlyChanged) setOnlyChanged(false);
+      const wasOnlyChanged = onlyChangedRef.current;
+      if (wasOnlyChanged) {
+        setOnlyChanged(false);
+        invalidateDirectoryListing(false);
+      } else {
+        setOnlyChanged(false);
+      }
       const res = await reloadAll({
-        showHidden,
+        showHidden: showHiddenRef.current,
         onlyChanged: false,
         keepExpanded: true,
         invalidateAllSubdirs: wasOnlyChanged,
@@ -890,7 +1009,11 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
           setExpandedDirs((prev) => ({ ...prev, docs: true }));
         }
         if (!docsLoaded) {
-          await loadDirectory(detail.id, "docs", { showHidden, onlyChanged: false, expectedSeq: res.seq });
+          await loadDirectory(detail.id, "docs", {
+            showHidden: showHiddenRef.current,
+            onlyChanged: false,
+            expectedSeq: res.seq,
+          });
         }
         window.requestAnimationFrame(() => {
           treeRef.current
@@ -899,30 +1022,36 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         });
       }
     })();
-  }, [active, detail.id, detail.rootMissing, focusDocsSeq, loadDirectory, onlyChanged, reloadAll, showHidden]);
+  }, [active, detail.id, detail.rootMissing, focusDocsSeq, invalidateDirectoryListing, loadDirectory, reloadAll]);
 
   const handleToggleOnlyChanged = () => {
     const next = !onlyChanged;
     setOnlyChanged(next);
-    setBatchSelection(EMPTY_BATCH_SELECTION);
-    void reloadAll({ showHidden, onlyChanged: next, keepExpanded: true, invalidateAllSubdirs: true });
+    invalidateDirectoryListing(next);
+    if (next) {
+      void loadDirectory(detail.id, "", { showHidden: showHiddenRef.current, onlyChanged: true });
+    } else {
+      void reloadAll({ showHidden: showHiddenRef.current, onlyChanged: false, keepExpanded: true, invalidateAllSubdirs: true });
+    }
   };
 
   const handleToggleShowHidden = () => {
     const next = !showHidden;
+    showHiddenRef.current = next;
     setShowHidden(next);
     setBatchSelection(EMPTY_BATCH_SELECTION);
-    void reloadAll({ showHidden: next, onlyChanged, keepExpanded: true, invalidateAllSubdirs: true });
+    void reloadAll({ showHidden: next, onlyChanged: onlyChangedRef.current, keepExpanded: true, invalidateAllSubdirs: true });
   };
 
   const handleJumpDocs = async () => {
     expandedDirsRef.current = { ...expandedDirsRef.current, docs: true };
     setExpandedDirs((prev) => ({ ...prev, docs: true }));
-    if (onlyChanged) {
+    if (onlyChangedRef.current) {
       setOnlyChanged(false);
-      await reloadAll({ showHidden, onlyChanged: false, keepExpanded: true, invalidateAllSubdirs: true });
+      invalidateDirectoryListing(false);
+      await reloadAll({ showHidden: showHiddenRef.current, onlyChanged: false, keepExpanded: true, invalidateAllSubdirs: true });
     } else if (!dirEntriesRef.current.docs) {
-      await loadDirectory(detail.id, "docs", { showHidden, onlyChanged: false });
+      await loadDirectory(detail.id, "docs", { showHidden: showHiddenRef.current, onlyChanged: false });
     }
     window.requestAnimationFrame(() => {
       treeRef.current
@@ -949,19 +1078,27 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     }
   };
 
+  const rootListReady =
+    !rootLoading && rootData !== null && Object.prototype.hasOwnProperty.call(dirEntries, "");
+
   const selectionCtx = useMemo(
     () => ({ dirEntries, dirMeta, showHidden, onlyChanged }),
     [dirEntries, dirMeta, onlyChanged, showHidden],
   );
 
+  const validSelectedPaths = useMemo(
+    () => (rootListReady ? pruneSelectedPaths(selectedPaths, selectionCtx) : []),
+    [rootListReady, selectedPaths, selectionCtx],
+  );
+
   const selectionIndex = useMemo(
-    () => buildSelectionIndex(selectedPaths, selectionCtx),
-    [selectedPaths, selectionCtx],
+    () => buildSelectionIndex(validSelectedPaths, selectionCtx),
+    [validSelectedPaths, selectionCtx],
   );
 
   const selectableRootPaths = useMemo(
-    () => selectAllRootSelectable(dirEntries),
-    [dirEntries],
+    () => (rootListReady ? selectAllRootSelectable(dirEntries) : []),
+    [dirEntries, rootListReady],
   );
 
   const allRootSelected = useMemo(
@@ -1030,7 +1167,10 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         setBatchSelection(EMPTY_BATCH_SELECTION);
       }
       const nextOnlyChanged = false;
-      if (onlyChanged) setOnlyChanged(false);
+      if (onlyChanged) {
+        setOnlyChanged(false);
+        invalidateDirectoryListing(false);
+      }
 
       readSeqRef.current += 1;
       const nextFile = buildCreatedFileReadState(created, "");
@@ -1075,7 +1215,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     } finally {
       setCreatingFile(false);
     }
-  }, [batchMode, bridge, createPath, creatingFile, detail.id, detail.rootMissing, dismissConflictToast, onStatus, onlyChanged, reloadAll, showHidden, toast]);
+  }, [batchMode, bridge, createPath, creatingFile, detail.id, detail.rootMissing, dismissConflictToast, invalidateDirectoryListing, onStatus, onlyChanged, reloadAll, showHidden, toast]);
 
   // Escape exits batch delete mode when no confirm dialog is open
   useEffect(() => {
@@ -1092,11 +1232,12 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
 
   const handleToggleCheck = useCallback(
     (relativePath: string, checked: boolean) => {
+      if (!rootListReady) return;
       setBatchSelection((prev) =>
         toggleBatchSelection(prev, relativePath, checked, selectionCtx),
       );
     },
-    [selectionCtx],
+    [rootListReady, selectionCtx],
   );
 
   const handleSelectEntry = (entry: WorkspaceFileEntry) => {
@@ -1204,7 +1345,9 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       dismissConflictToast();
       onStatus?.(msg, false);
       toast.push({ tone: "ok", text: msg, sound: "knock" });
-      void reloadAll({ keepExpanded: true });
+      if (detailIdRef.current === saveWsId) {
+        void reloadAllRef.current({ keepExpanded: true });
+      }
     } catch (err) {
       const saveErr = classifyWorkspaceFileSaveError(err);
       const msg = errorText(err);
@@ -1225,7 +1368,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                   guardEditorThenRef.current(() => {
                     onStatus?.("", false);
                     void openFile(conflictWsId, conflictPath);
-                    void reloadAll({ keepExpanded: true });
+                    void reloadAllRef.current({ keepExpanded: true });
                   });
                 },
               },
@@ -1238,7 +1381,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                   onClick: () => {
                     conflictToastIdRef.current = null;
                     if (detailIdRef.current !== conflictWsId) return;
-                    void reloadAll({ keepExpanded: true, syncOpenFile: false });
+                    void reloadAllRef.current({ keepExpanded: true, syncOpenFile: false });
                   },
                 },
                 durationMs: 7000,
@@ -1249,7 +1392,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     } finally {
       setSaving(false);
     }
-  }, [bridge, detail.id, detail.rootMissing, dismissConflictToast, editDraft, editorDirty, fileData, fileEol, fileLoading, onStatus, openFile, reloadAll, saving, toast]);
+  }, [bridge, detail.id, detail.rootMissing, dismissConflictToast, editDraft, editorDirty, fileData, fileEol, fileLoading, onStatus, openFile, saving, toast]);
 
   // Cmd/Ctrl+S shortcut while editing (blocked whenever any confirm dialog is open or root is disconnected)
   useEffect(() => {
@@ -1265,15 +1408,26 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [active, detail.rootMissing, editMode, editorDirty, handleSave, pendingDiscard, pendingTrash]);
 
-  const requestTrashPaths = (paths: string[]) => {
-    const clean = collapseSelectedPaths(paths.filter(Boolean));
+  const requestTrashPaths = (paths: string[], opts?: { filterScoped?: boolean }) => {
+    const filterScoped = opts?.filterScoped !== false;
+    if (filterScoped && !rootListReady) return;
+    const clean = filterScoped
+      ? pruneSelectedPaths(paths.filter(Boolean), selectionCtx)
+      : collapseSelectedPaths(paths.filter(Boolean));
     if (clean.length === 0) return;
     const reqWsId = detail.id;
     const reqRootPath = detailRootPathRef.current;
+    const reqListSeq = listSeqRef.current;
     const openTrashConfirm = () => {
-      if (detailIdRef.current !== reqWsId || detailRootPathRef.current !== reqRootPath) return;
+      if (
+        detailIdRef.current !== reqWsId ||
+        detailRootPathRef.current !== reqRootPath ||
+        (filterScoped && listSeqRef.current !== reqListSeq)
+      ) {
+        return;
+      }
       pendingTrashRootRef.current = reqRootPath;
-      setPendingTrash({ paths: clean });
+      setPendingTrash({ paths: clean, filterScoped });
     };
     if (activePath && editorDirty && pathMatchesDeleted(activePath, clean)) {
       guardEditorThen(openTrashConfirm);
@@ -1291,7 +1445,33 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       setPendingTrash(null);
       return;
     }
-    const { paths, dirtyConfirm } = pendingTrash;
+    const { paths, dirtyConfirm, filterScoped = false } = pendingTrash;
+    const submitSeq = listSeqRef.current;
+    if (filterScoped) {
+      const reconciled = reconcilePendingTrashPaths(pendingTrash, {
+        dirEntries: dirEntriesRef.current,
+        onlyChanged: onlyChangedRef.current,
+      });
+      if (!reconciled) {
+        pendingTrashRootRef.current = null;
+        setPendingTrash(null);
+        setBatchSelection(EMPTY_BATCH_SELECTION);
+        return;
+      }
+      if (reconciled !== pendingTrash) {
+        // Keep confirm list and submitted paths strictly 1:1; stale dirtyConfirm token was dropped.
+        setPendingTrash(reconciled);
+        setBatchSelection((prev) =>
+          reconcileBatchSelection(prev, {
+            dirEntries: dirEntriesRef.current,
+            dirMeta: dirMetaRef.current,
+            showHidden: showHiddenRef.current,
+            onlyChanged: onlyChangedRef.current,
+          }),
+        );
+        return;
+      }
+    }
     setTrashing(true);
     selfMutateUntilRef.current = Date.now() + 1500;
     try {
@@ -1340,7 +1520,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
           durationMs: 6000,
         });
       }
-      await reloadAll({ keepExpanded: true });
+      await reloadAllRef.current({ keepExpanded: true });
       if (res.prunedRepoIds.length > 0) {
         onWorkspaceChanged();
       }
@@ -1348,8 +1528,17 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       if (detailIdRef.current !== trashWsId || detailRootPathRef.current !== trashRootPath) return;
       const dirty = parseDirtyGitConfirmation(err);
       if (dirty) {
+        if (filterScoped && listSeqRef.current !== submitSeq) {
+          const reconciled = reconcilePendingTrashPaths(
+            { paths, dirtyConfirm: dirty, filterScoped: true },
+            { dirEntries: dirEntriesRef.current, onlyChanged: onlyChangedRef.current },
+          );
+          pendingTrashRootRef.current = reconciled ? trashRootPath : null;
+          setPendingTrash(reconciled);
+          return;
+        }
         pendingTrashRootRef.current = trashRootPath;
-        setPendingTrash({ paths, dirtyConfirm: dirty });
+        setPendingTrash({ paths, dirtyConfirm: dirty, filterScoped });
         return;
       }
       const msg = errorText(err);
@@ -1600,7 +1789,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
             variant="quiet"
             className={`library-files-batch-trigger${batchMode ? " is-active" : ""}`}
             aria-pressed={batchMode}
-            disabled={!batchMode && selectableRootPaths.length === 0}
+            disabled={!batchMode && (!rootListReady || selectableRootPaths.length === 0)}
             data-batch-toggle=""
             onClick={() => {
               if (batchMode) handleExitBatchMode();
@@ -1662,7 +1851,11 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
           data-batch-bar=""
         >
           <div className="library-files-bulk-summary">
-            {effectiveSelectedCount > 0 ? (
+            {!rootListReady ? (
+              <span className="library-files-bulk-hint">
+                {t("library.files.loading", "正在读取工作区文件…")}
+              </span>
+            ) : effectiveSelectedCount > 0 ? (
               <>
                 <span className="library-files-bulk-count">
                   {t("library.files.selectedCount", "已选 {count} 项", { count: effectiveSelectedCount })}
@@ -1682,11 +1875,11 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
             )}
           </div>
           <div className="library-files-bulk-actions">
-            {selectableRootPaths.length > 0 && !allRootSelected && (
+            {(!rootListReady || (selectableRootPaths.length > 0 && !allRootSelected)) && (
               <Button
                 size="small"
                 variant="quiet"
-                disabled={trashing}
+                disabled={!rootListReady || trashing || selectableRootPaths.length === 0}
                 onClick={() => setBatchSelection({ paths: selectableRootPaths, rolledUpSources: {} })}
               >
                 {t("library.files.selectAll", "全选")}
@@ -1707,8 +1900,8 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
               variant="primary"
               className="sp-button--danger"
               busy={trashing}
-              disabled={effectiveSelectedCount === 0 || trashing}
-              onClick={() => requestTrashPaths(selectionIndex.effectivePaths)}
+              disabled={!rootListReady || effectiveSelectedCount === 0 || trashing}
+              onClick={() => requestTrashPaths(selectionIndex.effectivePaths, { filterScoped: true })}
             >
               {effectiveSelectedCount > 0
                 ? t("library.files.trashSelected", "移入废纸篓 ({count})", { count: effectiveSelectedCount })
@@ -1926,7 +2119,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                     }
                     onClick={() => {
                       if (fileRootPathRef.current && fileRootPathRef.current !== detailRootPathRef.current) return;
-                      requestTrashPaths([activePath]);
+                      requestTrashPaths([activePath], { filterScoped: false });
                     }}
                   >
                     {t("library.files.trashItem", "移入废纸篓")}

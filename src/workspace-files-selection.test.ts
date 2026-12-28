@@ -6,6 +6,8 @@ import {
   collapseSelectedPaths,
   getWorkspaceFileCheckState,
   pruneSelectedPaths,
+  reconcilePendingTrashPaths,
+  resolveWorkspaceFilesReloadFilter,
   selectAllRootSelectable,
   toggleWorkspaceFileSelection,
   type DirectoryListingMeta,
@@ -280,4 +282,40 @@ test("pruneSelectedPaths drops vanished entries while keeping valid and unloaded
     pruneSelectedPaths(["docs/01.md", "docs/deleted-externally.md", "README.md", ".hikoo"], ctx),
     ["docs/01.md", "README.md"],
   );
+  // Unloaded / invalidated root listing returns empty selection in both filter modes
+  assert.deepEqual(pruneSelectedPaths(["docs", "README.md"], { dirEntries: {}, onlyChanged: false }), []);
+  assert.deepEqual(pruneSelectedPaths(["docs", "README.md"], { dirEntries: {}, onlyChanged: true }), []);
+  // In onlyChanged mode, stale ancestor folders do not shadow valid changed child entries
+  const changedCtx = {
+    dirEntries: {
+      "": [
+        makeEntry("folder/note.md", "file", { gitStatus: "M" }),
+        makeEntry("folder/deleted.ts", "file", { gitStatus: "D" }),
+        makeEntry(".hikoo/meta.json", "file", { protected: true }),
+      ],
+    },
+    onlyChanged: true,
+  };
+  assert.deepEqual(
+    pruneSelectedPaths(["empty", "folder", "folder/note.md", "folder/deleted.ts", ".hikoo/meta.json"], changedCtx),
+    ["folder/note.md"],
+  );
+
+  // Filter-scoped pending trash drops stale dirtyConfirm token when paths shrink or become empty
+  const dirtyPending = { paths: ["folder/note.md", "folder/deleted.ts"], dirtyConfirm: { confirmToken: "tok-1" }, filterScoped: true };
+  assert.deepEqual(reconcilePendingTrashPaths(dirtyPending, changedCtx), { paths: ["folder/note.md"], filterScoped: true });
+  assert.equal(reconcilePendingTrashPaths(dirtyPending, { dirEntries: {}, onlyChanged: true }), null);
+  const stillValid = { paths: ["folder/note.md"], dirtyConfirm: { confirmToken: "tok-2" }, filterScoped: true };
+  assert.equal(reconcilePendingTrashPaths(stillValid, changedCtx), stillValid);
+  const viewerPending = { paths: ["README.md"], filterScoped: false };
+  assert.equal(reconcilePendingTrashPaths(viewerPending, { dirEntries: {}, onlyChanged: true }), viewerPending);
+
+  // Delayed refresh (e.g., post-save or 6s/7s conflict toast) inherits live onlyChanged=true instead of stale false
+  const liveFilter = resolveWorkspaceFilesReloadFilter({ showHidden: false, onlyChanged: true });
+  assert.deepEqual(liveFilter, { showHidden: false, onlyChanged: true });
+  assert.deepEqual(
+    resolveWorkspaceFilesReloadFilter({ showHidden: false, onlyChanged: true }, { showHidden: true }),
+    { showHidden: true, onlyChanged: true },
+  );
+  assert.deepEqual(selectAllRootSelectable(changedCtx.dirEntries), ["folder/note.md"]);
 });

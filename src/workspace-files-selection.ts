@@ -268,15 +268,18 @@ export function pruneSelectedPaths(
   selectedPaths: readonly string[],
   ctx: Pick<TreeSelectionContext, "dirEntries" | "onlyChanged">,
 ): string[] {
-  const collapsed = collapseSelectedPaths(selectedPaths);
-  if (collapsed.length === 0) return collapsed;
+  if (selectedPaths.length === 0) return [];
+
+  const rootEntries = ctx.dirEntries[""];
+  if (!rootEntries) return [];
 
   if (ctx.onlyChanged) {
-    const entries = ctx.dirEntries[""];
-    if (!entries) return [];
-    const selectable = new Set(entries.filter(isWorkspaceFileSelectable).map((e) => e.relativePath));
-    return collapsed.filter((p) => selectable.has(p));
+    const selectable = new Set(rootEntries.filter(isWorkspaceFileSelectable).map((e) => e.relativePath));
+    return collapseSelectedPaths(selectedPaths.filter((p) => selectable.has(p)));
   }
+
+  const collapsed = collapseSelectedPaths(selectedPaths);
+  if (collapsed.length === 0) return collapsed;
 
   const kept: string[] = [];
   for (const path of collapsed) {
@@ -301,4 +304,44 @@ export function pruneSelectedPaths(
     if (valid) kept.push(path);
   }
   return collapseSelectedPaths(kept);
+}
+
+/**
+ * Reconciles a filter-scoped pending trash confirmation against refreshed entries.
+ * Clears any stale Git dirtyConfirm token when the valid target path set shrinks.
+ */
+export function reconcilePendingTrashPaths<
+  T extends { paths: string[]; dirtyConfirm?: unknown; filterScoped?: boolean },
+>(
+  pending: T | null,
+  ctx: Pick<TreeSelectionContext, "dirEntries" | "onlyChanged">,
+): T | null {
+  if (!pending?.filterScoped) return pending;
+  const nextPaths = pruneSelectedPaths(pending.paths, ctx);
+  if (nextPaths.length === 0) return null;
+  const unchanged =
+    nextPaths.length === pending.paths.length &&
+    nextPaths.every((p, idx) => p === pending.paths[idx]);
+  if (unchanged) return pending;
+  const { dirtyConfirm: _stale, ...rest } = pending;
+  return { ...rest, paths: nextPaths } as T;
+}
+
+export interface WorkspaceFilesFilterState {
+  showHidden: boolean;
+  onlyChanged: boolean;
+}
+
+/**
+ * Resolves the effective root reload filter against the live filter state so delayed
+ * refreshes (post-save or conflict-toast actions) never overwrite "onlyChanged" with stale closures.
+ */
+export function resolveWorkspaceFilesReloadFilter(
+  current: WorkspaceFilesFilterState,
+  override?: Partial<WorkspaceFilesFilterState>,
+): WorkspaceFilesFilterState {
+  return {
+    showHidden: override?.showHidden ?? current.showHidden,
+    onlyChanged: override?.onlyChanged ?? current.onlyChanged,
+  };
 }
