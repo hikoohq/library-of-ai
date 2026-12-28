@@ -689,11 +689,48 @@ export function libraryErrorOverrides(): VortexErrorOverrides {
   return out;
 }
 
+function formatKnownLibraryMessageError(error: unknown): string | null {
+  const err = error as { code?: unknown; message?: unknown } | null | undefined;
+  const rawMessage = typeof err?.message === "string" ? err.message.trim() : "";
+  if (!rawMessage) return null;
+  if (rawMessage.includes("所选目录没有工作区配置")) {
+    return t(
+      "library.err.registerMissingConfig",
+      "所选目录缺少 .hikoo/workspace.json 工作区配置文件，无法登记为已有工作区；如需从此目录新建，请切换至「新建工作区」。",
+    );
+  }
+  if (/holds the Hikoo home/i.test(rawMessage)) {
+    return t("library.err.registerHoldsHikooHome", "所选目录包含 Hikoo 数据目录，不能登记为工作区。");
+  }
+  if (/must be an existing directory/i.test(rawMessage)) {
+    return t("library.err.registerNotDirectory", "所选路径不是有效目录，请重新选择已有工作区目录。");
+  }
+  return null;
+}
+
+export function formatRegisterExistingError(error: unknown): string {
+  const err = error as { code?: unknown; details?: Record<string, unknown> } | null | undefined;
+  const code = typeof err?.details?.code === "string" ? err.details.code : "";
+  const formatted = code ? formatLibraryCodeError(code, err?.details) : null;
+  if (formatted) return formatted;
+  const known = formatKnownLibraryMessageError(error);
+  if (known) return known;
+  if (err?.code === "FAILED_PRECONDITION" && !code) {
+    return t(
+      "library.err.registerMissingConfig",
+      "所选目录缺少 .hikoo/workspace.json 工作区配置文件，无法登记为已有工作区；如需从此目录新建，请切换至「新建工作区」。",
+    );
+  }
+  return errorText(error);
+}
+
 export function errorText(error: unknown): string {
   const err = error as { details?: Record<string, unknown> } | null | undefined;
   const code = typeof err?.details?.code === "string" ? err.details.code : "";
   const formatted = code ? formatLibraryCodeError(code, err?.details) : null;
   if (formatted) return formatted;
+  const known = formatKnownLibraryMessageError(error);
+  if (known) return known;
   return (
     blockerSummaryText(err?.details) ||
     formatVortexError(error, { ALREADY_EXISTS: t("library.err.alreadyExists", "工作区 ID 已存在") })

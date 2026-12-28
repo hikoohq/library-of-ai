@@ -36,7 +36,7 @@ import {
   type WorkspaceTargetsInspectionState,
 } from "@hikoo-core/ai-weaver-ui/react";
 import { t } from "../i18n.js";
-import { errorText, getErrorDetailCode } from "../library-types.js";
+import { errorText, formatRegisterExistingError, getErrorDetailCode } from "../library-types.js";
 import { validateWorkspaceName } from "../library-validation.js";
 import { isAbsoluteFilesystemPath, pathBasename } from "../workspace-relay-summary.js";
 
@@ -231,7 +231,6 @@ export function WorkspaceCreatePane({
     if (createMode === "existing") {
       const trimmed = existingRootPath.trim();
       if (!trimmed) {
-        if (!submitAttempted) return [];
         return [{
           fieldId: `${idPrefix}-existing-root`,
           label: t("library.create.existingPathLabel", "已有工作区目录"),
@@ -336,7 +335,7 @@ export function WorkspaceCreatePane({
         });
       } catch (err) {
         if (isStale()) return;
-        const msg = errorText(err);
+        const msg = formatRegisterExistingError(err);
         setSubmitError(msg);
         toast.push({ tone: "error", text: msg });
       } finally {
@@ -731,6 +730,7 @@ export function WorkspaceCreatePane({
         saving={busy}
         canSave={!busy && !exiting}
         validationIssues={validationIssues}
+        onValidationBlocked={() => setSubmitAttempted(true)}
         onSwitchTab={(tabId) => {
           if (tabId === "advanced") setCreateAdvOpen(true);
         }}

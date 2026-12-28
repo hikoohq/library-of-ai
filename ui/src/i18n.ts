@@ -1294,6 +1294,18 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.git.worktreeReadyJoin": { "zh-CN": "{summary}。{detail}", en: "{summary}. {detail}" },
   "library.git.worktreeCreatedTitle": { "zh-CN": "已创建 worktree", en: "Worktree created" },
   "library.git.launchNow": { "zh-CN": "立即启动…", en: "Launch now…" },
+  "library.err.registerMissingConfig": {
+    "zh-CN": "所选目录缺少 .hikoo/workspace.json 工作区配置文件，无法登记为已有工作区；如需从此目录新建，请切换至「新建工作区」。",
+    en: "The selected folder is missing .hikoo/workspace.json and cannot be registered as an existing workspace. Switch to \"New Workspace\" to create one from this folder.",
+  },
+  "library.err.registerHoldsHikooHome": {
+    "zh-CN": "所选目录包含 Hikoo 数据目录，不能登记为工作区。",
+    en: "The selected folder contains the Hikoo data directory and cannot be registered as a workspace.",
+  },
+  "library.err.registerNotDirectory": {
+    "zh-CN": "所选路径不是有效目录，请重新选择已有工作区目录。",
+    en: "The selected path is not an existing folder. Choose a valid workspace directory.",
+  },
 };
 
 i18n.register(LIBRARY_MESSAGES);

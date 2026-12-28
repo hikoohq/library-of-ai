@@ -34,7 +34,7 @@ function loadBundle() {
           'export { WorkspaceFilesConfirmDialogs } from "./components/WorkspaceFilesConfirmDialogs.tsx";',
           'export { WorkspaceCleanupPanel } from "./components/WorkspaceCleanupPanel.tsx";',
           'export { WorkspaceDetail } from "./components/WorkspaceDetail.tsx";',
-          'export { errorText, localizeWorkspaceReason, resolveWorkspaceSandboxDraft } from "./library-types.ts";',
+          'export { errorText, formatRegisterExistingError, localizeWorkspaceReason, resolveWorkspaceSandboxDraft } from "./library-types.ts";',
           'export { clearExportExcludesState, parseExportExcludeBatch, replaceExportExcludeRule, resolvePendingExportExcludes, switchExportExcludeInlineEdit } from "./library-validation.ts";',
         ].join("\n"),
         resolveDir: UI_SRC,
@@ -1236,5 +1236,24 @@ describe("Library patrol UI fixes (PLG-11 UI & PLG-16)", () => {
     const blocked = switchExportExcludeInlineEdit(["docs/a,b", "dist"], 0, "../escape", 1);
     assert.equal(blocked.ok, false);
     assert.equal(blocked.error.issue, "invalid");
+  });
+
+  it("J-13: registerExisting precondition error explains missing .hikoo/workspace.json instead of generic precondition copy", async () => {
+    const { errorText, formatRegisterExistingError, i18n } = await loadBundle();
+    const prev = i18n.get();
+    try {
+      i18n.set("zh-CN");
+      const missingErr = { code: "FAILED_PRECONDITION", message: "所选目录没有工作区配置。" };
+      const zhMsg = formatRegisterExistingError(missingErr);
+      assert.match(zhMsg, /\.hikoo\/workspace\.json/);
+      assert.doesNotMatch(zhMsg, /缺少必要前置条件/);
+      assert.equal(errorText(missingErr), zhMsg);
+      i18n.set("en");
+      const enMsg = formatRegisterExistingError(missingErr);
+      assert.match(enMsg, /\.hikoo\/workspace\.json/);
+      assert.doesNotMatch(enMsg, /required precondition is not met/i);
+    } finally {
+      i18n.set(prev);
+    }
   });
 });
