@@ -95,8 +95,8 @@ function canRollUpDirectory(
   if (!children || children.length === 0) return false;
 
   const meta = ctx.dirMeta[dirPath];
-  if (meta?.truncated) return false;
-  if (!ctx.showHidden && (meta?.hiddenCount ?? 0) > 0) return false;
+  if (!meta || meta.truncated) return false;
+  if (meta.hiddenCount > 0 && (!ctx.showHidden || children.filter(child => child.hidden).length < meta.hiddenCount)) return false;
 
   // Never silently escalate to deleting a folder if any direct child is protected/unselectable.
   return children.every(

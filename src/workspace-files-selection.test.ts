@@ -87,6 +87,14 @@ function makeFixture(): {
   };
 }
 
+test("W8-16 an incomplete hidden listing cannot turn one selected file into a directory", () => {
+  const { ctx } = makeFixture();
+  const file = "single/only.txt", current = { ...ctx, showHidden: true };
+  const dirMeta = { single: { hiddenCount: 1, truncated: false } };
+  assert.deepEqual(toggleWorkspaceFileSelection([], file, true, { ...current, dirMeta }), [file]);
+  assert.deepEqual(toggleWorkspaceFileSelection([], file, true, { ...current, dirMeta: {} }), [file]);
+});
+
 test("parent selection cascades to loaded and newly expanded children with deduplicated count", () => {
   const { dirEntries, dirMeta } = makeFixture();
   // Initially docs/sub is NOT loaded yet (lazy tree)

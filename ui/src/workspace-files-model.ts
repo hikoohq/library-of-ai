@@ -110,6 +110,52 @@ export function pathMatchesDeleted(filePath: string, deletedPaths: readonly stri
   return deletedPaths.some((p) => filePath === p || filePath.startsWith(`${p}/`));
 }
 
+/**
+ * Evicts stale non-root directory cache entries on filter toggle or refresh:
+ * - `"all-subdirs"`: removes every non-root key (keeps only root `""` if present).
+ * - `"collapsed-subdirs"`: removes every non-root key not in `expandedDirs`.
+ */
+export function pruneDirectoryCacheForRefresh<T>(
+  cache: Readonly<Record<string, T>>,
+  expandedDirs: Readonly<Record<string, boolean>>,
+  mode: "all-subdirs" | "collapsed-subdirs",
+): Record<string, T> {
+  let changed = false;
+  const next: Record<string, T> = {};
+  for (const [key, value] of Object.entries(cache)) {
+    if (!key) {
+      next[key] = value;
+      continue;
+    }
+    if (mode === "collapsed-subdirs" && expandedDirs[key]) {
+      next[key] = value;
+      continue;
+    }
+    changed = true;
+  }
+  return changed ? next : (cache as Record<string, T>);
+}
+
+/**
+ * Removes all non-root cache keys matching any directory in `dirPaths` or their descendants.
+ */
+export function removeDirectorySubtreeCache<T>(
+  cache: Readonly<Record<string, T>>,
+  dirPaths: readonly string[],
+): Record<string, T> {
+  if (dirPaths.length === 0) return cache as Record<string, T>;
+  let changed = false;
+  const next: Record<string, T> = {};
+  for (const [key, value] of Object.entries(cache)) {
+    if (key && pathMatchesDeleted(key, dirPaths)) {
+      changed = true;
+      continue;
+    }
+    next[key] = value;
+  }
+  return changed ? next : (cache as Record<string, T>);
+}
+
 export function gitStatusTone(status?: string): "ok" | "waiting" | "info" | "error" | "idle" {
   switch (status) {
     case "A":

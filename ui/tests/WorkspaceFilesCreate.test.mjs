@@ -18,7 +18,15 @@ async function loadModelModule() {
           normalizeNewWorkspaceFilePath,
           isMarkdownRelativePath,
           buildCreatedFileReadState,
+          pruneDirectoryCacheForRefresh,
+          removeDirectorySubtreeCache,
         } from "./workspace-files-model.ts";
+        export {
+          EMPTY_BATCH_SELECTION,
+          expandEvictedRolledUpParents,
+          reconcileBatchSelection,
+          toggleBatchSelection,
+        } from "./workspace-batch-selection.ts";
         export { errorText } from "./library-types.ts";
       `,
       resolveDir,
@@ -582,5 +590,58 @@ describe("WorkspaceFilesPane new text file helpers & UX (#W1-5)", () => {
     } finally {
       i18n.set(prev);
     }
+  });
+
+  it("W8-16 R-1/R-2: de-rolls auto-rolled-up parent on collapse+add+refresh while preserving explicit directory selection", async () => {
+    const mod = await loadModelModule();
+    const pkg = { relativePath: "pkg", name: "pkg", kind: "dir", size: 0 };
+    const empty = { relativePath: "pkg/empty", name: "empty", kind: "file", size: 0 };
+    const keep = { relativePath: "pkg/keep.txt", name: "keep.txt", kind: "file", size: 12 };
+    const initialCtx = {
+      dirEntries: { "": [pkg], pkg: [empty] },
+      dirMeta: { "": { hiddenCount: 0, truncated: false }, pkg: { hiddenCount: 0, truncated: false } },
+      showHidden: false,
+      onlyChanged: false,
+    };
+
+    // R-1 core positive: check sole child pkg/empty -> rolls up to pkg -> collapse -> pkg/keep.txt added -> refresh -> de-rolls to ["pkg/empty"]
+    const rolled = mod.toggleBatchSelection(mod.EMPTY_BATCH_SELECTION, "pkg/empty", true, initialCtx);
+    assert.deepEqual(rolled.paths, ["pkg"]);
+    const collapsedExpanded = mod.removeDirectorySubtreeCache({ pkg: true, "pkg/sub": true, open: true }, ["pkg"]);
+    assert.deepEqual(collapsedExpanded, { open: true });
+    const prunedAfterRefresh = mod.pruneDirectoryCacheForRefresh(
+      { "": [pkg], pkg: [empty], open: [empty] },
+      collapsedExpanded,
+      "collapsed-subdirs",
+    );
+    assert.deepEqual(Object.keys(prunedAfterRefresh).sort(), ["", "open"]);
+    const afterEvict = mod.expandEvictedRolledUpParents(rolled, prunedAfterRefresh);
+    const afterRefresh = mod.reconcileBatchSelection(afterEvict, {
+      dirEntries: { "": [pkg] },
+      dirMeta: { "": { hiddenCount: 0, truncated: false } },
+      showHidden: false,
+      onlyChanged: false,
+    });
+    assert.deepEqual(afterRefresh.paths, ["pkg/empty"]);
+    // Reconciling an expanded pkg that gained pkg/keep.txt also keeps only ["pkg/empty"]
+    const expandedAfterNewFile = mod.reconcileBatchSelection(rolled, {
+      dirEntries: { "": [pkg], pkg: [empty, keep] },
+      dirMeta: { "": { hiddenCount: 0, truncated: false }, pkg: { hiddenCount: 0, truncated: false } },
+      showHidden: false,
+      onlyChanged: false,
+    });
+    assert.deepEqual(expandedAfterNewFile.paths, ["pkg/empty"]);
+
+    // Boundary: explicit whole-directory selection stays ["pkg"] across collapse + new file + refresh
+    const explicit = mod.toggleBatchSelection(mod.EMPTY_BATCH_SELECTION, "pkg", true, initialCtx);
+    assert.deepEqual(
+      mod.reconcileBatchSelection(mod.expandEvictedRolledUpParents(explicit, { "": [pkg] }), {
+        dirEntries: { "": [pkg] },
+        dirMeta: { "": { hiddenCount: 0, truncated: false } },
+        showHidden: false,
+        onlyChanged: false,
+      }).paths,
+      ["pkg"],
+    );
   });
 });
