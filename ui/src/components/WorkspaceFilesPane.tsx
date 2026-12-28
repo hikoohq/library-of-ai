@@ -14,6 +14,7 @@ import {
   Notice,
   StatusBadge,
   dialogStack,
+  useKeepViewAlive,
   usePaperToast,
   useUiBridge,
   useUiLocale,
@@ -225,6 +226,8 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   );
   const editorDirtyRef = useRef(editorDirty);
   editorDirtyRef.current = editorDirty;
+
+  useKeepViewAlive(editorDirty || saving, "dirty");
 
   const onDirtyChangeRef = useRef(onDirtyChange);
   onDirtyChangeRef.current = onDirtyChange;
