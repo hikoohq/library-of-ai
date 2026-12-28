@@ -2,13 +2,13 @@ import { strict as assert } from 'node:assert';
 import { createHash } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { realpathSync } from 'node:fs';
-import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, symlink, truncate, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, symlink, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { DETAIL_CODES, failedPrecondition, forbidden, HISTORIAN_COMING_SOON_CODE, isVortexError, notFound, notSupported, unavailable, type CoreIdentityItem, type HistorianJobSnapshot, type IdentitiesListResult, type PluginHostBridge, type RpcCallContext, type WorkspacePortRange } from '@hikoo-core/ai-law-contracts';
-import { appendEvent, createWorkspace, globalKnowledgeDir, readCatalog, readGroup, readResource, readUserTagsFile, readWorkspaceFile, relayThreadPaths, userTagsPath, workspacePaths, writeGlobalHistorianConfig, writeGroup, writeResource, writeWorkspaceFile } from '@hikoo-core/ai-scroll-spec';
+import { appendEvent, createWorkspace, globalKnowledgeDir, readCatalog, readGroup, readResource, readSessionIndex, readUserTagsFile, readWorkspaceFile, relayThreadPaths, userTagsPath, workspacePaths, writeGlobalHistorianConfig, writeGroup, writeResource, writeSessionIndex, writeWorkspaceFile } from '@hikoo-core/ai-scroll-spec';
 import { PLUGIN_ID, type WorkspaceAdapterCapabilities, type WorkspaceCleanupExecuteResponse, type WorkspaceCleanupInspectResponse, type WorkspaceDetailData, type WorkspaceInspectTargetsResult,
   type WorkspaceFileCreateResponse, type WorkspaceFileReadResponse, type WorkspaceFilesListResponse, type WorkspaceFilesTrashResponse, type WorkspaceSessionsListResponse } from './contract.js';
 import { cowClone } from './cow.js';
@@ -1217,6 +1217,30 @@ test('isolated docs never share the default cleanup target with workspace delive
   await assert.rejects(execute(before), { details: { code: 'CLEANUP_PLAN_CHANGED' } });
 });
 
+test('W17-D1-01 registering a copy creates branches only in the copy', async t => {
+  const base = await realpath(await temporary(t)), home = join(base, 'home'), a = join(base, 'a'), b = join(base, 'b');
+  await initFixtureRepo(join(a, 'app'));
+  const call = await activate(t, home);
+  await createWorkspace(home, { id: 'lab', name: 'Lab', rootPath: a, repos: [{ id: 'app', path: join(a, 'app') }] });
+  await cp(a, b, { recursive: true });
+  await call('workspaces.unregister', { workspaceId: 'lab' });
+  await call('workspaces.registerExisting', { rootPath: b });
+  await call('branches.create', { workspaceId: 'lab', repoId: 'app', name: 'only-b' });
+  const branch = async (root: string) => (await git(join(root, 'app'), ['branch', '--list', 'only-b'])).trim();
+  assert.deepEqual([await branch(a), await branch(b)], ['', 'only-b']);
+});
+
+test('W17-D1-02 export skips linked worktree pointers but keeps their contents', async t => {
+  const base = await realpath(await temporary(t)), root = join(base, 'project'), repo = join(base, 'source');
+  const target = join(base, 'export'), tree = 'worktrees/dev/app';
+  await initFixtureRepo(repo);
+  await git(repo, ['worktree', 'add', '-b', 'dev', join(root, tree)]);
+  const result = await exportWorkspace(root, join(base, 'home'), ['worktrees'], target);
+  assert.deepEqual(result.skipped, [tree + '/.git']);
+  assert.deepEqual(await readdir(join(target, tree)), ['tracked.txt']);
+  assert.equal(await git(join(root, tree), ['status', '--porcelain']), '');
+});
+
 test('rebinding a moved workspace remaps internal repositories and rolls back a failed registration update', async t => {
   const base = await realpath(await temporary(t)), home = join(base, 'home'), sourcePath = join(base, 'app');
   await initFixtureRepo(sourcePath);
@@ -1230,17 +1254,24 @@ test('rebinding a moved workspace remaps internal repositories and rolls back a 
   const moved = join(base, 'moved'), repo = join(moved, 'app');
   const doc = (await readWorkspaceFile(rootPath))!;
   await writeWorkspaceFile(rootPath, { ...doc, repos: [...doc.repos, { id: 'external', path: sourcePath }] });
+  const record = { id: 'r', harness: 'local', harnessId: 'local', targetId: 'codex', nativeSessionId: 'thread',
+    harnessDir: join(workspacePaths(rootPath).harness, 'dev', 'codex'), createdAt: new Date().toISOString(),
+    'x-vortex': { cwd: join(rootPath, 'app') } };
+  await writeSessionIndex(rootPath, 'dev', { specVersion: '1', current: 'r', records: [record] });
   await rename(rootPath, moved);
   const update = (extra = {}) => call<WorkspaceDetailData>('workspaces.update', { workspaceId, rootPath: moved, ...extra });
   const original = await readResource(home, 'workspace', workspaceId);
   await assert.rejects(update({ name: 'Renamed', portRange: { start: 44000, end: 44020 } }), portError);
   assert.deepEqual(await readResource(home, 'workspace', workspaceId), original);
-  assert.equal((await readWorkspaceFile(moved))!.repos[0].path, join(rootPath, 'app'));
+  assert.deepEqual((await readSessionIndex(moved, 'dev'))!.records, [record]);
+  assert.equal((await readWorkspaceFile(moved))!.repos[0].path, join(moved, 'app'));
   await rename(repo, repo + '-away');
   await assert.rejects(update(), { code: 'NOT_FOUND' });
   await rename(repo + '-away', repo);
   const saved = await update();
   assert.deepEqual(saved.workspace.repos.map(r => r.path), [repo, sourcePath]);
+  assert.deepEqual((await readSessionIndex(moved, 'dev'))!.records, [{ ...record,
+    harnessDir: join(workspacePaths(moved).harness, 'dev', 'codex'), 'x-vortex': { cwd: 'app' } }]);
   assert.equal((await readWorkspaceFile(moved))!.repos[0].path, repo);
   assert.deepEqual((await call<{ branches: string[] }>('branches.list', { workspaceId, repoId: 'app' })).branches, ['main']);
 });

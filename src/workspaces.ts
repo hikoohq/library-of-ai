@@ -4,11 +4,11 @@ import { isDeepStrictEqual } from 'node:util';
 import { DETAIL_CODES, failedPrecondition, hasAsciiWorkspaceSlug, invalidArgument, isValidHikooId, isVortexError, notFound, type CoreIdentityItem, type GlobalHistorianConfig,
   type IdentitiesListResult, type PluginHostBridge, type PluginLogger, type SessionsActiveInWorkspacesResult,
   type WorkspaceInspectTargetsInput, type WorkspacePortRange, type WorkspaceServicesRpc } from '@hikoo-core/ai-law-contracts';
-import { canonicalSandboxPath, countWorkspaceRelayThreads, createWorkspace, createWorkspaceInDefaultDir, findAvailableWorkspaceId, inspectRelayCleanupGuard, MAX_WORKSPACE_CLONED_PATHS, normalizeUserTags, otherWorkspaceLocations, readCatalog, readDefaultWorkspacesDir, readGlobalHistorianConfig, readGroup, readResource, readUserTagsFile, readWorkspaceFile,
+import { canonicalSandboxPath, countWorkspaceRelayThreads, createWorkspace, createWorkspaceInDefaultDir, findAvailableWorkspaceId, inspectRelayCleanupGuard, MAX_WORKSPACE_CLONED_PATHS, normalizeUserTags, otherWorkspaceLocations, readCatalog, readDefaultWorkspacesDir, readGlobalHistorianConfig, readGroup, readResource, readSessionIndex, readUserTagsFile, readWorkspaceFile,
   removeResource, resolveEffectiveHistorianConfig, resolveResourceUserTags, resolveSandboxPolicy, resolveSessionRoute, resolveWorkspaceArchived, resolveWorkspaceExtraWritePaths,
   validateDefaultWorkspacesDir, validateWorkspaceFile, validateWorkspaceHistorianConfig, validateWorkspacePortRange, validateWorkspaceSandboxPolicy,
-  workspaceLocationPaths, workspacePaths, worktreePath, writeGroup, writeResource, writeWorkspaceFile,
-  type Document, type WorkspaceDocumentInput, type WorkspaceEntry, type WorkspaceFile, type WorkspaceRepo } from '@hikoo-core/ai-scroll-spec';
+  workspaceLocationPaths, workspacePaths, worktreePath, writeGroup, writeResource, writeSessionIndex, writeWorkspaceFile,
+  type Document, type SessionIndex, type WorkspaceDocumentInput, type WorkspaceEntry, type WorkspaceFile, type WorkspaceRepo } from '@hikoo-core/ai-scroll-spec';
 import { KeyedSerialQueue, readJsonFile, writeJsonAtomic } from '@hikoo-core/ai-tide-core';
 import { cowClone, inspectSourceSymlinks, type SymlinkRewrite } from './cow.js';
 import { absent, checkCloneTargetPath, id, inside, invalidClonePath, text } from './paths.js';
@@ -205,6 +205,45 @@ async function validateTargetRepo(path: string, copyRoot?: string) {
   if (!own || !commonDir || !inside(copyRoot, await realpath(own)) || !inside(copyRoot, commonDir))
     throw failedPrecondition('Git 元数据位于复制范围之外。', { code: 'TARGET_GIT_POINTER', path });
   return commonDir;
+}
+
+async function checkedInternalRepo(root: string, workspace: WorkspaceFile, relative: string) {
+  const target = join(root, relative);
+  const path = await realpath(target).catch(error => {
+    if (absent(error)) throw notFound('找不到仓库路径。', { code: 'REPO_PATH_NOT_FOUND', path: target });
+    throw error;
+  });
+  if (!inside(root, path)) throw failedPrecondition('仓库路径超出新工作区。', { path });
+  const copy = workspace.clonedPaths?.find(row => includesPath(row.path, relative));
+  await validateTargetRepo(path, copy && join(root, copy.path));
+  return path;
+}
+
+async function memberIndexChanges(oldRoot: string, root: string) {
+  const changes: { memberId: string; before: SessionIndex; after: SessionIndex }[] = [];
+  const { sessions } = workspacePaths(root);
+  const directory = await realpath(sessions).catch(error => { if (!absent(error)) throw error; });
+  if (!directory) return changes;
+  if (directory !== sessions) throw failedPrecondition('成员会话目录不能跨越链接。');
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+    const memberId = entry.name.slice(0, -5);
+    if (!isValidHikooId(memberId)) continue;
+    const before = await readSessionIndex(root, memberId);
+    if (!before) continue;
+    const records = before.records.map(record => {
+      const settings = record['x-vortex'] as Document | undefined;
+      const cwd = settings?.cwd;
+      const moveCwd = typeof cwd === 'string' && isAbsolute(cwd) && inside(oldRoot, cwd);
+      const moveProfile = inside(workspacePaths(oldRoot).harness, record.harnessDir);
+      if (!moveCwd && !moveProfile) return record;
+      return { ...record,
+        ...(moveCwd && { 'x-vortex': { ...settings, cwd: relativeTo(oldRoot, cwd) || '.' } }),
+        ...(moveProfile && { harnessDir: join(root, relativeTo(oldRoot, record.harnessDir)) }) };
+    });
+    if (records.some((record, i) => record !== before.records[i])) changes.push({ memberId, before, after: { ...before, records } });
+  }
+  return changes;
 }
 
 function worktreeRepoMismatch(repoId: string, memberIds: string[]) {
@@ -457,6 +496,9 @@ export class Workspaces {
     const workspace = await readWorkspaceFile(rootPath);
     if (!workspace) throw failedPrecondition('所选目录没有工作区配置。');
     await this.assertUnregisteredRoot(rootPath);
+    for (const repo of workspace.repos) {
+      if (inside(rootPath, repo.path)) await checkedInternalRepo(rootPath, workspace, relativeTo(rootPath, repo.path));
+    }
     const { id, name } = workspace;
     await writeResource(this.home, 'workspace', id, { specVersion: '1', name, rootPath }, { createOnly: true });
     return { id, rootPath };
@@ -596,17 +638,9 @@ export class Workspaces {
     if (p.repos !== undefined || rebound) {
       const repos = p.repos === undefined ? document.repos : this.repos(p.repos);
       patch.repos = await Promise.all(repos.map(async repo => {
-        if (rebound && inside(oldRoot, repo.path)) {
-          const relative = relativeTo(oldRoot, repo.path);
-          const target = join(root, relative);
-          const path = await realpath(target).catch(error => {
-            if (absent(error)) throw notFound('找不到仓库路径。', { code: 'REPO_PATH_NOT_FOUND', path: target });
-            throw error;
-          });
-          if (!inside(root, path)) throw failedPrecondition('仓库路径超出新工作区。', { path });
-          const copy = document.clonedPaths?.find(row => includesPath(row.path, relative));
-          await validateTargetRepo(path, copy && join(root, copy.path));
-          repo = { ...repo, path };
+        if (rebound && (inside(root, repo.path) || inside(oldRoot, repo.path))) {
+          const relative = relativeTo(inside(root, repo.path) ? root : oldRoot, repo.path);
+          repo = { ...repo, path: await checkedInternalRepo(root, document, relative) };
         } else if (p.repos !== undefined) await validateRepoPath(repo.path);
         if (p.repos === undefined) return repo;
         const previous = document.repos.find(r => r.id === repo.id);
@@ -644,6 +678,7 @@ export class Workspaces {
     await this.prepareArchive(p, entry.id, root, rebound);
     const delegatedRestore = p.archived === false && !rebound && this.hasGroupsProvider() &&
       Boolean(await readGroup(root).catch(() => undefined)) && await this.setArchivedWithGroups(entry.id, false);
+    const indexes = rebound ? await memberIndexChanges(oldRoot, root) : [];
     const { previous, changes } = await this.writeWorkspacePatch(root, entry.id, async latest => {
       if (patch.repos) await validateWorktreeRepos(root, patch.repos);
       return { ...patch, ...(sandboxPatch && { sandbox: mergeSandboxPolicy(latest.sandbox, sandboxPatch) }) };
@@ -652,7 +687,12 @@ export class Workspaces {
     let savedTags: string[] | undefined;
     let savedRange: WorkspacePortRange | undefined;
     let registered = false;
+    let written = 0;
     try {
+      for (const { memberId, after } of indexes) {
+        await writeSessionIndex(root, memberId, after);
+        written++;
+      }
       if (p.archived === true) {
         const group = await readGroup(root).catch(() => undefined);
         if (group && group.lifecycle !== 'completed') await writeGroup(root, { ...group, lifecycle: 'completed' });
@@ -671,6 +711,10 @@ export class Workspaces {
     } catch (error) {
       if (registered) await writeResource(this.home, 'workspace', entry.id, { name: entry.name, rootPath: entry.rootPath })
         .catch(rollback => this.logger.warn('Could not restore workspace registration.', { workspaceId, error: String(rollback) }));
+      for (const { memberId, before } of indexes.slice(0, written)) {
+        await writeSessionIndex(root, memberId, before)
+          .catch(rollback => this.logger.warn('Could not restore member session index.', { workspaceId, memberId, error: String(rollback) }));
+      }
       if (changedFields.length) {
         try {
           await this.writeWorkspacePatch(root, entry.id, latest => Object.fromEntries(

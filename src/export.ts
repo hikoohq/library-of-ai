@@ -3,6 +3,7 @@ import { basename, dirname, isAbsolute, join, normalize, relative, sep } from 'n
 import { DETAIL_CODES, failedPrecondition, invalidArgument } from '@hikoo-core/ai-law-contracts';
 import { canonicalSandboxPath, workspacePaths } from '@hikoo-core/ai-scroll-spec';
 import { copyFileCowBestEffort } from './cow.js';
+import { linkedWorktreeInfo } from './git.js';
 import { absent, inside, text } from './paths.js';
 export function exportSelections(values: unknown): string[] {
   if (!Array.isArray(values) || !values.length) throw invalidArgument('Select at least one workspace path.');
@@ -124,6 +125,8 @@ export async function exportWorkspace(
       if (parents.includes(path)) { skipped.push(normLocal); return; }
       selectedDirectories.add(relative(root, entry));
       for (const child of await readdir(path)) await visit(join(local, child), [...parents, path]);
+    } else if (info.isFile() && basename(path) === '.git' && await linkedWorktreeInfo(dirname(path))) {
+      skipped.push(normLocal);
     } else if (info.isFile()) files.set(local, { source: path });
     else skipped.push(normLocal); // sockets, pipes and devices are not workspace content
   }
