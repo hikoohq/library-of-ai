@@ -35,6 +35,7 @@ function loadBundle() {
           'export { WorkspaceCleanupPanel } from "./components/WorkspaceCleanupPanel.tsx";',
           'export { WorkspaceDetail } from "./components/WorkspaceDetail.tsx";',
           'export { errorText, localizeWorkspaceReason, resolveWorkspaceSandboxDraft } from "./library-types.ts";',
+          'export { clearExportExcludesState, parseExportExcludeBatch, replaceExportExcludeRule, resolvePendingExportExcludes, switchExportExcludeInlineEdit } from "./library-validation.ts";',
         ].join("\n"),
         resolveDir: UI_SRC,
         loader: "ts",
@@ -1194,5 +1195,43 @@ describe("Library patrol UI fixes (PLG-11 UI & PLG-16)", () => {
     } finally {
       i18n.set(prevLocale);
     }
+  });
+
+  it("W16-M09: export excludes split ZH/EN commas, preserve inline edits on switch/save, and clear all including pending text", async () => {
+    const {
+      clearExportExcludesState,
+      parseExportExcludeBatch,
+      resolvePendingExportExcludes,
+      switchExportExcludeInlineEdit,
+    } = await loadBundle();
+    // Positive: ZH/EN commas + newlines split & dedupe cleanly; inline edit commits on chip switch + whole-page save
+    assert.deepEqual(parseExportExcludeBatch("dist，*.log"), ["dist", "*.log"]);
+    assert.deepEqual(parseExportExcludeBatch("node_modules, dist\n*.log，dist"), ["node_modules", "dist", "*.log"]);
+    const switched = switchExportExcludeInlineEdit(["docs/a,b", "dist"], 0, "docs/c,d", 1);
+    assert.deepEqual(switched, { ok: true, rules: ["docs/c,d", "dist"], nextIndex: 1, nextValue: "dist" });
+    const flushed = resolvePendingExportExcludes({
+      rules: switched.rules,
+      editingIndex: switched.nextIndex,
+      editingValue: "build",
+      pendingBatchText: "dist，*.log",
+    });
+    assert.deepEqual(flushed, { ok: true, rules: ["docs/c,d", "build", "dist", "*.log"] });
+
+    // Boundary 1 (M-1): Clear All empties both rules and pending batch text so subsequent save yields []
+    const cleared = clearExportExcludesState();
+    assert.deepEqual(
+      resolvePendingExportExcludes({
+        rules: cleared.exportExcludes,
+        editingIndex: cleared.editingExcludeIndex,
+        editingValue: cleared.editingExcludeValue,
+        pendingBatchText: cleared.pendingExcludeText,
+      }),
+      { ok: true, rules: [] },
+    );
+
+    // Boundary 2 (M-2): invalid inline edit blocks chip switch instead of silently dropping edits
+    const blocked = switchExportExcludeInlineEdit(["docs/a,b", "dist"], 0, "../escape", 1);
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.error.issue, "invalid");
   });
 });

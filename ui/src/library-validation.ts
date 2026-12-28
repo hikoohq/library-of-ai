@@ -57,3 +57,171 @@ export function reconcileExportSelections(
   }
   return { selections, removed };
 }
+
+export const MAX_EXPORT_EXCLUDES = 64;
+
+export type ExportExcludeRuleIssue = "empty" | "absolute" | "invalid";
+
+/**
+ * Validate a single export-exclude rule without splitting commas, matching backend
+ * relative-path restrictions while preserving literal `,` / `，` inside paths.
+ */
+export function validateExportExcludeRule(
+  raw: string,
+): { ok: true; value: string } | { ok: false; issue: ExportExcludeRuleIssue } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: false, issue: "empty" };
+  if (/^(?:[\\/]|[A-Za-z]:[\\/])/.test(trimmed)) return { ok: false, issue: "absolute" };
+  const parts: string[] = [];
+  for (const seg of trimmed.replace(/\\/g, "/").split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (parts.length === 0) return { ok: false, issue: "invalid" };
+      parts.pop();
+    } else {
+      parts.push(seg);
+    }
+  }
+  if (parts.length === 0) return { ok: false, issue: "invalid" };
+  return { ok: true, value: parts.join("/") };
+}
+
+/** Split batch export-exclude input on EN comma, ZH full-width comma, and line breaks. */
+export function parseExportExcludeBatch(raw: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const token of raw.split(/[,，\r\n]+/)) {
+    const trimmed = token.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+/** Append unique rules to existing list without re-splitting existing entries. */
+export function mergeExportExcludeRules(
+  existing: readonly string[],
+  incoming: readonly string[],
+  max = MAX_EXPORT_EXCLUDES,
+): { rules: string[]; overflow: number } {
+  const seen = new Set(existing);
+  const rules = [...existing];
+  let overflow = 0;
+  for (const raw of incoming) {
+    const item = raw.trim();
+    if (!item || seen.has(item)) continue;
+    if (rules.length >= max) {
+      overflow += 1;
+      continue;
+    }
+    seen.add(item);
+    rules.push(item);
+  }
+  return { rules, overflow };
+}
+
+/** Replace one rule verbatim (commas stay literal, never auto-split). */
+export function replaceExportExcludeRule(
+  existing: readonly string[],
+  index: number,
+  nextRaw: string,
+): { ok: true; rules: string[] } | { ok: false; issue: ExportExcludeRuleIssue | "duplicate" } {
+  if (index < 0 || index >= existing.length) return { ok: false, issue: "invalid" };
+  const check = validateExportExcludeRule(nextRaw);
+  if (!check.ok) return check;
+  const trimmed = nextRaw.trim();
+  if (existing.some((item, i) => i !== index && item === trimmed)) {
+    return { ok: false, issue: "duplicate" };
+  }
+  const rules = existing.map((item, i) => (i === index ? trimmed : item));
+  return { ok: true, rules };
+}
+
+export interface PendingExcludesResolutionError {
+  target: "edit" | "batch";
+  rule: string;
+  issue: ExportExcludeRuleIssue | "duplicate" | "max";
+}
+
+/**
+ * Commit an active inline edit (when switching to another chip) before opening `nextIndex`,
+ * rejecting invalid edits instead of silently dropping the previous rule's changes.
+ */
+export function switchExportExcludeInlineEdit(
+  rules: readonly string[],
+  editingIndex: number | null,
+  editingValue: string,
+  nextIndex: number,
+):
+  | { ok: true; rules: string[]; nextIndex: number; nextValue: string }
+  | { ok: false; error: PendingExcludesResolutionError } {
+  if (nextIndex < 0 || nextIndex >= rules.length) {
+    return { ok: false, error: { target: "edit", rule: "", issue: "invalid" } };
+  }
+  if (editingIndex === null) {
+    return { ok: true, rules: [...rules], nextIndex, nextValue: rules[nextIndex] };
+  }
+  if (editingIndex === nextIndex) {
+    return { ok: true, rules: [...rules], nextIndex, nextValue: editingValue };
+  }
+  const edited = replaceExportExcludeRule(rules, editingIndex, editingValue);
+  if (!edited.ok) {
+    return { ok: false, error: { target: "edit", rule: editingValue.trim(), issue: edited.issue } };
+  }
+  return { ok: true, rules: edited.rules, nextIndex, nextValue: edited.rules[nextIndex] };
+}
+
+/**
+ * Validate and fold active inline edit + pending batch input into `rules` in one shared path
+ * used by both "Add Rules" and whole-page Save.
+ */
+export function resolvePendingExportExcludes(params: {
+  rules: readonly string[];
+  editingIndex: number | null;
+  editingValue: string;
+  pendingBatchText: string;
+  max?: number;
+}):
+  | { ok: true; rules: string[] }
+  | { ok: false; error: PendingExcludesResolutionError } {
+  const max = params.max ?? MAX_EXPORT_EXCLUDES;
+  let nextRules = [...params.rules];
+  if (params.editingIndex !== null) {
+    const edited = replaceExportExcludeRule(nextRules, params.editingIndex, params.editingValue);
+    if (!edited.ok) {
+      return { ok: false, error: { target: "edit", rule: params.editingValue.trim(), issue: edited.issue } };
+    }
+    nextRules = edited.rules;
+  }
+  const candidates = parseExportExcludeBatch(params.pendingBatchText);
+  if (candidates.length > 0) {
+    for (const candidate of candidates) {
+      const check = validateExportExcludeRule(candidate);
+      if (!check.ok) {
+        return { ok: false, error: { target: "batch", rule: candidate, issue: check.issue } };
+      }
+    }
+    const merged = mergeExportExcludeRules(nextRules, candidates, max);
+    if (merged.overflow > 0) {
+      return { ok: false, error: { target: "batch", rule: "", issue: "max" } };
+    }
+    nextRules = merged.rules;
+  }
+  return { ok: true, rules: nextRules };
+}
+
+/** Pure Clear All state transition: clears both committed rules and pending batch/inline inputs. */
+export function clearExportExcludesState(): {
+  exportExcludes: string[];
+  pendingExcludeText: string;
+  editingExcludeIndex: null;
+  editingExcludeValue: string;
+} {
+  return {
+    exportExcludes: [],
+    pendingExcludeText: "",
+    editingExcludeIndex: null,
+    editingExcludeValue: "",
+  };
+}

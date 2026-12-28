@@ -161,11 +161,6 @@ export const WorkspaceExportCard = memo(function WorkspaceExportCard({
               "library.export.excludesDirtyWarn",
               "上方「导出排除规则」存在未保存修改。现在导出将沿用上次已保存的旧规则，可能会多带出文件；建议先点击底部「保存」后再导出。",
             )}
-            actions={
-              <Button size="small" variant="quiet" onClick={onEditExcludes}>
-                {t("library.action.adjustExcludes", "调整过滤规则")}
-              </Button>
-            }
           />
         )}
         {excludes.length > 0 && (

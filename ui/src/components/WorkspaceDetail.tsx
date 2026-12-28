@@ -48,7 +48,16 @@ import {
 
 const RESERVED_REPO_IDS = ["worktrees", "artifacts"] as const;
 import { t } from "../i18n.js";
-import { validateWorkspaceName } from "../library-validation.js";
+import {
+  MAX_EXPORT_EXCLUDES,
+  clearExportExcludesState,
+  parseExportExcludeBatch,
+  replaceExportExcludeRule,
+  resolvePendingExportExcludes,
+  switchExportExcludeInlineEdit,
+  validateWorkspaceName,
+  type PendingExcludesResolutionError,
+} from "../library-validation.js";
 import {
   buildWorkspaceDetailValidationIssues,
   isAbsoluteFilesystemPath,
@@ -103,7 +112,7 @@ interface WorkspacePageDraft {
   rootPath: string;
   cowPolicy: WorkspaceCowPolicy;
   clonePathsText: string;
-  excludesText: string;
+  exportExcludes: string[];
   repos: RepoDraft[];
   sandbox: SandboxSlice;
   userTags: string[];
@@ -171,11 +180,14 @@ function sameBasic(a: Pick<WorkspacePageDraft, "name" | "description" | "rootPat
   return a.description.trim() === b.description.trim();
 }
 
-function sameCow(a: Pick<WorkspacePageDraft, "cowPolicy" | "clonePathsText" | "excludesText">, b: Pick<WorkspacePageDraft, "cowPolicy" | "clonePathsText" | "excludesText">): boolean {
+function sameCow(
+  a: Pick<WorkspacePageDraft, "cowPolicy" | "clonePathsText" | "exportExcludes">,
+  b: Pick<WorkspacePageDraft, "cowPolicy" | "clonePathsText" | "exportExcludes">,
+): boolean {
   return (
     a.cowPolicy === b.cowPolicy &&
     sameList(parsePathList(a.clonePathsText), parsePathList(b.clonePathsText)) &&
-    sameList(parsePathList(a.excludesText), parsePathList(b.excludesText))
+    sameList(a.exportExcludes, b.exportExcludes)
   );
 }
 
@@ -336,6 +348,10 @@ export function WorkspaceDetail({
   const [sandboxResetSeq, setSandboxResetSeq] = useState(0);
   const [sandboxHasPending, setSandboxHasPending] = useState(false);
   const sandboxFlushRef = useRef<(() => SandboxPendingFlushResult) | null>(null);
+  const [pendingExcludeText, setPendingExcludeText] = useState("");
+  const [excludeError, setExcludeError] = useState<string | null>(null);
+  const [editingExcludeIndex, setEditingExcludeIndex] = useState<number | null>(null);
+  const [editingExcludeValue, setEditingExcludeValue] = useState("");
   const [pendingRelaxConfirm, setPendingRelaxConfirm] = useState<{
     text: string;
     payload: Record<string, unknown>;
@@ -353,6 +369,10 @@ export function WorkspaceDetail({
     setAdvConfigOpen(Boolean(detail.rootMissing));
     setAdvMetaOpen(false);
     setSandboxHasPending(false);
+    setPendingExcludeText("");
+    setExcludeError(null);
+    setEditingExcludeIndex(null);
+    setEditingExcludeValue("");
   }, [detail.id, detail.rootMissing]);
   const [cleanupInspect, setCleanupInspect] = useState<WorkspaceCleanupInspectResponse | null>(null);
   const cleanupInspectRef = useRef(cleanupInspect);
@@ -541,7 +561,7 @@ export function WorkspaceDetail({
       rootPath: detail.rootPath,
       cowPolicy: detail.workspace.cowPolicy ?? "auto",
       clonePathsText: (detail.workspace.defaultClonePaths ?? []).join(", "),
-      excludesText: (detail.workspace.exportExcludes ?? []).join(", "),
+      exportExcludes: [...(detail.workspace.exportExcludes ?? [])],
       repos: detail.workspace.repos.map((r) => {
         let uid = repoUidByPersistedIdRef.current.get(r.id);
         if (uid === undefined) {
@@ -621,16 +641,24 @@ export function WorkspaceDetail({
   useEffect(() => {
     setSaveError(null);
     setPortRangeError(null);
+    setExcludeError(null);
   }, [pageDraft.changeToken]);
 
   const rootMissing = Boolean(detail.rootMissing);
+  const pendingPreviewRules = useMemo(
+    () => (rootMissing ? [] : parseExportExcludeBatch(pendingExcludeText)),
+    [pendingExcludeText, rootMissing],
+  );
+  const hasInlineExcludeChange =
+    editingExcludeIndex !== null &&
+    editingExcludeValue.trim() !== (pageDraft.draft.exportExcludes[editingExcludeIndex] ?? "");
+  const excludesPending = !rootMissing && (pendingExcludeText.trim().length > 0 || hasInlineExcludeChange);
   const basicDirty = !sameBasic(pageDraft.draft, pageDraft.baseline, rootMissing);
   const tagsDirty = !sameList(pageDraft.draft.userTags, pageDraft.baseline.userTags);
-  const cowDirty = !rootMissing && !sameCow(pageDraft.draft, pageDraft.baseline);
+  const cowDirty = !rootMissing && (!sameCow(pageDraft.draft, pageDraft.baseline) || excludesPending);
   const excludesDirty =
     !rootMissing &&
-    JSON.stringify(parsePathList(pageDraft.draft.excludesText)) !==
-      JSON.stringify(parsePathList(pageDraft.baseline.excludesText));
+    (!sameList(pageDraft.draft.exportExcludes, pageDraft.baseline.exportExcludes) || excludesPending);
   const reposDirty = !rootMissing && !sameRepoRows(pageDraft.draft.repos, pageDraft.baseline.repos);
   const sandboxDirty =
     !rootMissing && (!sameSandbox(pageDraft.draft.sandbox, pageDraft.baseline.sandbox) || sandboxHasPending);
@@ -641,8 +669,118 @@ export function WorkspaceDetail({
     return check.ok ? null : check.error;
   }, [pageDraft.draft.portRange.end, pageDraft.draft.portRange.start, portRangeDirty, rootMissing]);
   const overviewConfigDirty = basicDirty || tagsDirty || cowDirty || sandboxDirty;
-  const pageConfigDirty = pageDraft.dirty || (!rootMissing && sandboxHasPending);
+  const pageConfigDirty = pageDraft.dirty || (!rootMissing && (sandboxHasPending || excludesPending));
   const anyDirty = pageConfigDirty || filesEditorDirty || servicesModalDirty;
+
+  const formatExcludeError = useCallback((err: PendingExcludesResolutionError) => {
+    if (err.issue === "max") {
+      return t("library.detail.excludesErrMax", "最多支持 {max} 条导出排除规则，请先精简后再添加。", {
+        max: MAX_EXPORT_EXCLUDES,
+      });
+    }
+    if (err.issue === "empty") return t("library.detail.excludesErrEmpty", "排除规则不能为空。");
+    if (err.issue === "duplicate") return t("library.detail.excludesErrDup", "该排除规则已存在。");
+    if (err.issue === "absolute") {
+      return t("library.detail.excludesErrAbsolute", "排除规则「{rule}」必须为工作区内的相对路径。", { rule: err.rule });
+    }
+    return t("library.detail.excludesErrInvalid", "排除规则「{rule}」不能指向当前目录或上级目录（. / ..）。", {
+      rule: err.rule,
+    });
+  }, []);
+
+  const failExcludeSave = useCallback(
+    (err: PendingExcludesResolutionError) => {
+      const msg = formatExcludeError(err);
+      setExcludeError(msg);
+      setSaveError(msg);
+      toast.push({ tone: "error", text: msg });
+      jumpToOverviewCard("cow");
+      const focusId = err.target === "edit" ? `${idPrefix}-exclude-edit` : `${idPrefix}-excludes`;
+      window.requestAnimationFrame(() => focusFormField(focusId));
+    },
+    [formatExcludeError, idPrefix, jumpToOverviewCard, toast],
+  );
+
+  const commitAddExcludes = useCallback(() => {
+    if (!pendingExcludeText.trim()) return;
+    const resolved = resolvePendingExportExcludes({
+      rules: pageDraft.draft.exportExcludes,
+      editingIndex: editingExcludeIndex,
+      editingValue: editingExcludeValue,
+      pendingBatchText: pendingExcludeText,
+      max: MAX_EXPORT_EXCLUDES,
+    });
+    if (!resolved.ok) {
+      setExcludeError(formatExcludeError(resolved.error));
+      return;
+    }
+    setExcludeError(null);
+    setPendingExcludeText("");
+    setEditingExcludeIndex(null);
+    setEditingExcludeValue("");
+    pageDraft.patchDraft({ exportExcludes: resolved.rules });
+  }, [editingExcludeIndex, editingExcludeValue, formatExcludeError, pageDraft, pendingExcludeText]);
+
+  const commitInlineExcludeEdit = useCallback(() => {
+    if (editingExcludeIndex === null) return;
+    const res = replaceExportExcludeRule(pageDraft.draft.exportExcludes, editingExcludeIndex, editingExcludeValue);
+    if (!res.ok) {
+      setExcludeError(formatExcludeError({ target: "edit", rule: editingExcludeValue.trim(), issue: res.issue }));
+      return;
+    }
+    setExcludeError(null);
+    setEditingExcludeIndex(null);
+    setEditingExcludeValue("");
+    pageDraft.patchDraft({ exportExcludes: res.rules });
+  }, [editingExcludeIndex, editingExcludeValue, formatExcludeError, pageDraft]);
+
+  const handleOpenInlineExcludeEdit = useCallback(
+    (nextIndex: number) => {
+      const switched = switchExportExcludeInlineEdit(
+        pageDraft.draft.exportExcludes,
+        editingExcludeIndex,
+        editingExcludeValue,
+        nextIndex,
+      );
+      if (!switched.ok) {
+        setExcludeError(formatExcludeError(switched.error));
+        window.requestAnimationFrame(() => focusFormField(`${idPrefix}-exclude-edit`));
+        return;
+      }
+      setExcludeError(null);
+      if (!sameList(switched.rules, pageDraft.draft.exportExcludes)) {
+        pageDraft.patchDraft({ exportExcludes: switched.rules });
+      }
+      setEditingExcludeIndex(switched.nextIndex);
+      setEditingExcludeValue(switched.nextValue);
+    },
+    [editingExcludeIndex, editingExcludeValue, formatExcludeError, idPrefix, pageDraft],
+  );
+
+  const handleRemoveExclude = useCallback(
+    (index: number) => {
+      setExcludeError(null);
+      if (editingExcludeIndex === index) {
+        setEditingExcludeIndex(null);
+        setEditingExcludeValue("");
+      } else if (editingExcludeIndex !== null && editingExcludeIndex > index) {
+        setEditingExcludeIndex(editingExcludeIndex - 1);
+      }
+      pageDraft.patchDraft({
+        exportExcludes: pageDraft.draft.exportExcludes.filter((_, i) => i !== index),
+      });
+    },
+    [editingExcludeIndex, pageDraft],
+  );
+
+  const handleClearExcludes = useCallback(() => {
+    const cleared = clearExportExcludesState();
+    setExcludeError(null);
+    setPendingExcludeText(cleared.pendingExcludeText);
+    setEditingExcludeIndex(cleared.editingExcludeIndex);
+    setEditingExcludeValue(cleared.editingExcludeValue);
+    pageDraft.patchDraft({ exportExcludes: cleared.exportExcludes });
+  }, [pageDraft]);
 
   useEffect(() => {
     const fileBaseName = filesDirtyPath ? filesDirtyPath.split("/").pop() || filesDirtyPath : "";
@@ -841,7 +979,7 @@ export function WorkspaceDetail({
         rootPath: updated.rootPath,
         cowPolicy: updated.workspace.cowPolicy ?? "auto",
         clonePathsText: (updated.workspace.defaultClonePaths ?? []).join(", "),
-        excludesText: (updated.workspace.exportExcludes ?? []).join(", "),
+        exportExcludes: [...(updated.workspace.exportExcludes ?? [])],
         repos: committedRepos,
         sandbox: nextPolicy ? resolveWorkspaceSandboxDraft(nextPolicy) : snap.sandbox,
         userTags: [...(updated.userTags ?? snap.userTags)],
@@ -857,6 +995,10 @@ export function WorkspaceDetail({
       setBasicSubmitAttempted(false);
       setReposSubmitAttempted(false);
       setPortRangeError(null);
+      setPendingExcludeText("");
+      setExcludeError(null);
+      setEditingExcludeIndex(null);
+      setEditingExcludeValue("");
       onSaved(updated);
       if (flags.rootPath || flags.repos || flags.sandbox) {
         void loadCleanupInspect(workspaceId);
@@ -977,9 +1119,30 @@ export function WorkspaceDetail({
       }
       return;
     }
-    const effectiveSnap: WorkspacePageDraft = flushedSandbox
+    let effectiveSnap: WorkspacePageDraft = flushedSandbox
       ? { ...snap, sandbox: flushedSandbox.sandbox }
       : snap;
+    if (!rootMissing && (editingExcludeIndex !== null || pendingExcludeText.trim())) {
+      const resolved = resolvePendingExportExcludes({
+        rules: effectiveSnap.exportExcludes,
+        editingIndex: editingExcludeIndex,
+        editingValue: editingExcludeValue,
+        pendingBatchText: pendingExcludeText,
+        max: MAX_EXPORT_EXCLUDES,
+      });
+      if (!resolved.ok) {
+        failExcludeSave(resolved.error);
+        return;
+      }
+      setPendingExcludeText("");
+      setEditingExcludeIndex(null);
+      setEditingExcludeValue("");
+      setExcludeError(null);
+      if (!sameList(resolved.rules, effectiveSnap.exportExcludes)) {
+        pageDraft.patchDraft({ exportExcludes: resolved.rules });
+        effectiveSnap = { ...effectiveSnap, exportExcludes: resolved.rules };
+      }
+    }
     const effectiveSandboxDirty = !rootMissing && !sameSandbox(effectiveSnap.sandbox, base.sandbox);
 
     const payload: Record<string, unknown> = {};
@@ -1019,9 +1182,8 @@ export function WorkspaceDetail({
       if (JSON.stringify(nextClonePaths) !== JSON.stringify(parsePathList(base.clonePathsText))) {
         payload.defaultClonePaths = nextClonePaths;
       }
-      const nextExcludes = parsePathList(effectiveSnap.excludesText);
-      if (JSON.stringify(nextExcludes) !== JSON.stringify(parsePathList(base.excludesText))) {
-        payload.exportExcludes = nextExcludes;
+      if (!sameList(effectiveSnap.exportExcludes, base.exportExcludes)) {
+        payload.exportExcludes = [...effectiveSnap.exportExcludes];
       }
     }
     if (portRangeDirty) {
@@ -1087,6 +1249,10 @@ export function WorkspaceDetail({
     setReposSubmitAttempted(false);
     setSandboxResetSeq((n) => n + 1);
     setSandboxHasPending(false);
+    setPendingExcludeText("");
+    setExcludeError(null);
+    setEditingExcludeIndex(null);
+    setEditingExcludeValue("");
     resetPageDraft();
   }, [resetPageDraft]);
 
@@ -1400,8 +1566,8 @@ export function WorkspaceDetail({
                     },
                   ]
                 : []),
-              ...(!detail.rootMissing && parsePathList(pageDraft.draft.excludesText).length > 0
-                ? [{ key: "excludes", label: t("library.adv.sum.excludes", "过滤 {count}项", { count: parsePathList(pageDraft.draft.excludesText).length }) }]
+              ...(!detail.rootMissing && pageDraft.draft.exportExcludes.length > 0
+                ? [{ key: "excludes", label: t("library.adv.sum.excludes", "过滤 {count}项", { count: pageDraft.draft.exportExcludes.length }) }]
                 : []),
             ];
             const advMetaSummary: AdvancedSummaryItem[] = [
@@ -1585,25 +1751,153 @@ export function WorkspaceDetail({
                               />
                             </Field>
                             <Field
-                              label={t("library.detail.fieldExcludesShort", "导出排除规则")}
+                              label={
+                                <span className="library-sandbox-extra-label">
+                                  <span>{t("library.detail.fieldExcludesShort", "导出排除规则")}</span>
+                                  <span className="library-sandbox-extra-count sp-mono">
+                                    {pageDraft.draft.exportExcludes.length} / {MAX_EXPORT_EXCLUDES}
+                                  </span>
+                                </span>
+                              }
                               helpTip={
                                 <HelpTip
                                   fieldLabel={t("library.detail.fieldExcludesShort", "导出排除规则")}
                                   content={t(
                                     "library.detail.fieldExcludesHint",
-                                    "逗号分隔需跳过的目录或后缀（如 node_modules, dist, *.log）；敏感凭据与外部软链始终自动排除。",
+                                    "支持中/英文逗号或换行批量输入（如 node_modules, dist，*.log）；点击已有规则可独立编辑并按字面保留逗号；敏感凭据与外部软链始终自动排除。",
                                   )}
                                 />
                               }
                               htmlFor={`${idPrefix}-excludes`}
+                              error={excludeError ?? undefined}
                             >
-                              <input
-                                id={`${idPrefix}-excludes`}
-                                className="sp-input sp-input--mono"
-                                value={pageDraft.draft.excludesText}
-                                placeholder="node_modules, dist, *.log"
-                                onChange={(e) => pageDraft.patchDraft({ excludesText: e.target.value })}
-                              />
+                              <div className="library-excludes-editor" data-excludes-editor="">
+                                {pageDraft.draft.exportExcludes.length === 0 ? (
+                                  <p className="sp-meta" style={{ margin: 0 }}>
+                                    {t("library.detail.excludesEmpty", "尚未配置自定义排除规则。")}
+                                  </p>
+                                ) : (
+                                  <div className="library-exclude-chips" role="list">
+                                    {pageDraft.draft.exportExcludes.map((rule, idx) =>
+                                      editingExcludeIndex === idx ? (
+                                        <div key={`edit-${idx}`} role="listitem" className="library-exclude-inline-edit">
+                                          <input
+                                            id={`${idPrefix}-exclude-edit`}
+                                            className="sp-input sp-input--mono"
+                                            aria-label={t(
+                                              "library.detail.excludesEditInputAria",
+                                              "编辑单条排除规则（逗号按字面保留）",
+                                            )}
+                                            value={editingExcludeValue}
+                                            onChange={(e) => {
+                                              setEditingExcludeValue(e.target.value);
+                                              if (excludeError) setExcludeError(null);
+                                            }}
+                                            onKeyDown={(e) => {
+                                              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                                                e.preventDefault();
+                                                commitInlineExcludeEdit();
+                                              } else if (e.key === "Escape") {
+                                                e.preventDefault();
+                                                setEditingExcludeIndex(null);
+                                                setEditingExcludeValue("");
+                                                setExcludeError(null);
+                                              }
+                                            }}
+                                          />
+                                          <Button size="small" onClick={commitInlineExcludeEdit}>
+                                            {t("library.detail.excludesSaveItem", "确定")}
+                                          </Button>
+                                          <Button
+                                            size="small"
+                                            variant="quiet"
+                                            onClick={() => {
+                                              setEditingExcludeIndex(null);
+                                              setEditingExcludeValue("");
+                                              setExcludeError(null);
+                                            }}
+                                          >
+                                            {t("library.detail.excludesCancelItem", "取消")}
+                                          </Button>
+                                        </div>
+                                      ) : (
+                                        <span key={`${idx}:${rule}`} role="listitem" className="library-exclude-chip">
+                                          <button
+                                            type="button"
+                                            className="library-exclude-chip-btn"
+                                            title={rule}
+                                            aria-label={t("library.detail.excludesEditAria", "编辑排除规则 {rule}", { rule })}
+                                            onClick={() => handleOpenInlineExcludeEdit(idx)}
+                                          >
+                                            {rule}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="library-sandbox-chip-remove"
+                                            aria-label={t("library.detail.excludesRemoveAria", "移除排除规则 {rule}", { rule })}
+                                            onClick={() => handleRemoveExclude(idx)}
+                                          >
+                                            ×
+                                          </button>
+                                        </span>
+                                      ),
+                                    )}
+                                  </div>
+                                )}
+
+                                <textarea
+                                  id={`${idPrefix}-excludes`}
+                                  rows={2}
+                                  className="sp-textarea sp-input--mono library-exclude-input"
+                                  value={pendingExcludeText}
+                                  disabled={pageDraft.draft.exportExcludes.length >= MAX_EXPORT_EXCLUDES}
+                                  aria-invalid={excludeError ? "true" : undefined}
+                                  placeholder="node_modules, dist, *.log"
+                                  onChange={(e) => {
+                                    setPendingExcludeText(e.target.value);
+                                    if (excludeError) setExcludeError(null);
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && pendingExcludeText.trim()) {
+                                      e.preventDefault();
+                                      commitAddExcludes();
+                                    }
+                                  }}
+                                />
+
+                                <div className="library-exclude-actions">
+                                  <Button
+                                    size="small"
+                                    disabled={
+                                      !pendingExcludeText.trim() ||
+                                      pageDraft.draft.exportExcludes.length >= MAX_EXPORT_EXCLUDES
+                                    }
+                                    onClick={commitAddExcludes}
+                                  >
+                                    {t("library.detail.excludesAddBtn", "添加规则")}
+                                  </Button>
+                                  {pageDraft.draft.exportExcludes.length > 0 && (
+                                    <Button size="small" variant="quiet" onClick={handleClearExcludes}>
+                                      {t("library.detail.excludesClearAll", "清空全部")}
+                                    </Button>
+                                  )}
+                                </div>
+
+                                {pendingPreviewRules.length > 0 && (
+                                  <div className="library-exclude-preview" data-excludes-preview="">
+                                    <span className="library-exclude-preview-label">
+                                      {t("library.detail.excludesPreviewLabel", "即将生效（{count} 条）", {
+                                        count: pendingPreviewRules.length,
+                                      })}
+                                    </span>
+                                    {pendingPreviewRules.map((rule) => (
+                                      <span className="library-entry-chip" key={rule}>
+                                        {rule}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
                             </Field>
                           </div>
                         </div>
