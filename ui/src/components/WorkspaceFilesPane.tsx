@@ -676,6 +676,41 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     [bridge, isLocalRuntime, onStatus],
   );
 
+  const handleRefreshMediaStream = useCallback(async (): Promise<string | null> => {
+    const workspaceId = detailIdRef.current;
+    const relativePath = activePathRef.current;
+    if (!bridge || !isLocalRuntime || !workspaceId || !relativePath) return null;
+    const seq = readSeqRef.current;
+    let res: WorkspaceFileReadResponse;
+    try {
+      res = await bridge.invoke<WorkspaceFileReadResponse>("workspaces.files.read", {
+        workspaceId,
+        relativePath,
+        includeMedia: true,
+        includeMediaStream: true,
+      });
+    } catch (err) {
+      if (isUnrecognizedKeyRpcError(err, LEGACY_WORKSPACE_FILE_READ_KEYS)) {
+        res = await bridge.invoke<WorkspaceFileReadResponse>("workspaces.files.read", {
+          workspaceId,
+          relativePath,
+        });
+      } else {
+        throw err;
+      }
+    }
+    if (
+      seq !== readSeqRef.current ||
+      detailIdRef.current !== workspaceId ||
+      activePathRef.current !== relativePath
+    ) {
+      return null;
+    }
+    fileDataRef.current = res;
+    setFileData(res);
+    return res.mediaStreamUrl ?? null;
+  }, [bridge, isLocalRuntime]);
+
   const guardEditorThen = useCallback(
     (run: () => void) => {
       if (editorDirty && fileData) {
@@ -2183,6 +2218,8 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                     src={isLocalRuntime ? currentFileData.mediaStreamUrl : undefined}
                     mimeType={currentFileData.mediaMimeType}
                     fileName={activeDisplayName}
+                    fileKey={`${detail.id}\0${currentFileData.relativePath}`}
+                    onRefreshStream={isLocalRuntime ? handleRefreshMediaStream : undefined}
                     unavailableReason={
                       !isLocalRuntime ? "remote" : !currentFileData.mediaStreamUrl ? "unsupported" : undefined
                     }
