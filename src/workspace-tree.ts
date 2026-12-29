@@ -61,6 +61,7 @@ export type TreeNode = {
   bytes: number;
   bytesPartial: boolean;
   incomplete: boolean;
+  directIncomplete: boolean;
   protected: boolean;
 };
 
@@ -94,15 +95,19 @@ async function scanTree(scope: WorkspaceFileScope, first: DirectoryTarget, deadl
   const spent = () => visited >= maxEntries || performance.now() >= deadline;
   const incompleteness = (entry: TreeNode) => {
     entry.bytesPartial = true;
+    entry.directIncomplete = true;
     if (!gitInternal(entry.relativePath)) entry.incomplete = true;
   };
 
   function record(path: string, relativePath: string, info: Stats) {
     const protectedPath = info.dev !== first.info.dev || scope.protectedPaths.some(parent => inside(parent, path));
+    // Dependency trees are skipped unless explicitly opened as the scan start; their sizes stay partial.
+    const dependencyDir = !protectedPath && info.isDirectory() && relativePath !== start &&
+      relativePath.slice(relativePath.lastIndexOf('/') + 1).toLowerCase() === 'node_modules';
     const node: TreeNode = { path, relativePath, info, protected: protectedPath, bytes: info.isFile() ? info.size : 0,
-      bytesPartial: protectedPath || shallow && info.isDirectory(), incomplete: false };
+      bytesPartial: protectedPath || shallow && info.isDirectory() || dependencyDir, incomplete: false, directIncomplete: false };
     nodes.set(relativePath, node);
-    if (!protectedPath && info.isDirectory() && (!shallow || relativePath === start)) {
+    if (!protectedPath && info.isDirectory() && !dependencyDir && (!shallow || relativePath === start)) {
       (gitInternal(relativePath) && !start ? gitDirs : pending).push(node);
     }
     return node;

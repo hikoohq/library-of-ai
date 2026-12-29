@@ -710,7 +710,11 @@ test('large ignored dependency trees leave Git tracking and targeted Trash avail
   await createWorkspace(home, { id: workspaceId, name: 'Lab', rootPath: root, repos: [{ id: 'repo', path: root }] });
   const call = await activate(t, home, trashBridge(home, trash));
   const listing = await call<WorkspaceFilesListResponse>('workspaces.files.list', { workspaceId });
-  assert.equal(listing.truncated, true);
+  assert.equal(listing.truncated, undefined);
+  assert.equal(listing.totalBytesPartial, true);
+  const listed = await call<WorkspaceFilesListResponse>('workspaces.files.list', { workspaceId, relativePath: 'node_modules', showHidden: true });
+  assert.equal(listed.truncated, true);
+  assert.ok(listed.entries.length > 0 && listed.entries.length < 20_001);
   const repo = listing.repos.find(({ repoId }) => repoId === 'repo');
   assert.deepEqual([repo?.branch, repo?.hasUpstream, repo?.gitStatusUnknown], ['main', true, false]);
   const moved = await call<WorkspaceFilesTrashResponse>('workspaces.files.trash', { workspaceId, paths: ['ordinary.txt', 'unreadable-repo'] });
@@ -731,6 +735,32 @@ test('large ignored dependency trees leave Git tracking and targeted Trash avail
   assert.deepEqual(removed.trashed, ['linked-checkout']);
   assert.deepEqual(removed.skipped, []);
   assert.doesNotMatch(await git(source, ['worktree', 'list', '--porcelain']), /refs\/heads\/linked/);
+});
+
+test('deep scan exhaustion only marks listings whose own layer is incomplete as truncated', async t => {
+  const base = await temporary(t, tmpdir()), home = join(base, 'home'), root = join(base, 'workspace'), workspaceId = 'lab';
+  const many = join(root, 'many');
+  await mkdir(many, { recursive: true });
+  await writeFile(join(root, 'note.txt'), 'note');
+  for (let n = 0; n < 20_001; n += 128) {
+    await Promise.all(Array.from({ length: Math.min(128, 20_001 - n) }, (_, i) => writeFile(join(many, String(n + i)), 'x')));
+  }
+  const os = createRequire(import.meta.url)('node:os') as typeof import('node:os');
+  const mockedHome = t.mock.method(os, 'homedir', () => base);
+  syncBuiltinESMExports();
+  t.after(() => { mockedHome.mock.restore(); syncBuiltinESMExports(); });
+  await createWorkspace(home, { id: workspaceId, name: 'Lab', rootPath: root, repos: [] });
+  const call = await activate(t, home);
+  const list = (patch = {}) => call<WorkspaceFilesListResponse>('workspaces.files.list', { workspaceId, ...patch });
+  const rootList = await list();
+  assert.deepEqual(rootList.entries.map(row => row.name), ['many', 'note.txt']);
+  assert.equal(rootList.truncated, undefined);
+  assert.ok(rootList.totalBytes! >= 4);
+  assert.equal(rootList.totalBytesPartial, true);
+  const deep = await list({ relativePath: 'many' });
+  assert.equal(deep.truncated, true);
+  assert.ok(deep.entries.length > 0 && deep.entries.length < 20_001);
+  assert.equal((await list({ onlyChanged: true })).truncated, true);
 });
 
 test('Trash and Cleanup allow ordinary directories in fresh or dangling-upstream repos', async t => {

@@ -886,7 +886,7 @@ const LIBRARY_MESSAGES: MessageBundle = {
   },
   "library.files.emptyChanged": { "zh-CN": "暂无改动或最近修改文件", en: "No changed or recent files" },
   "library.files.emptyChangedHint": { "zh-CN": "所有 Git 仓当前均干净，且没有近期修改的非 Git 文件。", en: "All Git repos are clean with no recently modified files." },
-  "library.files.truncatedHint": { "zh-CN": "目录项较多，已按安全预算截断展示。", en: "List truncated to stay within the safety scan budget." },
+  "library.files.truncatedHint": { "zh-CN": "当前目录文件较多，仅展示部分内容，可在访达中查看全部。", en: "This folder has many items, so only some are shown. Open it in Finder to see everything." },
   "library.files.badgeCloned": { "zh-CN": "克隆", en: "Cloned" },
   "library.files.badgeProtected": { "zh-CN": "受保护", en: "Protected" },
   "library.files.badgeSymlink": { "zh-CN": "软链", en: "Symlink" },

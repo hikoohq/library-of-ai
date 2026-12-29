@@ -125,7 +125,7 @@ export class WorkspaceFiles {
     const shallow = input.shallow === true && input.onlyChanged !== true;
     const scanPath = input.onlyChanged ? '' : relativePath;
     const { nodes, rootNode, deadline } = shallow ? await scanWorkspaceShallow(scope, target) : await scanWorkspaceTree(scope, scanPath);
-    const truncated = rootNode.incomplete || performance.now() >= deadline || undefined;
+    const truncated = (input.onlyChanged ? rootNode.incomplete : rootNode.directIncomplete) || undefined;
     const direct = [...nodes.values()].filter(node => node.relativePath && node.relativePath !== relativePath &&
       posix.dirname(node.relativePath) === (relativePath || '.') && !node.protected &&
       (node.info.isFile() || node.info.isDirectory() || node.info.isSymbolicLink()));

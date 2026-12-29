@@ -2000,7 +2000,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
               <div className="library-files-tree-list">{renderTreeRows("", 0)}</div>
               {rootData?.truncated && (
                 <div className="library-files-truncated sp-meta">
-                  {t("library.files.truncatedHint", "目录项较多，已按安全预算截断展示。")}
+                  {t("library.files.truncatedHint", "当前目录文件较多，仅展示部分内容，可在访达中查看全部。")}
                 </div>
               )}
             </>
