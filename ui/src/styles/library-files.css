@@ -406,6 +406,47 @@
   margin-top: 1px;
 }
 
+.library-file-row.is-changed-row {
+  align-items: flex-start;
+  padding-block: 4px;
+}
+
+.library-file-row.is-changed-row .library-file-check {
+  margin-top: 2px;
+}
+
+.library-file-row.is-changed-row .library-file-main {
+  align-items: flex-start;
+}
+
+.library-file-row.is-changed-row .library-file-icon {
+  margin-top: 2px;
+}
+
+.library-file-row.is-changed-row .library-file-label {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.library-file-changed-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.library-file-row.is-changed-row .library-file-dir {
+  width: 100%;
+}
+
+.library-file-row.is-changed-row .library-file-size,
+.library-file-row.is-changed-row .library-file-row-actions {
+  margin-top: 2px;
+}
+
 .library-files-render-capped {
   padding-left: calc(28px + var(--file-depth, 0) * 14px);
   font-size: var(--sp-text-data-tiny);
@@ -1269,12 +1310,13 @@
 
 .library-confirm-risk-lead,
 .library-confirm-paths p {
+  display: block;
   margin: 0;
 }
 
 .library-confirm-path-list {
   margin: 0;
-  padding-left: 18px;
+  padding-left: 12px;
   display: grid;
   gap: 4px;
   font-size: var(--sp-text-data-tiny);

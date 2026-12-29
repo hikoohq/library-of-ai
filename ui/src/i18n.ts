@@ -901,6 +901,14 @@ const LIBRARY_MESSAGES: MessageBundle = {
     "zh-CN": "已展示前 {shown} 项，另有 {omitted} 项未显示（可在文件管理器中查看全部）",
     en: "Showing first {shown} items; {omitted} more not shown (open in File Manager to view all)",
   },
+  "library.files.renderCappedTruncatedFinder": {
+    "zh-CN": "已展示前 {shown} 项，目录项过多，其余未显示（可在访达中查看全部）",
+    en: "Showing first {shown} items; folder has too many items to list all (open in Finder to view all)",
+  },
+  "library.files.renderCappedTruncatedFileManager": {
+    "zh-CN": "已展示前 {shown} 项，目录项过多，其余未显示（可在文件管理器中查看全部）",
+    en: "Showing first {shown} items; folder has too many items to list all (open in File Manager to view all)",
+  },
   "library.files.badgeCloned": { "zh-CN": "克隆", en: "Cloned" },
   "library.files.badgeExternalTarget": { "zh-CN": "外部目标", en: "External" },
   "library.files.sectionWorkspaceRoot": { "zh-CN": "本工作区", en: "Workspace" },

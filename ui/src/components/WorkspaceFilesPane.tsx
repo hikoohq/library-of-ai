@@ -1743,7 +1743,8 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
 
   const renderTreeRows = (parentPath: string, depth: number): ReactNode[] => {
     const list = dirEntries[parentPath] ?? [];
-    const { visible, omittedCount } = sliceRenderedDirEntries(list, MAX_RENDERED_DIR_ENTRIES);
+    const isTruncated = Boolean(dirMeta[parentPath]?.truncated);
+    const { visible, capNotice } = sliceRenderedDirEntries(list, MAX_RENDERED_DIR_ENTRIES, isTruncated);
     const nodes: ReactNode[] = [];
     for (const entry of visible) {
       const isDir = entry.kind === "dir";
@@ -1797,7 +1798,27 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         }
       }
     }
-    if (omittedCount > 0) {
+    if (capNotice.kind === "truncated") {
+      nodes.push(
+        <div
+          key={`${parentPath || "__root__"}:render-cap`}
+          className="library-file-row library-files-render-capped sp-meta"
+          style={{ "--file-depth": depth } as React.CSSProperties}
+        >
+          {isMac
+            ? t(
+                "library.files.renderCappedTruncatedFinder",
+                "已展示前 {shown} 项，目录项过多，其余未显示（可在访达中查看全部）",
+                { shown: capNotice.shown },
+              )
+            : t(
+                "library.files.renderCappedTruncatedFileManager",
+                "已展示前 {shown} 项，目录项过多，其余未显示（可在文件管理器中查看全部）",
+                { shown: capNotice.shown },
+              )}
+        </div>,
+      );
+    } else if (capNotice.kind === "exact") {
       nodes.push(
         <div
           key={`${parentPath || "__root__"}:render-cap`}
@@ -1808,12 +1829,12 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
             ? t(
                 "library.files.renderCappedFinder",
                 "已展示前 {shown} 项，另有 {omitted} 项未显示（可在访达中查看全部）",
-                { shown: visible.length, omitted: omittedCount },
+                { shown: capNotice.shown, omitted: capNotice.omitted },
               )
             : t(
                 "library.files.renderCappedFileManager",
                 "已展示前 {shown} 项，另有 {omitted} 项未显示（可在文件管理器中查看全部）",
-                { shown: visible.length, omitted: omittedCount },
+                { shown: capNotice.shown, omitted: capNotice.omitted },
               )}
         </div>,
       );
@@ -1996,7 +2017,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
           );
         } else {
           nodes.push(...renderTreeRows(ext.relativePath, 1));
-          if (dirMeta[ext.relativePath]?.truncated) {
+          if (dirMeta[ext.relativePath]?.truncated && childList.length <= MAX_RENDERED_DIR_ENTRIES) {
             nodes.push(
               <div
                 key={`${ext.relativePath}:truncated`}
@@ -2243,12 +2264,12 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                 title={repo.clonedFrom || repoPathInfo.fullPath}
               >
                 <svg className="icon" aria-hidden="true"><use href="#i-branch" /></svg>
+                <span className="sp-mono">{repoPathInfo.displayPath}</span>
                 {repoPathInfo.isExternal && (
                   <span className="library-file-tag library-file-tag--external">
                     {t("library.files.badgeExternalTarget", "外部目标")}
                   </span>
                 )}
-                <span className="sp-mono">{repoPathInfo.displayPath}</span>
                 {repo.branch && <span className="library-files-repo-branch sp-mono">{repo.branch}</span>}
                 {repo.dirtyCount > 0 && (
                   <span className="library-files-repo-warn">
@@ -2405,7 +2426,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                   {unavailableExternalRoots.flatMap((ext) => renderExternalRootRow(ext))}
                 </div>
               )}
-              {rootData?.truncated && (
+              {rootData?.truncated && rootEntries.length <= MAX_RENDERED_DIR_ENTRIES && (
                 <div className="library-files-truncated sp-meta">
                   {t("library.files.truncatedHint", "当前目录文件较多，仅展示部分内容，可在访达中查看全部。")}
                 </div>
@@ -2424,7 +2445,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
           ) : !hasExternalRoots ? (
             <>
               <div className="library-files-tree-list">{renderTreeRows("", 0)}</div>
-              {rootData?.truncated && (
+              {rootData?.truncated && rootEntries.length <= MAX_RENDERED_DIR_ENTRIES && (
                 <div className="library-files-truncated sp-meta">
                   {t("library.files.truncatedHint", "当前目录文件较多，仅展示部分内容，可在访达中查看全部。")}
                 </div>
@@ -2438,7 +2459,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                     <span>{t("library.files.sectionWorkspaceRoot", "本工作区")}</span>
                   </div>
                   {renderTreeRows("", 0)}
-                  {rootData?.truncated && (
+                  {rootData?.truncated && rootEntries.length <= MAX_RENDERED_DIR_ENTRIES && (
                     <div className="library-files-truncated library-files-truncated--nested sp-meta">
                       {t("library.files.truncatedHint", "当前目录文件较多，仅展示部分内容，可在访达中查看全部。")}
                     </div>

@@ -42,12 +42,27 @@ function stripExternalRootPrefix(relativePath: string): string {
   return idx < 0 ? "" : relativePath.slice(idx + 1);
 }
 
+export type DirRenderCapNotice =
+  | { kind: "none" }
+  | { kind: "exact"; shown: number; omitted: number }
+  | { kind: "truncated"; shown: number };
+
 export function sliceRenderedDirEntries<T>(
   entries: readonly T[],
   limit = MAX_RENDERED_DIR_ENTRIES,
-): { visible: readonly T[]; omittedCount: number } {
-  if (entries.length <= limit) return { visible: entries, omittedCount: 0 };
-  return { visible: entries.slice(0, limit), omittedCount: entries.length - limit };
+  truncated = false,
+): { visible: readonly T[]; omittedCount: number; capNotice: DirRenderCapNotice } {
+  if (entries.length <= limit) {
+    return { visible: entries, omittedCount: 0, capNotice: { kind: "none" } };
+  }
+  const omittedCount = entries.length - limit;
+  return {
+    visible: entries.slice(0, limit),
+    omittedCount,
+    capNotice: truncated
+      ? { kind: "truncated", shown: limit }
+      : { kind: "exact", shown: limit, omitted: omittedCount },
+  };
 }
 
 /**

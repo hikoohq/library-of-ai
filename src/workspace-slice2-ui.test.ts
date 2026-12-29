@@ -153,7 +153,15 @@ describe('library-of-ai slice-2 UI models (#84/#107/#113/#118/#132)', () => {
   it('external target rework helpers cap huge dir renders, prune oversized restores, and disambiguate confirm targets (F1/F2/F3/F4)', async () => {
     const mod = (await import(pathToFileURL(resolve(REPO_ROOT, 'ui/src/workspace-files-model.ts')).href)) as {
       MAX_RENDERED_DIR_ENTRIES: number;
-      sliceRenderedDirEntries: <T>(entries: readonly T[], limit?: number) => { visible: readonly T[]; omittedCount: number };
+      sliceRenderedDirEntries: <T>(
+        entries: readonly T[],
+        limit?: number,
+        truncated?: boolean,
+      ) => {
+        visible: readonly T[];
+        omittedCount: number;
+        capNotice: { kind: string; shown?: number; omitted?: number };
+      };
       pruneOversizedExpandedDirs: (
         expanded: Readonly<Record<string, boolean>>,
         dirEntries: Readonly<Record<string, readonly unknown[]>>,
@@ -176,6 +184,11 @@ describe('library-of-ai slice-2 UI models (#84/#107/#113/#118/#132)', () => {
     const sliced = mod.sliceRenderedDirEntries(huge);
     assert.equal(sliced.visible.length, mod.MAX_RENDERED_DIR_ENTRIES);
     assert.equal(sliced.omittedCount, 42);
+    assert.deepEqual(sliced.capNotice, { kind: 'exact', shown: mod.MAX_RENDERED_DIR_ENTRIES, omitted: 42 });
+    assert.deepEqual(mod.sliceRenderedDirEntries(huge, mod.MAX_RENDERED_DIR_ENTRIES, true).capNotice, {
+      kind: 'truncated',
+      shown: mod.MAX_RENDERED_DIR_ENTRIES,
+    });
     assert.deepEqual(
       mod.pruneOversizedExpandedDirs(
         { 'x:1': true, 'x:1/node_modules': true, 'x:1/node_modules/pkg': true, docs: true },

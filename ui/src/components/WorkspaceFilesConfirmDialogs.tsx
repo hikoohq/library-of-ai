@@ -38,24 +38,24 @@ function renderConfirmPathList(
   hasExternalTargets = false,
 ) {
   return (
-    <ul className="library-confirm-path-list sp-mono">
+    <span className="library-confirm-path-list sp-mono" role="list">
       {paths.slice(0, 8).map((p) => {
         const isDir = findEntryByPath(p, selectionCtx)?.kind === "dir";
         const target = describeTarget ? describeTarget(p) : { isExternal: false, primaryPath: p };
         const label = isDir ? `${target.primaryPath}/` : target.primaryPath;
         const fullLabel = target.fullPath ? (isDir ? `${target.fullPath}/` : target.fullPath) : undefined;
         return (
-          <li key={p} className="library-confirm-path-item">
+          <span key={p} className="library-confirm-path-item" role="listitem">
             <span className="library-confirm-path-main">
               {renderSourceTag(target.isExternal, hasExternalTargets)}
               <span>{label}</span>
             </span>
             {fullLabel && <span className="library-confirm-path-full">{fullLabel}</span>}
-          </li>
+          </span>
         );
       })}
-      {paths.length > 8 && <li>+{paths.length - 8} …</li>}
-    </ul>
+      {paths.length > 8 && <span role="listitem">+{paths.length - 8} …</span>}
+    </span>
   );
 }
 
@@ -113,29 +113,29 @@ export function WorkspaceFilesConfirmDialogs({
         }
         text={
           pendingTrash?.dirtyConfirm ? (
-            <div className="library-confirm-risk-box">
-              <p className="library-confirm-risk-lead">
+            <span className="library-confirm-risk-box">
+              <span className="library-confirm-risk-lead">
                 {t(
                   "library.files.dirtyTrashLead",
                   "以下 Git 仓库存在尚未保存或推送到远端的内容，仍要移入系统废纸篓吗？",
                 )}
-              </p>
-              <ul className="library-confirm-risk-list">
+              </span>
+              <span className="library-confirm-risk-list" role="list">
                 {pendingTrash.dirtyConfirm.dirtyRepos.map((repo) => {
                   const target = describeTarget
                     ? describeTarget(repo.relativePath)
                     : { isExternal: false, primaryPath: repo.relativePath };
                   return (
-                    <li key={repo.relativePath} className="library-confirm-risk-item">
-                      <div className="library-confirm-risk-repo">
+                    <span key={repo.relativePath} className="library-confirm-risk-item" role="listitem">
+                      <span className="library-confirm-risk-repo">
                         {renderSourceTag(target.isExternal, hasExternalTargets)}
                         <span className="sp-mono">{target.primaryPath}</span>
                         {repo.branch && <span className="library-confirm-risk-branch sp-mono">{repo.branch}</span>}
-                      </div>
+                      </span>
                       {target.fullPath && (
-                        <div className="library-confirm-path-full sp-mono">{target.fullPath}</div>
+                        <span className="library-confirm-path-full sp-mono">{target.fullPath}</span>
                       )}
-                      <div className="library-confirm-risk-stats">
+                      <span className="library-confirm-risk-stats">
                         {repo.dirtyCount > 0 && (
                           <span>
                             {t("library.cleanup.riskDirtyDetail", "{dirty} 处未提交改动", {
@@ -160,25 +160,27 @@ export function WorkspaceFilesConfirmDialogs({
                             <span>{t("library.cleanup.riskNoUpstream", "未关联远程 upstream 分支")}</span>
                           )
                         )}
-                      </div>
+                      </span>
                       {repo.sampleFiles && repo.sampleFiles.length > 0 && (
-                        <div className="library-confirm-risk-samples sp-mono">
+                        <span className="library-confirm-risk-samples sp-mono">
                           {repo.sampleFiles.slice(0, 5).join(", ")}
-                        </div>
+                        </span>
                       )}
-                    </li>
+                    </span>
                   );
                 })}
-              </ul>
+              </span>
               {pendingTrash.paths.length > 0 &&
                 renderConfirmPathList(pendingTrash.paths, selectionCtx, describeTarget, hasExternalTargets)}
-            </div>
+            </span>
           ) : (
-            <div className="library-confirm-paths">
-              <p>{t("library.files.trashConfirmBody", "所选内容将安全移入系统废纸篓，必要时可在系统废纸篓中恢复。")}</p>
+            <span className="library-confirm-paths">
+              <span className="library-confirm-risk-lead">
+                {t("library.files.trashConfirmBody", "所选内容将安全移入系统废纸篓，必要时可在系统废纸篓中恢复。")}
+              </span>
               {pendingTrash &&
                 renderConfirmPathList(pendingTrash.paths, selectionCtx, describeTarget, hasExternalTargets)}
-            </div>
+            </span>
           )
         }
         confirmLabel={

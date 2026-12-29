@@ -150,7 +150,7 @@ export const WorkspaceFileRow = memo(function WorkspaceFileRow({
       aria-expanded={isDir ? isExpanded : undefined}
       aria-selected={batchMode ? checked : isActive}
       data-file-path={entry.relativePath}
-      className={buildFileEntryRowClassName({
+      className={`${buildFileEntryRowClassName({
         batchMode,
         isActive,
         checked,
@@ -159,7 +159,7 @@ export const WorkspaceFileRow = memo(function WorkspaceFileRow({
         hidden: entry.hidden,
         protectedEntry: entry.protected,
         isDeleted,
-      })}
+      })}${onlyChanged ? " is-changed-row" : ""}`}
       style={{ "--file-depth": depth } as CSSProperties}
     >
       {batchMode && (
@@ -180,13 +180,15 @@ export const WorkspaceFileRow = memo(function WorkspaceFileRow({
         onClick={() => actions.current?.select(entry)}
         title={resolvedFullPath}
       >
-        <span className={`library-file-chevron-slot${isDir && !onlyChanged ? "" : " is-spacer"}`} aria-hidden="true">
-          {isDir && !onlyChanged && (
-            <svg className={`library-file-chevron${isExpanded ? " is-open" : ""}`}>
-              <use href="#i-chevron-right" />
-            </svg>
-          )}
-        </span>
+        {!onlyChanged && (
+          <span className={`library-file-chevron-slot${isDir ? "" : " is-spacer"}`} aria-hidden="true">
+            {isDir && (
+              <svg className={`library-file-chevron${isExpanded ? " is-open" : ""}`}>
+                <use href="#i-chevron-right" />
+              </svg>
+            )}
+          </span>
+        )}
 
         <span className="library-file-icon" aria-hidden="true">
           <svg className="icon">
@@ -195,67 +197,107 @@ export const WorkspaceFileRow = memo(function WorkspaceFileRow({
         </span>
 
         <span className="library-file-label">
-          <span className="library-file-name-wrap">
-            <span className="library-file-name">{fileName}</span>
-            {onlyChanged && dirPath && (
-              <span className="library-file-dir sp-mono" title={dirPath}>
-                {dirPath}
-              </span>
-            )}
-          </span>
-          {hasBadges && (
-            <span className="library-file-badges">
-              {onlyChanged && isExternal && (
-                <span className="library-file-tag library-file-tag--external">
-                  {t("library.files.badgeExternalTarget", "外部目标")}
-                </span>
-              )}
-              {entry.isCloned && (
-                <span className="library-file-tag library-file-tag--cloned">
-                  {t("library.files.badgeCloned", "克隆")}
-                </span>
-              )}
-              {entry.protected && (
-                <span className="library-file-tag library-file-tag--protected">
-                  {t("library.files.badgeProtected", "受保护")}
-                </span>
-              )}
-              {entry.kind === "symlink" && (
-                <span className="library-file-tag">
-                  {t("library.files.badgeSymlink", "软链")}
-                </span>
-              )}
-              {entry.gitStatus && (
-                <span title={gitTipSpec ? t(gitTipSpec[0], gitTipSpec[1]) : undefined}>
-                  <StatusBadge tone={gitStatusTone(entry.gitStatus)}>
-                    {entry.gitStatus === "dirty"
-                      ? entry.dirtyCount
-                        ? t("library.files.badgeDirtyCount", "{count} 处改动", { count: entry.dirtyCount })
-                        : "M"
-                      : entry.gitStatus}
-                  </StatusBadge>
-                </span>
-              )}
-              {onlyChanged && entry.changeReason === "recent" && !entry.gitStatus && (
-                <span className="library-file-tag">{t("library.files.badgeRecent", "最近")}</span>
-              )}
-              {repoInfo && repoInfo.unpushedCount > 0 && (
-                <span className="library-file-tag library-file-tag--warn">
-                  {t("library.files.repoUnpushed", "{count} 未推", { count: repoInfo.unpushedCount })}
-                </span>
-              )}
-              {repoInfo && repoInfo.gitStatusUnknown ? (
-                <span className="library-file-tag library-file-tag--warn">
-                  {t("library.files.repoGitUnknown", "Git 状态未知")}
-                </span>
-              ) : (
-                repoInfo && !repoInfo.hasUpstream && (
-                  <span className="library-file-tag library-file-tag--warn">
-                    {t("library.files.repoNoUpstream", "无远端跟踪")}
+          {onlyChanged ? (
+            <>
+              <span className="library-file-changed-head">
+                <span className="library-file-name">{fileName}</span>
+                {hasBadges && (
+                  <span className="library-file-badges">
+                    {isExternal && (
+                      <span className="library-file-tag library-file-tag--external">
+                        {t("library.files.badgeExternalTarget", "外部目标")}
+                      </span>
+                    )}
+                    {entry.isCloned && (
+                      <span className="library-file-tag library-file-tag--cloned">
+                        {t("library.files.badgeCloned", "克隆")}
+                      </span>
+                    )}
+                    {entry.protected && (
+                      <span className="library-file-tag library-file-tag--protected">
+                        {t("library.files.badgeProtected", "受保护")}
+                      </span>
+                    )}
+                    {entry.kind === "symlink" && (
+                      <span className="library-file-tag">
+                        {t("library.files.badgeSymlink", "软链")}
+                      </span>
+                    )}
+                    {entry.gitStatus && (
+                      <span title={gitTipSpec ? t(gitTipSpec[0], gitTipSpec[1]) : undefined}>
+                        <StatusBadge tone={gitStatusTone(entry.gitStatus)}>
+                          {entry.gitStatus === "dirty"
+                            ? entry.dirtyCount
+                              ? t("library.files.badgeDirtyCount", "{count} 处改动", { count: entry.dirtyCount })
+                              : "M"
+                            : entry.gitStatus}
+                        </StatusBadge>
+                      </span>
+                    )}
+                    {entry.changeReason === "recent" && !entry.gitStatus && (
+                      <span className="library-file-tag">{t("library.files.badgeRecent", "最近")}</span>
+                    )}
                   </span>
-                )
+                )}
+              </span>
+              {dirPath && (
+                <span className="library-file-dir sp-mono" title={dirPath}>
+                  {dirPath}
+                </span>
               )}
-            </span>
+            </>
+          ) : (
+            <>
+              <span className="library-file-name-wrap">
+                <span className="library-file-name">{fileName}</span>
+              </span>
+              {hasBadges && (
+                <span className="library-file-badges">
+                  {entry.isCloned && (
+                    <span className="library-file-tag library-file-tag--cloned">
+                      {t("library.files.badgeCloned", "克隆")}
+                    </span>
+                  )}
+                  {entry.protected && (
+                    <span className="library-file-tag library-file-tag--protected">
+                      {t("library.files.badgeProtected", "受保护")}
+                    </span>
+                  )}
+                  {entry.kind === "symlink" && (
+                    <span className="library-file-tag">
+                      {t("library.files.badgeSymlink", "软链")}
+                    </span>
+                  )}
+                  {entry.gitStatus && (
+                    <span title={gitTipSpec ? t(gitTipSpec[0], gitTipSpec[1]) : undefined}>
+                      <StatusBadge tone={gitStatusTone(entry.gitStatus)}>
+                        {entry.gitStatus === "dirty"
+                          ? entry.dirtyCount
+                            ? t("library.files.badgeDirtyCount", "{count} 处改动", { count: entry.dirtyCount })
+                            : "M"
+                          : entry.gitStatus}
+                      </StatusBadge>
+                    </span>
+                  )}
+                  {repoInfo && repoInfo.unpushedCount > 0 && (
+                    <span className="library-file-tag library-file-tag--warn">
+                      {t("library.files.repoUnpushed", "{count} 未推", { count: repoInfo.unpushedCount })}
+                    </span>
+                  )}
+                  {repoInfo && repoInfo.gitStatusUnknown ? (
+                    <span className="library-file-tag library-file-tag--warn">
+                      {t("library.files.repoGitUnknown", "Git 状态未知")}
+                    </span>
+                  ) : (
+                    repoInfo && !repoInfo.hasUpstream && (
+                      <span className="library-file-tag library-file-tag--warn">
+                        {t("library.files.repoNoUpstream", "无远端跟踪")}
+                      </span>
+                    )
+                  )}
+                </span>
+              )}
+            </>
           )}
         </span>
       </button>
