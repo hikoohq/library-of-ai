@@ -106,4 +106,28 @@ describe('library-of-ai file editing and export selection', () => {
       { value: 'repo-b', label: 'repo-b · …/ws/repo-b' },
     );
   });
+
+  it('W19 F5: preserves selectable cleanup item ids across re-inspect', async () => {
+    const modUrl = pathToFileURL(resolve(REPO_ROOT, 'ui/src/library-validation.ts')).href;
+    const mod = (await import(modUrl)) as {
+      preserveSelectableCleanupIds: (
+        prevCheckedIds: ReadonlySet<string>,
+        categories: readonly { readonly items: readonly { readonly id: string; readonly selectable: boolean }[] }[],
+      ) => Set<string>;
+    };
+
+    assert.deepEqual(
+      [
+        ...mod.preserveSelectableCleanupIds(new Set(['.hikoo', 'blocked-item']), [
+          {
+            items: [
+              { id: '.hikoo', selectable: true },
+              { id: 'blocked-item', selectable: false },
+            ],
+          },
+        ]),
+      ],
+      ['.hikoo'],
+    );
+  });
 });

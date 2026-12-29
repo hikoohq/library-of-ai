@@ -252,6 +252,24 @@ export function planUnregisterWithEditorGuard(input: {
   };
 }
 
+/** Preserves user-checked cleanup item IDs that remain selectable in a refreshed inspect snapshot. */
+export function preserveSelectableCleanupIds(
+  prevCheckedIds: ReadonlySet<string>,
+  categories: readonly { readonly items: readonly { readonly id: string; readonly selectable: boolean }[] }[],
+): Set<string> {
+  const selectable = new Set<string>();
+  for (const cat of categories) {
+    for (const item of cat.items) {
+      if (item.selectable) selectable.add(item.id);
+    }
+  }
+  const next = new Set<string>();
+  for (const id of prevCheckedIds) {
+    if (selectable.has(id)) next.add(id);
+  }
+  return next;
+}
+
 export interface GitDrawerRepoSelection {
   repoId: string;
   targetInvalid: boolean;

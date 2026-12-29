@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActionableErrorNotice,
   Button,
@@ -13,6 +13,7 @@ import {
   useUiLocale,
 } from "@hikoo-core/ai-weaver-ui/react";
 import { t } from "../i18n.js";
+import { preserveSelectableCleanupIds } from "../library-validation.js";
 import { filterNamedCleanupAffectedRepos } from "../workspace-relay-summary.js";
 import {
   computeEffectiveCleanupSelection,
@@ -50,6 +51,10 @@ export interface WorkspaceCleanupPanelProps {
   onAfterCleanup: () => void;
   onBeforeArchiveCleanup?: (workspaceId: string) => void;
   onArchiveCleanupAborted?: (workspaceId: string) => void;
+  onGuardArchiveCleanup?: (
+    proceed: () => void,
+    onPreparePreserveChecked: (preserve: boolean) => void,
+  ) => void;
   onCleaned: (receipt?: { workspaceName: string; res: WorkspaceCleanupExecuteResponse }) => void;
   onUnregister: (workspace: { id: string; name: string; rootMissing?: boolean }) => void;
   onStatus?: (text: string, isError?: boolean) => void;
@@ -234,6 +239,7 @@ export const WorkspaceCleanupPanel = memo(function WorkspaceCleanupPanel({
   onAfterCleanup,
   onBeforeArchiveCleanup,
   onArchiveCleanupAborted,
+  onGuardArchiveCleanup,
   onCleaned,
   onUnregister,
   onStatus,
@@ -248,18 +254,29 @@ export const WorkspaceCleanupPanel = memo(function WorkspaceCleanupPanel({
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [archiveAck, setArchiveAck] = useState(false);
   const [executing, setExecuting] = useState(false);
+  const preserveCheckedRef = useRef<Set<string> | null>(null);
 
   useEffect(() => {
     setDetailsOpen(false);
     setConfirmOpen(false);
     setArchiveAck(false);
     setExecuting(false);
+    preserveCheckedRef.current = null;
   }, [detail.id]);
 
   // Initialize default checks & expanded categories whenever a new inspect snapshot arrives
   useEffect(() => {
     if (!inspect) {
+      preserveCheckedRef.current = null;
       setCheckedIds(new Set());
+      return;
+    }
+    const preserved = preserveCheckedRef.current;
+    preserveCheckedRef.current = null;
+    if (preserved) {
+      const nextChecked = preserveSelectableCleanupIds(preserved, inspect.categories);
+      setCheckedIds(nextChecked);
+      if (nextChecked.size === 0) setConfirmOpen(false);
       return;
     }
     const defaults = new Set<string>();
@@ -325,8 +342,17 @@ export const WorkspaceCleanupPanel = memo(function WorkspaceCleanupPanel({
 
   const openExecuteConfirm = () => {
     if (selection.effectiveIds.length === 0 || executing) return;
-    setArchiveAck(false);
-    setConfirmOpen(true);
+    const openDialog = () => {
+      setArchiveAck(false);
+      setConfirmOpen(true);
+    };
+    if (selection.includesChatArchive && onGuardArchiveCleanup) {
+      onGuardArchiveCleanup(openDialog, (preserve) => {
+        preserveCheckedRef.current = preserve ? new Set(checkedIds) : null;
+      });
+      return;
+    }
+    openDialog();
   };
 
   const closeConfirmDialog = () => {

@@ -438,6 +438,18 @@ const LIBRARY_MESSAGES: MessageBundle = {
     "zh-CN": "文件「{name}」存在未保存的编辑内容，但当前根目录无法访问，无法写回磁盘。你可以取消并保留草稿，或明确放弃修改后继续。",
     en: "\"{name}\" has unsaved edits, but the workspace folder is unavailable so it cannot be saved to disk. Cancel to keep your draft, or discard to continue.",
   },
+  "library.cleanup.dirtyFileText": {
+    "zh-CN": "文件「{name}」存在未保存的编辑内容。清理聊天归档（.hikoo/）会取消本工作区登记并关闭编辑器；请先保存至磁盘，或明确放弃修改后再继续。",
+    en: "\"{name}\" has unsaved edits. Cleaning the chat archive (.hikoo/) will unregister this workspace and close the editor; save to disk first or explicitly discard before continuing.",
+  },
+  "library.cleanup.dirtyConfigText": {
+    "zh-CN": "当前工作区配置存在未保存的修改。清理聊天归档（.hikoo/）会取消本工作区登记并关闭配置页；请先保存，或明确放弃修改后再继续。",
+    en: "This workspace has unsaved configuration changes. Cleaning the chat archive (.hikoo/) will unregister this workspace and close this page; save first or explicitly discard before continuing.",
+  },
+  "library.cleanup.dirtyBothText": {
+    "zh-CN": "当前工作区配置与文件「{name}」均存在未保存的修改。清理聊天归档（.hikoo/）会取消本工作区登记并关闭详情；请先保存，或明确放弃修改后再继续。",
+    en: "This workspace has unsaved configuration changes and unsaved edits in \"{name}\". Cleaning the chat archive (.hikoo/) will unregister this workspace and close details; save first or explicitly discard before continuing.",
+  },
   "library.unregister.saveAndContinue": { "zh-CN": "保存并继续", en: "Save & Continue" },
   "library.unregister.discardAndContinue": { "zh-CN": "放弃修改并继续", en: "Discard & Continue" },
 
