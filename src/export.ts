@@ -123,7 +123,7 @@ export async function exportWorkspace(
     }
     if (info.isDirectory()) {
       if (parents.includes(path)) { skipped.push(normLocal); return; }
-      selectedDirectories.add(relative(root, entry));
+      if (entry !== root) selectedDirectories.add(relative(root, entry));
       for (const child of await readdir(path)) await visit(join(local, child), [...parents, path]);
     } else if (info.isFile() && basename(path) === '.git' && await linkedWorktreeInfo(dirname(path))) {
       skipped.push(normLocal);
@@ -131,13 +131,9 @@ export async function exportWorkspace(
     else skipped.push(normLocal); // sockets, pipes and devices are not workspace content
   }
   for (const selection of selections) await visit(selection, []);
-  const linkedDirectories = new Set<string>();
-  for (const { link } of files.values()) {
-    if (link?.type === 'dir' && link.target && selectedDirectories.has(link.target)) linkedDirectories.add(link.target);
-  }
   const conflicts = new Set<string>();
-  for (const local of [...files.keys(), ...linkedDirectories]) {
-    const conflict = await exportConflict(target, local, linkedDirectories.has(local));
+  for (const local of [...files.keys(), ...selectedDirectories]) {
+    const conflict = await exportConflict(target, local, selectedDirectories.has(local));
     if (conflict !== undefined) conflicts.add(conflict);
   }
   if (conflicts.size) {
@@ -147,7 +143,7 @@ export async function exportWorkspace(
   }
   await mkdir(target, { recursive: true });
   if (await realpath(target) !== target) throw failedPrecondition('Export destination escapes target directory.', { path: target });
-  for (const local of linkedDirectories) await ensureExportDirectory(target, local);
+  for (const local of selectedDirectories) await ensureExportDirectory(target, local);
   for (const [local, { source, link }] of files) {
     const parent = await ensureExportDirectory(target, dirname(local));
     const entry = join(parent, basename(local));

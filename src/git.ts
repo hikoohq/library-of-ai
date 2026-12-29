@@ -149,19 +149,16 @@ export async function hasLinkedWorktree(root: string, memberId: string, repoId: 
   return await hasGitMarker(path) && (await linkedWorktreeInfo(path)) !== undefined;
 }
 
-type WorktreeScanOptions = { includeUntracked?: boolean };
-
-export async function inspectLinkedWorktree(path: string, memberId: string, repoId: string,
-  { includeUntracked = true }: WorktreeScanOptions = {}): Promise<Worktree | undefined> {
+export async function inspectLinkedWorktree(path: string, memberId: string, repoId: string): Promise<Worktree | undefined> {
   if (!await hasGitMarker(path)) return;
   const info = await linkedWorktreeInfo(path, true);
   if (!info) return;
   return { memberId, repoId, path, ...info,
     ...(memberId.startsWith(SUBAGENT_WORKTREE_PREFIX) && { origin: 'subagent' }),
-    changes: changedFiles(await git(path, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', includeUntracked ? '--untracked-files=all' : '-uno'])) };
+    changes: changedFiles(await git(path, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '--untracked-files=all'])) };
 }
 
-export async function listWorktrees(root: string, { includeUntracked = false }: WorktreeScanOptions = {}): Promise<Worktree[]> {
+export async function listWorktrees(root: string, { strict = false } = {}): Promise<Worktree[]> {
   // Finder's .DS_Store, notes and plain clones can sit here: only linked worktrees are listed and removed.
   const paths = await scanWorktreePaths(root);
   const result = new Array<Worktree | undefined>(paths.length);
@@ -171,10 +168,10 @@ export async function listWorktrees(root: string, { includeUntracked = false }: 
       const index = next++;
       const { path, memberId, repoId } = paths[index];
       try {
-        result[index] = await inspectLinkedWorktree(path, memberId, repoId, { includeUntracked });
+        result[index] = await inspectLinkedWorktree(path, memberId, repoId);
       } catch (error) {
         // Cleanup and unregister require a definitive result from the full scan.
-        if (includeUntracked || (isVortexError(error) && error.details?.code === 'GIT_NOT_INSTALLED')) {
+        if (strict || (isVortexError(error) && error.details?.code === 'GIT_NOT_INSTALLED')) {
           next = paths.length;
           throw error;
         }
