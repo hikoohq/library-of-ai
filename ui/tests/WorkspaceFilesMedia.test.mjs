@@ -1,3 +1,4 @@
+import { getReactProps, installFakeDom } from "@hikoo-core/ai-weaver-ui/testing/dom";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { describe, it } from "node:test";
@@ -69,189 +70,16 @@ describe("WorkspaceFilesPane local media preview & safe default-app open", () =>
     assert.match(errorText({ code: "FORBIDDEN", details: { code: "UNSAFE_OPEN_BLOCKED" } }), /安全保护.*AP-1159/);
     assert.match(errorText({ code: "NOT_SUPPORTED", details: { code: "OPEN_PATH_UNAVAILABLE" } }), /系统默认应用.*AP-1148/);
 
-    class MiniNode {
-      parentNode = null;
-      childNodes = [];
-      constructor(nodeType, nodeName, ownerDocument, text = "") {
-        this.nodeType = nodeType;
-        this.nodeName = nodeName;
-        this.ownerDocument = ownerDocument;
-        this._t = text;
-      }
-      get firstChild() { return this.childNodes[0] ?? null; }
-      get lastChild() { return this.childNodes[this.childNodes.length - 1] ?? null; }
-      get nextSibling() {
-        if (!this.parentNode) return null;
-        const i = this.parentNode.childNodes.indexOf(this);
-        return i >= 0 ? (this.parentNode.childNodes[i + 1] ?? null) : null;
-      }
-      get nodeValue() { return this._t; }
-      set nodeValue(v) { this._t = String(v ?? ""); }
-      get textContent() {
-        return this.nodeType === 3 || this.nodeType === 8 ? this._t : this.childNodes.map((c) => c.textContent).join("");
-      }
-      set textContent(v) {
-        if (this.nodeType === 3 || this.nodeType === 8) { this._t = String(v ?? ""); return; }
-        for (const c of this.childNodes) c.parentNode = null;
-        this.childNodes = [];
-        if (v) this.appendChild(new MiniNode(3, "#text", this.ownerDocument, String(v)));
-      }
-      appendChild(c) {
-        if (c.nodeType === 11) {
-          for (const child of [...c.childNodes]) this.appendChild(child);
-          return c;
-        }
-        if (c.parentNode) c.parentNode.removeChild(c);
-        c.parentNode = this;
-        this.childNodes.push(c);
-        return c;
-      }
-      replaceChildren(...nodes) {
-        for (const child of [...this.childNodes]) this.removeChild(child);
-        for (const node of nodes) {
-          this.appendChild(typeof node === "string" ? new MiniNode(3, "#text", this.ownerDocument, node) : node);
-        }
-      }
-      insertBefore(c, ref) {
-        if (!ref) return this.appendChild(c);
-        if (c.parentNode) c.parentNode.removeChild(c);
-        const i = this.childNodes.indexOf(ref);
-        c.parentNode = this;
-        if (i < 0) this.childNodes.push(c);
-        else this.childNodes.splice(i, 0, c);
-        return c;
-      }
-      removeChild(c) {
-        const i = this.childNodes.indexOf(c);
-        if (i >= 0) this.childNodes.splice(i, 1);
-        c.parentNode = null;
-        return c;
-      }
-      contains(other) {
-        let cur = other;
-        while (cur) { if (cur === this) return true; cur = cur.parentNode; }
-        return false;
-      }
-    }
+    const { doc, window: win, container, restore } = installFakeDom();
+    win.location = { href: "http://localhost/", pathname: "/", search: "", hash: "" };
 
-    class MiniEl extends MiniNode {
-      constructor(tag, doc, ns = "http://www.w3.org/1999/xhtml") {
-        super(1, tag.toUpperCase(), doc);
-        this.tagName = tag.toUpperCase();
-        this.namespaceURI = ns;
-        this.attrs = new Map();
-        this.dataset = {};
-        this.style = { setProperty() {}, removeProperty() {}, getPropertyValue() { return ""; } };
-        this.disabled = false;
-        this.src = "";
-        this.value = "";
-      }
-      get className() { return this.attrs.get("class") ?? ""; }
-      set className(v) { this.attrs.set("class", String(v)); }
-      get children() { return this.childNodes.filter((c) => c instanceof MiniEl); }
-      setAttribute(k, v) {
-        const s = String(v);
-        this.attrs.set(k, s);
-        if (k === "disabled") this.disabled = true;
-        if (k === "src") this.src = s;
-      }
-      removeAttribute(k) {
-        this.attrs.delete(k);
-        if (k === "disabled") this.disabled = false;
-        if (k === "src") this.src = "";
-      }
-      getAttribute(k) { return this.attrs.get(k) ?? null; }
-      hasAttribute(k) { return this.attrs.has(k); }
-      addEventListener() {}
-      removeEventListener() {}
-      focus() {}
-      blur() {}
-      querySelector() { return null; }
-      querySelectorAll() { return []; }
-      findAll(pred) {
-        const out = [];
-        const walk = (n) => {
-          for (const c of n.childNodes) {
-            if (c instanceof MiniEl) {
-              if (pred(c)) out.push(c);
-              walk(c);
-            }
-          }
-        };
-        walk(this);
-        return out;
-      }
-    }
-
-    class MiniDoc extends MiniNode {
-      constructor() {
-        super(9, "#document", null);
-        this.documentElement = new MiniEl("html", this);
-        this.body = new MiniEl("body", this);
-        this.documentElement.appendChild(this.body);
-        this.appendChild(this.documentElement);
-        this.activeElement = this.body;
-        this.defaultView = null;
-      }
-      createElement(t) { return new MiniEl(t, this); }
-      createElementNS(ns, t) { return new MiniEl(t, this, ns); }
-      createTextNode(t) { return new MiniNode(3, "#text", this, String(t)); }
-      createComment(t) { return new MiniNode(8, "#comment", this, String(t)); }
-      createDocumentFragment() { return new MiniNode(11, "#document-fragment", this); }
-      addEventListener() {}
-      removeEventListener() {}
-      querySelectorAll() { return []; }
-    }
-
-    const g = globalThis;
-    const keys = [
-      "window", "document", "Node", "Element", "HTMLElement",
-      "HTMLIFrameElement", "SVGElement", "IS_REACT_ACT_ENVIRONMENT",
-    ];
-    const saved = new Map();
-    for (const k of keys) if (k in g) saved.set(k, g[k]);
-
-    class FakeIFrame extends MiniEl {}
-    const doc = new MiniDoc();
-    const win = {
-      document: doc,
-      Node: MiniNode,
-      Element: MiniEl,
-      HTMLElement: MiniEl,
-      HTMLIFrameElement: FakeIFrame,
-      SVGElement: MiniEl,
-      addEventListener() {},
-      removeEventListener() {},
-      setTimeout,
-      clearTimeout,
-      requestAnimationFrame: (cb) => setTimeout(cb, 0),
-      cancelAnimationFrame: (id) => clearTimeout(id),
-      innerWidth: 1280,
-      innerHeight: 800,
-      location: { href: "http://localhost/", pathname: "/", search: "", hash: "" },
-    };
-    doc.defaultView = win;
-    g.window = win;
-    g.document = doc;
-    g.Node = MiniNode;
-    g.Element = MiniEl;
-    g.HTMLElement = MiniEl;
-    g.HTMLIFrameElement = FakeIFrame;
-    g.SVGElement = MiniEl;
-    g.IS_REACT_ACT_ENVIRONMENT = true;
-
-    const getProps = (el) => {
-      const k = Object.keys(el).find((name) => name.startsWith("__reactProps$"));
-      return k ? el[k] ?? {} : {};
-    };
+    const getProps = (el) => getReactProps(el) ?? {};
     const trigger = (el, prop) => {
       const fn = getProps(el)[prop];
       if (typeof fn === "function") fn({ target: el, currentTarget: el, preventDefault() {}, stopPropagation() {} });
     };
     const flush = async () => { for (let i = 0; i < 8; i += 1) await Promise.resolve(); };
 
-    const container = doc.createElement("div");
-    doc.body.appendChild(container);
     const root = createRoot(container);
 
     const detail = {
@@ -532,10 +360,7 @@ describe("WorkspaceFilesPane local media preview & safe default-app open", () =>
       await act(async () => {
         root.unmount();
       });
-      for (const k of keys) {
-        if (saved.has(k)) g[k] = saved.get(k);
-        else delete g[k];
-      }
+      restore();
       i18n.set(prevLocale);
     }
   });

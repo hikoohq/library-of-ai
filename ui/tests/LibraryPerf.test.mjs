@@ -1,3 +1,4 @@
+import { withFakeDom } from "@hikoo-core/ai-weaver-ui/testing/dom";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -315,20 +316,27 @@ async function loadWorkspaceFilesPaneHarness() {
   return import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
 }
 
+function withLibDom(fn, { syncRaf = false } = {}) {
+  return withFakeDom(async (env) => {
+    env.window.location = { hash: "", pathname: "/", search: "" };
+    env.window.history = { replaceState() {} };
+    env.document.hidden = false;
+    env.document.documentElement.lang = "zh-CN";
+    if (syncRaf) {
+      env.window.requestAnimationFrame = (cb) => { cb(); return 1; };
+      globalThis.requestAnimationFrame = env.window.requestAnimationFrame;
+    }
+    return fn(env);
+  });
+}
+
 describe("Items 6 & 8: library-of-ai WorkspaceFilesPane two-phase shallow loading and LibraryApp hidden hibernation", () => {
   it("Item 6: WorkspaceFilesPane loads root shallow first with calculating placeholder (never 0 B / >= 0 B), then upgrades async and discards stale Phase 2 on workspace switch", async () => {
     const mod = await loadWorkspaceFilesPaneHarness();
     mod.__reset();
 
-    const prevWindow = globalThis.window;
-    globalThis.window = {
-      setTimeout,
-      clearTimeout,
-      addEventListener() {},
-      removeEventListener() {},
-    };
-
-    try {
+    await withLibDom(async () => {
+      try {
       const ws1FullDeferred = createDeferred();
       const calls = [];
       mod.__setBridge({
@@ -431,8 +439,8 @@ describe("Items 6 & 8: library-of-ai WorkspaceFilesPane two-phase shallow loadin
       assert.doesNotMatch(ws2Text, /STALE_WS1_LEAK/);
     } finally {
       mod.__reset();
-      globalThis.window = prevWindow;
     }
+    });
   });
 
   it("Item 8: LibraryApp performs 0 RPCs on hidden opendata bursts and zero-dirty return, coalesces dirty return into 1 refresh, and uses listOnly for tag updates", async () => {
@@ -440,31 +448,8 @@ describe("Items 6 & 8: library-of-ai WorkspaceFilesPane two-phase shallow loadin
     mod.__reset();
     mod.__clearState();
 
-    const docListeners = new Map();
-    const prevWindow = globalThis.window;
-    const prevDocument = globalThis.document;
-    globalThis.window = {
-      location: { hash: "", pathname: "/", search: "" },
-      history: { replaceState() {} },
-      addEventListener() {},
-      removeEventListener() {},
-      setTimeout,
-      clearTimeout,
-    };
-    const fakeDocument = {
-      hidden: false,
-      documentElement: { lang: "zh-CN", dataset: {} },
-      addEventListener(type, fn) {
-        if (!docListeners.has(type)) docListeners.set(type, new Set());
-        docListeners.get(type).add(fn);
-      },
-      removeEventListener(type, fn) {
-        docListeners.get(type)?.delete(fn);
-      },
-    };
-    globalThis.document = fakeDocument;
-
-    try {
+    await withLibDom(async () => {
+      try {
       const calls = [];
       let tagVersion = 1;
       mod.__setBridge({
@@ -553,24 +538,16 @@ describe("Items 6 & 8: library-of-ai WorkspaceFilesPane two-phase shallow loadin
     } finally {
       mod.__reset();
       mod.__clearState();
-      globalThis.window = prevWindow;
-      globalThis.document = prevDocument;
     }
+    });
   });
 
   it("BULL/B-08 & BULL/B-09/BEAR/B-1: exits calculating state on Phase 2 failure while preserving Phase 1 entries, and enriches expanded subdirectories with Git markers & sizes via bounded Phase 2", async () => {
     const mod = await loadWorkspaceFilesPaneHarness();
     mod.__reset();
 
-    const prevWindow = globalThis.window;
-    globalThis.window = {
-      setTimeout,
-      clearTimeout,
-      addEventListener() {},
-      removeEventListener() {},
-    };
-
-    try {
+    await withLibDom(async () => {
+      try {
       const findTreeItem = (node, targetPath) => {
         node = drawn(node);
         if (!node || typeof node !== "object") return null;
@@ -718,8 +695,8 @@ describe("Items 6 & 8: library-of-ai WorkspaceFilesPane two-phase shallow loadin
       assert.match(fullSubText, /\bM\b/, "expanded subdir modified file must receive Git M marker");
     } finally {
       mod.__reset();
-      globalThis.window = prevWindow;
     }
+    });
   });
 
   it("BULL/B-10: consumes hidden-period dirty events and reconnects that arrived while initial workspaces.list was still in flight", async () => {
@@ -727,24 +704,8 @@ describe("Items 6 & 8: library-of-ai WorkspaceFilesPane two-phase shallow loadin
     mod.__reset();
     mod.__clearState();
 
-    const prevWindow = globalThis.window;
-    const prevDocument = globalThis.document;
-    globalThis.window = {
-      location: { hash: "", pathname: "/", search: "" },
-      history: { replaceState() {} },
-      addEventListener() {},
-      removeEventListener() {},
-      setTimeout,
-      clearTimeout,
-    };
-    globalThis.document = {
-      hidden: false,
-      documentElement: { lang: "zh-CN", dataset: {} },
-      addEventListener() {},
-      removeEventListener() {},
-    };
-
-    try {
+    await withLibDom(async () => {
+      try {
       const firstListDeferred = createDeferred();
       let listCalls = 0;
       mod.__setBridge({
@@ -812,9 +773,8 @@ describe("Items 6 & 8: library-of-ai WorkspaceFilesPane two-phase shallow loadin
     } finally {
       mod.__reset();
       mod.__clearState();
-      globalThis.window = prevWindow;
-      globalThis.document = prevDocument;
     }
+    });
   });
 
   it("#167 P0: clears stale fileData/editor on slow file switch to prevent cross-file overwrite, and guards reloadAll against stale/transient subdir failures so unsaved draft protection is never dropped", async () => {
@@ -822,13 +782,7 @@ describe("Items 6 & 8: library-of-ai WorkspaceFilesPane two-phase shallow loadin
     mod.__reset();
     mod.__clearToasts();
 
-    const prevWindow = globalThis.window;
-    globalThis.window = {
-      setTimeout,
-      clearTimeout,
-      addEventListener() {},
-      removeEventListener() {},
-    };
+    await withLibDom(async () => {
 
     const findNode = (node, pred) => {
       node = drawn(node);
@@ -1129,8 +1083,8 @@ describe("Items 6 & 8: library-of-ai WorkspaceFilesPane two-phase shallow loadin
     } finally {
       mod.__reset();
       mod.__clearToasts();
-      globalThis.window = prevWindow;
     }
+    });
   });
 
   it("#167 B01 & B08: preserves unsaved draft across same-ID transient rootMissing disconnect/recovery, blocks writes while disconnected or rebound, and does not falsely mark open file deleted when parent listing is truncated", async () => {
@@ -1138,21 +1092,7 @@ describe("Items 6 & 8: library-of-ai WorkspaceFilesPane two-phase shallow loadin
     mod.__reset();
     mod.__clearToasts();
 
-    const prevWindow = globalThis.window;
-    const keydownListeners = [];
-    globalThis.window = {
-      setTimeout,
-      clearTimeout,
-      addEventListener(type, fn) {
-        if (type === "keydown") keydownListeners.push(fn);
-      },
-      removeEventListener(type, fn) {
-        if (type === "keydown") {
-          const idx = keydownListeners.indexOf(fn);
-          if (idx >= 0) keydownListeners.splice(idx, 1);
-        }
-      },
-    };
+    await withLibDom(async ({ window: win }) => {
 
     const findNode = (node, pred) => {
       node = drawn(node);
@@ -1300,9 +1240,7 @@ describe("Items 6 & 8: library-of-ai WorkspaceFilesPane two-phase shallow loadin
         "B01: transient same-ID rootMissing must NOT drop leave-guard dirty flag",
       );
       // Cmd+S while rootMissing must NOT write
-      for (const fn of [...keydownListeners]) {
-        fn({ metaKey: true, ctrlKey: false, key: "s", preventDefault() {} });
-      }
+      win.dispatchEvent({ type: "keydown", metaKey: true, ctrlKey: false, key: "s", preventDefault() {} });
       await new Promise((r) => setTimeout(r, 15));
       assert.equal(writeCalls.length, 0, "B01: writes must be blocked while rootMissing=true");
 
@@ -1342,20 +1280,14 @@ describe("Items 6 & 8: library-of-ai WorkspaceFilesPane two-phase shallow loadin
     } finally {
       mod.__reset();
       mod.__clearToasts();
-      globalThis.window = prevWindow;
     }
+    });
   });
 
   it("CA-02: same-ID rootPath rebind clears cached dirEntries, expandedDirs, batchMode, selectedPaths, and pendingTrash", async () => {
     const mod = await loadWorkspaceFilesPaneHarness();
-    const prevWindow = globalThis.window;
-    globalThis.window = {
-      addEventListener() {},
-      removeEventListener() {},
-      requestAnimationFrame: (cb) => { cb(); return 1; },
-    };
-
-    try {
+    await withLibDom(async () => {
+      try {
       let currentDetail = { id: "ws-ca02", name: "ws-ca02", rootPath: "/ws/old-root", rootMissing: false, repos: [] };
       const listCalls = [];
 
@@ -1517,20 +1449,14 @@ describe("Items 6 & 8: library-of-ai WorkspaceFilesPane two-phase shallow loadin
     } finally {
       mod.__reset();
       mod.__clearToasts();
-      globalThis.window = prevWindow;
     }
+    }, { syncRaf: true });
   });
 
   it("B01 (CA-02 rework): rebind discards stale pendingDiscard trash callback, blocks viewer trash on rebound draft, and preserves #167 unsaved draft", async () => {
     const mod = await loadWorkspaceFilesPaneHarness();
-    const prevWindow = globalThis.window;
-    globalThis.window = {
-      addEventListener() {},
-      removeEventListener() {},
-      requestAnimationFrame: (cb) => { cb(); return 1; },
-    };
-
-    try {
+    await withLibDom(async () => {
+      try {
       let currentDetail = { id: "ws-b01-trash", name: "ws-b01-trash", rootPath: "/ws/old", rootMissing: false, repos: [] };
       const trashCalls = [];
 
@@ -1639,7 +1565,7 @@ describe("Items 6 & 8: library-of-ai WorkspaceFilesPane two-phase shallow loadin
     } finally {
       mod.__reset();
       mod.__clearToasts();
-      globalThis.window = prevWindow;
     }
+    }, { syncRaf: true });
   });
 });
