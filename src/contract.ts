@@ -130,10 +130,8 @@ export interface WorkspaceFileReadInput {
   includeMediaStream?: boolean;
 }
 
-export type WorkspaceFileOpenInput = Pick<WorkspaceFileReadInput, 'workspaceId' | 'relativePath'>;
-export interface WorkspaceFileOpenResponse {
-  opened: true;
-}
+export type WorkspaceFileOpenInput = Pick<WorkspaceFileReadInput, 'workspaceId' | 'relativePath'> & { chooseApp?: boolean };
+export type WorkspaceFileOpenResponse = { opened: true } | { opened: false; canceled: true };
 
 export interface WorkspaceFileRevealInput {
   workspaceId: string;

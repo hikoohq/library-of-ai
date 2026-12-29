@@ -223,7 +223,7 @@ export const createLibraryOfAiPlugin = (
         },
       }),
       'workspaces.files.open': rpcMethod({
-        access: ownUiOrGroupAccess, input: workspaceIdSchema.extend({ relativePath: nonEmptyStringSchema }).strict(),
+        access: ownUiOrGroupAccess, input: workspaceIdSchema.extend({ relativePath: nonEmptyStringSchema, chooseApp: z.boolean().optional() }).strict(),
         handler: (input, caller) => {
           assertLocalMediaConnection(caller);
           return files.open(input);
