@@ -23,12 +23,14 @@ function renderConfirmPathList(
     showHidden: boolean;
     onlyChanged: boolean;
   },
+  formatPath?: (relativePath: string) => string,
 ) {
   return (
     <ul className="library-confirm-path-list sp-mono">
       {paths.slice(0, 8).map((p) => {
         const isDir = findEntryByPath(p, selectionCtx)?.kind === "dir";
-        return <li key={p}>{isDir ? `${p}/` : p}</li>;
+        const label = formatPath ? formatPath(p) : p;
+        return <li key={p}>{isDir ? `${label}/` : label}</li>;
       })}
       {paths.length > 8 && <li>+{paths.length - 8} …</li>}
     </ul>
@@ -40,6 +42,7 @@ export function WorkspaceFilesConfirmDialogs({
   pendingTrash,
   trashing,
   selectionCtx,
+  formatPath,
   onCancelDiscard,
   onConfirmDiscard,
   onCancelTrash,
@@ -54,6 +57,7 @@ export function WorkspaceFilesConfirmDialogs({
     showHidden: boolean;
     onlyChanged: boolean;
   };
+  formatPath?: (relativePath: string) => string;
   onCancelDiscard: () => void;
   onConfirmDiscard: () => void;
   onCancelTrash: () => void;
@@ -96,7 +100,7 @@ export function WorkspaceFilesConfirmDialogs({
                 {pendingTrash.dirtyConfirm.dirtyRepos.map((repo) => (
                   <li key={repo.relativePath} className="library-confirm-risk-item">
                     <div className="library-confirm-risk-repo">
-                      <span className="sp-mono">{repo.relativePath}</span>
+                      <span className="sp-mono">{formatPath ? formatPath(repo.relativePath) : repo.relativePath}</span>
                       {repo.branch && <span className="library-confirm-risk-branch sp-mono">{repo.branch}</span>}
                     </div>
                     <div className="library-confirm-risk-stats">
@@ -133,12 +137,12 @@ export function WorkspaceFilesConfirmDialogs({
                   </li>
                 ))}
               </ul>
-              {pendingTrash.paths.length > 0 && renderConfirmPathList(pendingTrash.paths, selectionCtx)}
+              {pendingTrash.paths.length > 0 && renderConfirmPathList(pendingTrash.paths, selectionCtx, formatPath)}
             </div>
           ) : (
             <div className="library-confirm-paths">
               <p>{t("library.files.trashConfirmBody", "所选内容将安全移入系统废纸篓，必要时可在系统废纸篓中恢复。")}</p>
-              {pendingTrash && renderConfirmPathList(pendingTrash.paths, selectionCtx)}
+              {pendingTrash && renderConfirmPathList(pendingTrash.paths, selectionCtx, formatPath)}
             </div>
           )
         }

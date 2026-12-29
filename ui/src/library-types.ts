@@ -166,6 +166,21 @@ export type {
   SessionRecordSourceKind,
   ShellFocusPayload,
 };
+
+export interface WorkspaceExternalRoot {
+  relativePath: string;
+  name: string;
+  path: string;
+  unavailable?: true;
+  isGitRepo?: boolean;
+  dirtyCount?: number;
+}
+
+export type WorkspaceFilesListResult = WorkspaceFilesListResponse & {
+  statsPending?: boolean;
+  externalRoots?: WorkspaceExternalRoot[];
+};
+
 export type LibraryTabId = "workspaces" | "historian" | "identities" | "cli-workbench" | "settings";
 export type WorkspaceSubTabId = "files" | "history" | "branches" | "services" | "overview";
 

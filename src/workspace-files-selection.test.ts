@@ -317,5 +317,58 @@ test("pruneSelectedPaths drops vanished entries while keeping valid and unloaded
     resolveWorkspaceFilesReloadFilter({ showHidden: false, onlyChanged: true }, { showHidden: true }),
     { showHidden: true, onlyChanged: true },
   );
+  assert.equal(selectAllRootSelectable(changedCtx.dirEntries).length, 1);
   assert.deepEqual(selectAllRootSelectable(changedCtx.dirEntries), ["folder/note.md"]);
+});
+
+test("external target sub-items select, roll up below root, and prune cleanly", () => {
+  const dirEntries: Record<string, WorkspaceFileEntry[]> = {
+    "": [makeEntry("docs", "dir")],
+    "x:ext1": [makeEntry("x:ext1/src", "dir"), makeEntry("x:ext1/README.md")],
+    "x:ext1/src": [makeEntry("x:ext1/src/a.ts"), makeEntry("x:ext1/src/b.ts")],
+  };
+  const dirMeta: Record<string, DirectoryListingMeta> = {
+    "": { hiddenCount: 0, truncated: false },
+    "x:ext1": { hiddenCount: 0, truncated: false },
+    "x:ext1/src": { hiddenCount: 0, truncated: false },
+  };
+  const externalRoots = [{ relativePath: "x:ext1" }, { relativePath: "x:gone", unavailable: true }];
+  const ctx: TreeSelectionContext = { dirEntries, dirMeta, showHidden: false, onlyChanged: false, externalRoots };
+
+  // Checking all files inside a subdir rolls up to x:ext1/src, then stops strictly below x:ext1 even when all direct children are selected
+  let sel = toggleWorkspaceFileSelection([], "x:ext1/src/a.ts", true, ctx);
+  sel = toggleWorkspaceFileSelection(sel, "x:ext1/src/b.ts", true, ctx);
+  assert.deepEqual(sel, ["x:ext1/src"]);
+  sel = toggleWorkspaceFileSelection(sel, "x:ext1/README.md", true, ctx);
+  assert.deepEqual(sel, ["x:ext1/src", "x:ext1/README.md"]);
+  assert.deepEqual(pruneSelectedPaths(sel, ctx), ["x:ext1/src", "x:ext1/README.md"]);
+});
+
+test("external target root is unselectable, excluded from selectAll, and unavailable roots prune", () => {
+  const dirEntries: Record<string, WorkspaceFileEntry[]> = {
+    "": [makeEntry("docs", "dir")],
+    "x:ext1": [makeEntry("x:ext1/a.ts")],
+  };
+  const dirMeta: Record<string, DirectoryListingMeta> = {
+    "": { hiddenCount: 0, truncated: false },
+    "x:ext1": { hiddenCount: 0, truncated: false },
+  };
+  const ctx: TreeSelectionContext = {
+    dirEntries,
+    dirMeta,
+    showHidden: false,
+    onlyChanged: false,
+    externalRoots: [{ relativePath: "x:ext1" }, { relativePath: "x:missing", unavailable: true }],
+  };
+
+  // Top-level external root and children under unavailable external root cannot be selected
+  assert.deepEqual(toggleWorkspaceFileSelection([], "x:ext1", true, ctx), []);
+  assert.deepEqual(toggleWorkspaceFileSelection([], "x:missing/a.ts", true, ctx), []);
+  // Select-all stays strictly within workspace root entries
+  assert.deepEqual(selectAllRootSelectable(dirEntries), ["docs"]);
+  // Pruning drops bare external root keys, unavailable roots, and unregistered external roots
+  assert.deepEqual(
+    pruneSelectedPaths(["x:ext1", "x:ext1/a.ts", "x:missing/a.ts", "x:removed/b.ts"], ctx),
+    ["x:ext1/a.ts"],
+  );
 });

@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { isMacShortcutPlatform } from "@hikoo-core/ai-weaver-ui";
 import {
+  ActionMenu,
   ActionableErrorNotice,
   Button,
   canOfferSystemDefaultOpen,
@@ -28,11 +29,12 @@ import {
   parseDirtyGitConfirmation,
   shortTime,
   type WorkspaceDetailData,
+  type WorkspaceExternalRoot,
   type WorkspaceFileCreateResponse,
   type WorkspaceFileEntry,
   type WorkspaceFileReadResponse,
   type WorkspaceFileWriteResponse,
-  type WorkspaceFilesListResponse,
+  type WorkspaceFilesListResult,
   type WorkspaceFilesTrashResponse,
   type WorkspaceRepoGitSummary,
 } from "../library-types.js";
@@ -64,8 +66,11 @@ import {
 import {
   ancestorDirsForPath,
   buildCreatedFileReadState,
+  buildExternalRootDisplayMap,
   classifyWorkspaceFileSaveError,
   filterDirtyWorkspaceRepos,
+  formatWorkspaceDisplayPath,
+  isExternalRootKey,
   isProtectedWorkspaceFilePath,
   normalizeNewWorkspaceFilePath,
   pathMatchesDeleted,
@@ -82,7 +87,7 @@ import {
 } from "./WorkspaceFilesConfirmDialogs.js";
 
 type DirectoryLoadOutcome =
-  | { kind: "ok"; data: WorkspaceFilesListResponse & { statsPending?: boolean }; seq: number }
+  | { kind: "ok"; data: WorkspaceFilesListResult; seq: number }
   | { kind: "stale" }
   | { kind: "not_found" }
   | { kind: "error"; error: unknown };
@@ -139,7 +144,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   const [showHidden, setShowHidden] = useState(false);
   const [imageErrorKey, setImageErrorKey] = useState<string | null>(null);
 
-  const [rootData, setRootData] = useState<(WorkspaceFilesListResponse & { statsPending?: boolean }) | null>(null);
+  const [rootData, setRootData] = useState<WorkspaceFilesListResult | null>(null);
   const [rootLoading, setRootLoading] = useState(false);
   const [dirStatsLoading, setDirStatsLoading] = useState<Record<string, boolean>>({});
   const [rootStatsFailed, setRootStatsFailed] = useState(false);
@@ -285,12 +290,14 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       nextDirMeta: Readonly<Record<string, DirectoryListingMeta>>,
       nextShowHidden: boolean,
       nextOnlyChanged: boolean,
+      nextExternalRoots?: readonly WorkspaceExternalRoot[],
     ) => {
       const fullCtx = {
         dirEntries: nextDirEntries,
         dirMeta: nextDirMeta,
         showHidden: nextShowHidden,
         onlyChanged: nextOnlyChanged,
+        externalRoots: nextExternalRoots,
       };
       setBatchSelection((prev) => {
         if (prev.paths.length === 0) return prev;
@@ -406,7 +413,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         setLoadingDirs((prev) => ({ ...prev, [relativePath]: true }));
       }
       try {
-        const res = await bridge.invoke<WorkspaceFilesListResponse & { statsPending?: boolean }>(
+        const res = await bridge.invoke<WorkspaceFilesListResult>(
           "workspaces.files.list",
           {
             workspaceId,
@@ -443,12 +450,12 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
           setRootData(res);
           setDirEntries(nextEntries);
           setDirMeta(nextMeta);
-          reconcileFilterSelections(nextEntries, nextMeta, opts.showHidden, opts.onlyChanged);
+          reconcileFilterSelections(nextEntries, nextMeta, opts.showHidden, opts.onlyChanged, res.externalRoots);
           if (useShallow && !opts.onlyChanged && res.statsPending) {
             setPathStatsLoading("", true);
             setRootStatsFailed(false);
             void bridge
-              .invoke<WorkspaceFilesListResponse & { statsPending?: boolean }>("workspaces.files.list", {
+              .invoke<WorkspaceFilesListResult>("workspaces.files.list", {
                 workspaceId,
                 showHidden: opts.showHidden,
                 onlyChanged: false,
@@ -469,7 +476,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                 setRootData({ ...fullRes, statsPending: false });
                 setDirEntries(nextFullEntries);
                 setDirMeta(nextFullMeta);
-                reconcileFilterSelections(nextFullEntries, nextFullMeta, opts.showHidden, false);
+                reconcileFilterSelections(nextFullEntries, nextFullMeta, opts.showHidden, false, fullRes.externalRoots);
               })
               .catch(() => {
                 // Preserve Phase 1 shallow directory entries and exit calculating state cleanly on Phase 2 failure.
@@ -491,7 +498,13 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
           dirMetaRef.current = nextSubMeta;
           setDirEntries(nextSubEntries);
           setDirMeta(nextSubMeta);
-          reconcileFilterSelections(nextSubEntries, nextSubMeta, opts.showHidden, opts.onlyChanged);
+          reconcileFilterSelections(
+            nextSubEntries,
+            nextSubMeta,
+            opts.showHidden,
+            opts.onlyChanged,
+            rootDataRef.current?.externalRoots,
+          );
           if (useShallow && !opts.onlyChanged && res.statsPending) {
             const runSubdirPhase2 = () => {
               if (
@@ -505,7 +518,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
               }
               subdirStatsActiveRef.current += 1;
               void bridge
-                .invoke<WorkspaceFilesListResponse & { statsPending?: boolean }>("workspaces.files.list", {
+                .invoke<WorkspaceFilesListResult>("workspaces.files.list", {
                   workspaceId,
                   relativePath,
                   showHidden: opts.showHidden,
@@ -530,7 +543,13 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                   dirMetaRef.current = nextFullSubMeta;
                   setDirEntries(nextFullSubEntries);
                   setDirMeta(nextFullSubMeta);
-                  reconcileFilterSelections(nextFullSubEntries, nextFullSubMeta, opts.showHidden, false);
+                  reconcileFilterSelections(
+                    nextFullSubEntries,
+                    nextFullSubMeta,
+                    opts.showHidden,
+                    false,
+                    rootDataRef.current?.externalRoots,
+                  );
                 })
                 .catch(() => {
                   // Keep Phase 1 direct entries intact if subtree Git/size enrichment fails.
@@ -752,12 +771,27 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       if (!rootOutcome.data.truncated && !nextOnlyChanged) {
         completeParents.add("");
       }
+      const availableExternalRoots = new Set(
+        (rootOutcome.data.externalRoots ?? [])
+          .filter((root) => !root.unavailable)
+          .map((root) => root.relativePath),
+      );
       if (expandedToReload.length > 0) {
         const sortedDirs = [...expandedToReload].sort(
           (a, b) => a.split("/").length - b.split("/").length,
         );
+        const staleDirs: string[] = [];
+        const reloadableDirs: string[] = [];
+        for (const dir of sortedDirs) {
+          const firstSeg = dir.includes("/") ? dir.slice(0, dir.indexOf("/")) : dir;
+          if (isExternalRootKey(firstSeg) && !availableExternalRoots.has(firstSeg)) {
+            staleDirs.push(dir);
+          } else {
+            reloadableDirs.push(dir);
+          }
+        }
         const subResults = await Promise.all(
-          sortedDirs.map(async (dir) => {
+          reloadableDirs.map(async (dir) => {
             const sub = await loadDirectory(reloadWsId, dir, {
               showHidden: nextShowHidden,
               onlyChanged: false,
@@ -768,7 +802,6 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
           }),
         );
         if (detailIdRef.current !== reloadWsId || listSeqRef.current !== reloadSeq) return null;
-        const staleDirs: string[] = [];
         const succeededSubdirs = new Set<string>();
         for (const [dir, sub] of subResults) {
           if (sub.kind === "ok") {
@@ -785,8 +818,9 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
             staleDirs.push(dir);
           }
         }
-        for (const dir of sortedDirs) {
+        for (const dir of reloadableDirs) {
           if (staleDirs.includes(dir) || succeededSubdirs.has(dir)) continue;
+          if (isExternalRootKey(dir)) continue;
           const { dirPath: parentPath } = splitEntryPath(dir);
           if (!completeParents.has(parentPath)) continue;
           if (!nextShowHidden && dir.split("/").some((seg) => seg.startsWith("."))) continue;
@@ -826,7 +860,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         }
       }
       if (detailIdRef.current !== reloadWsId || listSeqRef.current !== reloadSeq) return null;
-      reconcileFilterSelections(freshEntries, freshMeta, nextShowHidden, nextOnlyChanged);
+      reconcileFilterSelections(freshEntries, freshMeta, nextShowHidden, nextOnlyChanged, rootOutcome.data.externalRoots);
       if (opts?.syncOpenFile && bridge && activePathRef.current && !activeDeletedRef.current) {
         const currentWs = reloadWsId;
         const currentPath = activePathRef.current;
@@ -1088,8 +1122,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     });
   };
 
-  const handleToggleDir = (entry: WorkspaceFileEntry) => {
-    const path = entry.relativePath;
+  const handleToggleDirPath = (path: string) => {
     const nextOpen = !expandedDirs[path];
     if (nextOpen) {
       expandedDirsRef.current = { ...expandedDirsRef.current, [path]: true };
@@ -1106,12 +1139,33 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     }
   };
 
+  const handleToggleDir = (entry: WorkspaceFileEntry) => {
+    handleToggleDirPath(entry.relativePath);
+  };
+
+  const handleToggleExternalRoot = (ext: WorkspaceExternalRoot) => {
+    if (ext.unavailable) return;
+    handleToggleDirPath(ext.relativePath);
+  };
+
+  const externalRoots = rootData?.externalRoots ?? [];
+  const externalRootDisplayMap = useMemo(
+    () => buildExternalRootDisplayMap(externalRoots),
+    [externalRoots],
+  );
+  const externalRootDisplayMapRef = useRef(externalRootDisplayMap);
+  externalRootDisplayMapRef.current = externalRootDisplayMap;
+  const formatReadablePath = useCallback(
+    (relativePath: string) => formatWorkspaceDisplayPath(relativePath, externalRootDisplayMap).displayPath,
+    [externalRootDisplayMap],
+  );
+
   const rootListReady =
     !rootLoading && rootData !== null && Object.prototype.hasOwnProperty.call(dirEntries, "");
 
   const selectionCtx = useMemo(
-    () => ({ dirEntries, dirMeta, showHidden, onlyChanged }),
-    [dirEntries, dirMeta, onlyChanged, showHidden],
+    () => ({ dirEntries, dirMeta, showHidden, onlyChanged, externalRoots }),
+    [dirEntries, dirMeta, externalRoots, onlyChanged, showHidden],
   );
 
   const validSelectedPaths = useMemo(
@@ -1304,16 +1358,23 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     [bridge, canNativeDesktopOpen, detail.id, onStatus, toast],
   );
 
-  const handleOpenDefaultApp = useCallback(
-    async (relativePath: string) => {
+  const handleOpenFile = useCallback(
+    async (relativePath: string, chooseApp = false) => {
       if (!bridge || !canNativeDesktopOpen || !relativePath) return;
       if (fileRootPathRef.current && fileRootPathRef.current !== detailRootPathRef.current) return;
       try {
-        await bridge.invoke("workspaces.files.open", {
+        const res = await bridge.invoke<{ opened?: boolean; canceled?: boolean }>("workspaces.files.open", {
           workspaceId: detail.id,
           relativePath,
+          ...(chooseApp ? { chooseApp: true } : {}),
         });
-        onStatus?.(t("shared.localMedia.openedDefaultApp", "已使用系统默认应用打开。"), false);
+        if (res && (res.canceled === true || res.opened === false)) return;
+        onStatus?.(
+          chooseApp
+            ? t("library.files.openedWithApp", "已使用所选应用打开。")
+            : t("shared.localMedia.openedDefaultApp", "已使用系统默认应用打开。"),
+          false,
+        );
       } catch (err) {
         const msg = errorText(err);
         onStatus?.(msg, true);
@@ -1321,6 +1382,11 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       }
     },
     [bridge, canNativeDesktopOpen, detail.id, onStatus, toast],
+  );
+
+  const handleOpenDefaultApp = useCallback(
+    (relativePath: string) => handleOpenFile(relativePath, false),
+    [handleOpenFile],
   );
 
   const handleSave = useCallback(async (): Promise<boolean> => {
@@ -1369,7 +1435,9 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
             : prev,
         );
       }
-      const msg = t("library.files.savedToast", "已保存 {path}", { path: saved.relativePath });
+      const msg = t("library.files.savedToast", "已保存 {path}", {
+        path: formatWorkspaceDisplayPath(saved.relativePath, externalRootDisplayMapRef.current).displayPath,
+      });
       dismissConflictToast();
       onStatus?.(msg, false);
       toast.push({ tone: "ok", text: msg, sound: "knock" });
@@ -1489,6 +1557,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       const reconciled = reconcilePendingTrashPaths(pendingTrash, {
         dirEntries: dirEntriesRef.current,
         onlyChanged: onlyChangedRef.current,
+        externalRoots: rootDataRef.current?.externalRoots,
       });
       if (!reconciled) {
         pendingTrashRootRef.current = null;
@@ -1505,6 +1574,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
             dirMeta: dirMetaRef.current,
             showHidden: showHiddenRef.current,
             onlyChanged: onlyChangedRef.current,
+            externalRoots: rootDataRef.current?.externalRoots,
           }),
         );
         return;
@@ -1549,7 +1619,10 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       }
       if (res.skipped.length > 0) {
         const skippedSummary = res.skipped
-          .map((item) => `${item.path}（${localizeWorkspaceReason(item.reasonCode, item.code, item.reason)}）`)
+          .map(
+            (item) =>
+              `${formatReadablePath(item.path)}（${localizeWorkspaceReason(item.reasonCode, item.code, item.reason)}）`,
+          )
           .join("；");
         toast.push({
           tone: "warn",
@@ -1569,7 +1642,11 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         if (filterScoped && listSeqRef.current !== submitSeq) {
           const reconciled = reconcilePendingTrashPaths(
             { paths, dirtyConfirm: dirty, filterScoped: true },
-            { dirEntries: dirEntriesRef.current, onlyChanged: onlyChangedRef.current },
+            {
+              dirEntries: dirEntriesRef.current,
+              onlyChanged: onlyChangedRef.current,
+              externalRoots: rootDataRef.current?.externalRoots,
+            },
           );
           pendingTrashRootRef.current = reconciled ? trashRootPath : null;
           setPendingTrash(reconciled);
@@ -1617,6 +1694,10 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       const checkState = batchMode
         ? getWorkspaceFileCheckState(selectionIndex, entry, onlyChanged)
         : { checked: false, indeterminate: false, coveredByParent: false };
+      const pathInfo =
+        externalRootDisplayMap.size > 0
+          ? formatWorkspaceDisplayPath(entry.relativePath, externalRootDisplayMap)
+          : undefined;
 
       nodes.push(
         <WorkspaceFileRow
@@ -1634,6 +1715,9 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
           coveredByParent={checkState.coveredByParent}
           sizePending={Boolean(dirStatsLoading[parentPath])}
           repoInfo={repoSummaryByPath.get(entry.relativePath)}
+          displayPath={pathInfo?.isExternal ? pathInfo.displayPath : undefined}
+          fullPath={pathInfo?.isExternal ? pathInfo.fullPath : undefined}
+          isExternal={pathInfo?.isExternal}
           locale={locale}
           actions={rowActionsRef}
         />,
@@ -1655,6 +1739,192 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         }
       }
     }
+    return nodes;
+  };
+
+  const renderExternalRootRow = (ext: WorkspaceExternalRoot): ReactNode[] => {
+    const isUnavailable = Boolean(ext.unavailable);
+    const isExpanded = !isUnavailable && Boolean(expandedDirs[ext.relativePath]);
+    const isLoadingDir = Boolean(loadingDirs[ext.relativePath]);
+    const repoInfo = repoSummaryByPath.get(ext.relativePath);
+    const isGitRepo = Boolean(ext.isGitRepo || repoInfo);
+    const dirtyCount = ext.dirtyCount ?? repoInfo?.dirtyCount ?? 0;
+    const displayInfo = externalRootDisplayMap.get(ext.relativePath);
+    const parentSubtitle = displayInfo?.parentDisplay || "";
+    const revealTip = isMac
+      ? t("shared.localMedia.revealFinder", "在访达中显示")
+      : t("shared.localMedia.revealFileManager", "在文件管理器中显示");
+    const rootDisabledTip = t("library.files.externalRootProtectedTip", "外部目标根目录不可选中或移入废纸篓");
+    const nodes: ReactNode[] = [
+      <div
+        key={ext.relativePath}
+        role="treeitem"
+        aria-expanded={!isUnavailable && !onlyChanged ? isExpanded : undefined}
+        aria-disabled={isUnavailable || undefined}
+        data-file-path={ext.relativePath}
+        data-external-root="true"
+        data-external-unavailable={isUnavailable ? "true" : undefined}
+        className={[
+          "library-file-row",
+          "is-external-root",
+          isUnavailable ? "is-unavailable" : "",
+        ]
+          .filter(Boolean)
+          .join(" ")}
+        style={{ "--file-depth": 0 } as React.CSSProperties}
+      >
+        {batchMode && (
+          <label
+            className="library-file-check is-disabled"
+            title={rootDisabledTip}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <input
+              type="checkbox"
+              checked={false}
+              disabled
+              aria-label={displayInfo?.label || ext.name}
+            />
+          </label>
+        )}
+
+        <button
+          type="button"
+          className="library-file-main"
+          disabled={isUnavailable || onlyChanged}
+          title={
+            isUnavailable
+              ? t("library.files.externalUnavailableTip", "目录不存在或无法访问：{path}", { path: ext.path })
+              : ext.path
+          }
+          onClick={() => handleToggleExternalRoot(ext)}
+        >
+          <span
+            className={`library-file-chevron-slot${!isUnavailable && !onlyChanged ? "" : " is-spacer"}`}
+            aria-hidden="true"
+          >
+            {!isUnavailable && !onlyChanged && (
+              <svg className={`library-file-chevron${isExpanded ? " is-open" : ""}`}>
+                <use href="#i-chevron-right" />
+              </svg>
+            )}
+          </span>
+
+          <span className="library-file-icon" aria-hidden="true">
+            <svg className="icon">
+              <use href={isGitRepo ? "#i-branch" : "#i-folder"} />
+            </svg>
+          </span>
+
+          <span className="library-file-label">
+            <span className="library-file-name-wrap">
+              <span className="library-file-name">{ext.name}</span>
+              {parentSubtitle && (
+                <span className="library-file-dir sp-mono" title={ext.path}>
+                  {parentSubtitle}
+                </span>
+              )}
+            </span>
+
+            <span className="library-file-badges">
+              <span className="library-file-tag library-file-tag--external">
+                {t("library.files.badgeExternalTarget", "外部目标")}
+              </span>
+              {isUnavailable ? (
+                <StatusBadge tone="error">
+                  {t("library.files.externalUnavailable", "不可访问")}
+                </StatusBadge>
+              ) : (
+                <>
+                  {repoInfo?.branch && (
+                    <span className="library-file-tag library-file-tag--branch sp-mono" title={repoInfo.branch}>
+                      {repoInfo.branch}
+                    </span>
+                  )}
+                  {dirtyCount > 0 && (
+                    <span title={t("library.files.gitStatusDirty", "包含未提交改动")}>
+                      <StatusBadge tone="waiting">
+                        {t("library.files.badgeDirtyCount", "{count} 处改动", { count: dirtyCount })}
+                      </StatusBadge>
+                    </span>
+                  )}
+                  {repoInfo && repoInfo.unpushedCount > 0 && (
+                    <span className="library-file-tag library-file-tag--warn">
+                      {t("library.files.repoUnpushed", "{count} 未推", { count: repoInfo.unpushedCount })}
+                    </span>
+                  )}
+                  {repoInfo && repoInfo.gitStatusUnknown ? (
+                    <span className="library-file-tag library-file-tag--warn">
+                      {t("library.files.repoGitUnknown", "Git 状态未知")}
+                    </span>
+                  ) : (
+                    repoInfo && !repoInfo.hasUpstream && (
+                      <span className="library-file-tag library-file-tag--warn">
+                        {t("library.files.repoNoUpstream", "无远端跟踪")}
+                      </span>
+                    )
+                  )}
+                </>
+              )}
+            </span>
+          </span>
+        </button>
+
+        {!batchMode && !isUnavailable && canNativeDesktopOpen && (
+          <span className="library-file-row-actions">
+            <button
+              type="button"
+              className="library-file-icon-btn"
+              title={revealTip}
+              aria-label={`${revealTip} ${ext.name}`}
+              onClick={() => void handleReveal(ext.relativePath)}
+            >
+              <svg className="icon"><use href="#i-external" /></svg>
+            </button>
+          </span>
+        )}
+      </div>,
+    ];
+
+    if (!isUnavailable && !onlyChanged && isExpanded) {
+      if (isLoadingDir && !dirEntries[ext.relativePath]) {
+        nodes.push(
+          <div
+            key={`${ext.relativePath}:loading`}
+            className="library-file-row library-file-row--loading"
+            style={{ "--file-depth": 1 } as React.CSSProperties}
+          >
+            <span className="sp-meta">{t("library.files.loading", "正在读取工作区文件…")}</span>
+          </div>,
+        );
+      } else {
+        const childList = dirEntries[ext.relativePath] ?? [];
+        if (childList.length === 0) {
+          nodes.push(
+            <div
+              key={`${ext.relativePath}:empty`}
+              className="library-file-row library-file-row--loading"
+              style={{ "--file-depth": 1 } as React.CSSProperties}
+            >
+              <span className="sp-meta">{t("library.files.emptySubdir", "目录为空")}</span>
+            </div>,
+          );
+        } else {
+          nodes.push(...renderTreeRows(ext.relativePath, 1));
+          if (dirMeta[ext.relativePath]?.truncated) {
+            nodes.push(
+              <div
+                key={`${ext.relativePath}:truncated`}
+                className="library-files-truncated library-files-truncated--nested sp-meta"
+              >
+                {t("library.files.truncatedHint", "当前目录文件较多，仅展示部分内容，可在访达中查看全部。")}
+              </div>,
+            );
+          }
+        }
+      }
+    }
+
     return nodes;
   };
 
@@ -1685,6 +1955,10 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   }
 
   const rootEntries = dirEntries[""] ?? [];
+  const hasExternalRoots = externalRoots.length > 0;
+  const unavailableExternalRoots = externalRoots.filter((r) => r.unavailable);
+  const hasAvailableExternalRoots = externalRoots.some((r) => !r.unavailable);
+  const canBatchDelete = selectableRootPaths.length > 0 || (!onlyChanged && hasAvailableExternalRoots);
   const rootStatsPending = Boolean(!onlyChanged && dirStatsLoading[""]);
   const showRootStatsUnavailable = Boolean(!onlyChanged && !rootStatsPending && rootStatsFailed);
   const totalBytesText =
@@ -1698,7 +1972,10 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   );
   const isSymlinkActive = currentFileData?.readonlyReason === "SYMLINK";
   const activeTargetPath = currentFileData?.relativePath ?? activePath ?? "";
-  const activeDisplayName = currentFileData?.name || activeTargetPath;
+  const activePathInfo = formatWorkspaceDisplayPath(activeTargetPath, externalRootDisplayMap);
+  const activeDisplayPath = activePathInfo.displayPath;
+  const activeFullPath = activePathInfo.fullPath;
+  const activeDisplayName = currentFileData?.name || activeDisplayPath;
   const symlinkParentDir = activeTargetPath ? splitEntryPath(activeTargetPath).dirPath || undefined : undefined;
   const canTrashActive =
     !activeDeleted &&
@@ -1716,6 +1993,9 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   const revealLabel = isMac
     ? t("shared.localMedia.revealFinder", "在访达中显示")
     : t("shared.localMedia.revealFileManager", "在文件管理器中显示");
+  const openWithLabel = t("library.files.openWith", "打开方式");
+  const openDefaultLabel = t("shared.localMedia.openDefaultApp", "用系统默认应用打开");
+  const chooseOtherAppLabel = t("library.files.chooseOtherApp", "选择其他应用打开…");
   const activeImageKey =
     currentFileData?.kind === "image"
       ? `${detail.id}\0${currentFileData.relativePath}\0${currentFileData.imageDataUrl ?? ""}`
@@ -1827,7 +2107,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
             variant="quiet"
             className={`library-files-batch-trigger${batchMode ? " is-active" : ""}`}
             aria-pressed={batchMode}
-            disabled={!batchMode && (!rootListReady || selectableRootPaths.length === 0)}
+            disabled={!batchMode && (!rootListReady || !canBatchDelete)}
             data-batch-toggle=""
             onClick={() => {
               if (batchMode) handleExitBatchMode();
@@ -1850,34 +2130,41 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
 
       {dirtyReposStrip.length > 0 && (
         <div className="library-files-repo-strip" role="region" aria-label="Git status">
-          {dirtyReposStrip.map((repo) => (
-            <span key={repo.relativePath} className="library-files-repo-chip" title={repo.clonedFrom || repo.relativePath}>
-              <svg className="icon" aria-hidden="true"><use href="#i-branch" /></svg>
-              <span className="sp-mono">{repo.relativePath}</span>
-              {repo.branch && <span className="library-files-repo-branch sp-mono">{repo.branch}</span>}
-              {repo.dirtyCount > 0 && (
-                <span className="library-files-repo-warn">
-                  {t("library.files.badgeDirtyCount", "{count} 处改动", { count: repo.dirtyCount })}
-                </span>
-              )}
-              {repo.unpushedCount > 0 && (
-                <span className="library-files-repo-warn">
-                  {t("library.files.repoUnpushed", "{count} 未推", { count: repo.unpushedCount })}
-                </span>
-              )}
-              {repo.gitStatusUnknown ? (
-                <span className="library-files-repo-warn">
-                  {t("library.files.repoGitUnknown", "Git 状态未知")}
-                </span>
-              ) : (
-                !repo.hasUpstream && (
+          {dirtyReposStrip.map((repo) => {
+            const repoPathInfo = formatWorkspaceDisplayPath(repo.relativePath, externalRootDisplayMap);
+            return (
+              <span
+                key={repo.relativePath}
+                className="library-files-repo-chip"
+                title={repo.clonedFrom || repoPathInfo.fullPath}
+              >
+                <svg className="icon" aria-hidden="true"><use href="#i-branch" /></svg>
+                <span className="sp-mono">{repoPathInfo.displayPath}</span>
+                {repo.branch && <span className="library-files-repo-branch sp-mono">{repo.branch}</span>}
+                {repo.dirtyCount > 0 && (
                   <span className="library-files-repo-warn">
-                    {t("library.files.repoNoUpstream", "无远端跟踪")}
+                    {t("library.files.badgeDirtyCount", "{count} 处改动", { count: repo.dirtyCount })}
                   </span>
-                )
-              )}
-            </span>
-          ))}
+                )}
+                {repo.unpushedCount > 0 && (
+                  <span className="library-files-repo-warn">
+                    {t("library.files.repoUnpushed", "{count} 未推", { count: repo.unpushedCount })}
+                  </span>
+                )}
+                {repo.gitStatusUnknown ? (
+                  <span className="library-files-repo-warn">
+                    {t("library.files.repoGitUnknown", "Git 状态未知")}
+                  </span>
+                ) : (
+                  !repo.hasUpstream && (
+                    <span className="library-files-repo-warn">
+                      {t("library.files.repoNoUpstream", "无远端跟踪")}
+                    </span>
+                  )
+                )}
+              </span>
+            );
+          })}
         </div>
       )}
 
@@ -1973,29 +2260,48 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
               {t("library.files.legendChanged", "状态：M 已修改 · A 已暂存新增 · U 未跟踪 · D 已删除 · R 重命名")}
             </div>
           )}
-          {rootLoading && rootEntries.length === 0 ? (
+          {rootLoading && rootEntries.length === 0 && !hasExternalRoots ? (
             <div className="library-files-placeholder">
               <span className="sp-meta">{t("library.files.loading", "正在读取工作区文件…")}</span>
             </div>
-          ) : rootEntries.length === 0 ? (
+          ) : onlyChanged ? (
+            <>
+              {rootEntries.length === 0 ? (
+                <div className="library-files-placeholder">
+                  <EmptyState
+                    inline
+                    title={t("library.files.emptyChanged", "暂无改动或最近修改文件")}
+                    text={t("library.files.emptyChangedHint", "所有 Git 仓当前均干净，且没有近期修改的非 Git 文件。")}
+                  />
+                </div>
+              ) : (
+                <div className="library-files-tree-list">{renderTreeRows("", 0)}</div>
+              )}
+              {unavailableExternalRoots.length > 0 && (
+                <div className="library-files-tree-list library-files-external-degraded">
+                  <div className="library-files-section-head is-external-section">
+                    <span>{t("library.files.sectionExternalTargets", "外部目标")}</span>
+                  </div>
+                  {unavailableExternalRoots.flatMap((ext) => renderExternalRootRow(ext))}
+                </div>
+              )}
+              {rootData?.truncated && (
+                <div className="library-files-truncated sp-meta">
+                  {t("library.files.truncatedHint", "当前目录文件较多，仅展示部分内容，可在访达中查看全部。")}
+                </div>
+              )}
+            </>
+          ) : rootEntries.length === 0 && !hasExternalRoots ? (
             <div className="library-files-placeholder">
               <EmptyState
                 inline
-                title={
-                  onlyChanged
-                    ? t("library.files.emptyChanged", "暂无改动或最近修改文件")
-                    : t("library.files.emptyDir", "当前目录为空")
-                }
-                text={
-                  onlyChanged
-                    ? t("library.files.emptyChangedHint", "所有 Git 仓当前均干净，且没有近期修改的非 Git 文件。")
-                    : t("library.files.emptyDirHint", "工作区内的代码仓、文档与产出物都会出现在这里。")
-                }
-                actionLabel={!onlyChanged ? t("library.files.newFileBtn", "+ 新建文件") : undefined}
-                onAction={!onlyChanged ? handleRequestCreateFile : undefined}
+                title={t("library.files.emptyDir", "当前目录为空")}
+                text={t("library.files.emptyDirHint", "工作区内的代码仓、文档与产出物都会出现在这里。")}
+                actionLabel={t("library.files.newFileBtn", "+ 新建文件")}
+                onAction={handleRequestCreateFile}
               />
             </div>
-          ) : (
+          ) : !hasExternalRoots ? (
             <>
               <div className="library-files-tree-list">{renderTreeRows("", 0)}</div>
               {rootData?.truncated && (
@@ -2004,6 +2310,29 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                 </div>
               )}
             </>
+          ) : (
+            <div className="library-files-tree-list">
+              {rootEntries.length > 0 && (
+                <>
+                  <div className="library-files-section-head">
+                    <span>{t("library.files.sectionWorkspaceRoot", "本工作区")}</span>
+                  </div>
+                  {renderTreeRows("", 0)}
+                  {rootData?.truncated && (
+                    <div className="library-files-truncated library-files-truncated--nested sp-meta">
+                      {t("library.files.truncatedHint", "当前目录文件较多，仅展示部分内容，可在访达中查看全部。")}
+                    </div>
+                  )}
+                </>
+              )}
+              <div
+                className={`library-files-section-head is-external-section${rootEntries.length > 0 ? " has-divider" : ""}`}
+              >
+                <span>{t("library.files.sectionExternalTargets", "外部目标")}</span>
+                <span className="library-files-section-count">{externalRoots.length}</span>
+              </div>
+              {externalRoots.flatMap((ext) => renderExternalRootRow(ext))}
+            </div>
           )}
         </div>
 
@@ -2048,9 +2377,14 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                     <span>{t("library.files.backToList", "返回文件列表")}</span>
                   </Button>
 
-                  <span className="library-files-viewer-path sp-mono" title={activePath}>
-                    {activePath}
+                  <span className="library-files-viewer-path sp-mono" title={activeFullPath}>
+                    {activeDisplayPath}
                   </span>
+                  {activePathInfo.isExternal && (
+                    <span className="library-file-tag library-file-tag--external">
+                      {t("library.files.badgeExternalTarget", "外部目标")}
+                    </span>
+                  )}
                 </div>
 
                 <div className="library-files-viewer-meta">
@@ -2142,6 +2476,46 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
                       {revealLabel}
                     </Button>
                   )}
+
+                  {canOfferOpen &&
+                    (isMac ? (
+                      <ActionMenu
+                        ariaLabel={openWithLabel}
+                        title={openWithLabel}
+                        className="sp-button--quiet library-files-open-menu-trigger"
+                        trigger={
+                          <span className="library-files-open-trigger-inner" data-file-action="open-with">
+                            <svg className="icon" aria-hidden="true"><use href="#i-external" /></svg>
+                            <span>{openWithLabel}</span>
+                          </span>
+                        }
+                        items={[
+                          {
+                            id: "open-default",
+                            label: openDefaultLabel,
+                            icon: <svg className="icon" aria-hidden="true"><use href="#i-external" /></svg>,
+                            onSelect: () => void handleOpenFile(activeTargetPath, false),
+                          },
+                          {
+                            id: "open-choose",
+                            label: chooseOtherAppLabel,
+                            icon: <svg className="icon" aria-hidden="true"><use href="#i-folder" /></svg>,
+                            onSelect: () => void handleOpenFile(activeTargetPath, true),
+                          },
+                        ]}
+                      />
+                    ) : !showingCardReveal &&
+                      currentFileData?.kind !== "video" &&
+                      currentFileData?.kind !== "audio" ? (
+                      <Button
+                        size="small"
+                        variant="quiet"
+                        data-file-action="open-default"
+                        onClick={() => void handleOpenFile(activeTargetPath, false)}
+                      >
+                        {openDefaultLabel}
+                      </Button>
+                    ) : null)}
 
                   <Button
                     size="small"
@@ -2416,6 +2790,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         pendingTrash={pendingTrash}
         trashing={trashing}
         selectionCtx={selectionCtx}
+        formatPath={formatReadablePath}
         onCancelDiscard={() => setPendingDiscard(null)}
         onConfirmDiscard={() => {
           const action = pendingDiscard?.run;
