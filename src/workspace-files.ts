@@ -219,7 +219,7 @@ export class WorkspaceFiles {
     const path = join(parent.path, posix.basename(relativePath));
     checkVisible(scope, path);
     const link = await lstat(path).catch(error => { if (!ioMissing(error)) throw error; });
-    if (link?.isSymbolicLink() && !scope.prefix) return { relativePath, name: basename(path), kind: 'binary', size: link.size,
+    if (link?.isSymbolicLink()) return { relativePath: supplied, name: basename(path), kind: 'binary', size: link.size,
       mtime: mtime(link), editable: false, readonlyReason: 'SYMLINK' };
     const target = await inspectWorkspacePath(scope.root, relativePath);
     if (isSupportedLocalMediaExtension(target.path)) {

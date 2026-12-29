@@ -292,6 +292,17 @@ test('external roots keep Git and file keys across list, changes, edits and miss
   }
 });
 
+test('external leaf symlinks return only the read-only card even for targets outside the mount', async t => {
+  const { repo, rootPath, list, rpc } = await externalFiles(t);
+  const root = (await list({ shallow: true })).externalRoots!.find(row => row.path === repo)!.relativePath;
+  for (const [name, target] of [['local.md', 'note.md'], ['outside.md', join(rootPath, '.hikoo', 'workspace.json')]]) {
+    await symlink(target, join(repo, name), 'file');
+    const info = await lstat(join(repo, name)), relativePath = root + '/' + name;
+    assert.deepEqual(await rpc('read', { relativePath }), { relativePath, name, kind: 'binary', size: info.size,
+      mtime: info.mtime.toISOString(), editable: false, readonlyReason: 'SYMLINK' });
+  }
+});
+
 test('external Trash protects the root and confirms dirty changes before moving a mixed selection', async t => {
   const { repo, rootPath, list, rpc } = await externalFiles(t);
   const root = (await list({ shallow: true })).externalRoots!.find(row => row.path === repo)!.relativePath;
