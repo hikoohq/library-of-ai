@@ -51,6 +51,7 @@ import type {
   WorkspaceDetailData,
   WorkspaceDirtyGitConfirmation,
   WorkspaceDirtyRepoDetail,
+  WorkspaceExternalRoot,
   WorkspaceFileEntry,
   WorkspaceFileGitStatus,
   WorkspaceFileReadInput,
@@ -125,6 +126,7 @@ export type {
   WorkspaceDetailData,
   WorkspaceDirtyGitConfirmation,
   WorkspaceDirtyRepoDetail,
+  WorkspaceExternalRoot,
   WorkspaceFileEntry,
   WorkspaceFileGitStatus,
   WorkspaceFileReadInput,
@@ -165,20 +167,6 @@ export type {
   SandboxPolicy,
   SessionRecordSourceKind,
   ShellFocusPayload,
-};
-
-export interface WorkspaceExternalRoot {
-  relativePath: string;
-  name: string;
-  path: string;
-  unavailable?: true;
-  isGitRepo?: boolean;
-  dirtyCount?: number;
-}
-
-export type WorkspaceFilesListResult = WorkspaceFilesListResponse & {
-  statsPending?: boolean;
-  externalRoots?: WorkspaceExternalRoot[];
 };
 
 export type LibraryTabId = "workspaces" | "historian" | "identities" | "cli-workbench" | "settings";

@@ -1,8 +1,8 @@
 import { ConfirmDialog } from "@hikoo-core/ai-weaver-ui/react";
 import { t } from "../i18n.js";
-import type { WorkspaceDirtyGitConfirmation } from "../library-types.js";
+import type { WorkspaceDirtyGitConfirmation, WorkspaceFileEntry } from "../library-types.js";
 import { findEntryByPath, type DirectoryListingMeta } from "../../../src/workspace-files-selection.js";
-import type { WorkspaceFileEntry } from "../library-types.js";
+import type { ConfirmTargetDisplay } from "../workspace-files-model.js";
 
 export interface PendingTrashState {
   paths: string[];
@@ -15,6 +15,17 @@ export interface PendingDiscardAction {
   run: () => void;
 }
 
+function renderSourceTag(isExternal: boolean, hasExternalTargets: boolean) {
+  if (!hasExternalTargets && !isExternal) return null;
+  return (
+    <span className={`library-confirm-source-tag${isExternal ? " is-external" : ""}`}>
+      {isExternal
+        ? t("library.files.badgeExternalTarget", "外部目标")
+        : t("library.files.sectionWorkspaceRoot", "本工作区")}
+    </span>
+  );
+}
+
 function renderConfirmPathList(
   paths: readonly string[],
   selectionCtx: {
@@ -23,14 +34,25 @@ function renderConfirmPathList(
     showHidden: boolean;
     onlyChanged: boolean;
   },
-  formatPath?: (relativePath: string) => string,
+  describeTarget?: (relativePath: string) => ConfirmTargetDisplay,
+  hasExternalTargets = false,
 ) {
   return (
     <ul className="library-confirm-path-list sp-mono">
       {paths.slice(0, 8).map((p) => {
         const isDir = findEntryByPath(p, selectionCtx)?.kind === "dir";
-        const label = formatPath ? formatPath(p) : p;
-        return <li key={p}>{isDir ? `${label}/` : label}</li>;
+        const target = describeTarget ? describeTarget(p) : { isExternal: false, primaryPath: p };
+        const label = isDir ? `${target.primaryPath}/` : target.primaryPath;
+        const fullLabel = target.fullPath ? (isDir ? `${target.fullPath}/` : target.fullPath) : undefined;
+        return (
+          <li key={p} className="library-confirm-path-item">
+            <span className="library-confirm-path-main">
+              {renderSourceTag(target.isExternal, hasExternalTargets)}
+              <span>{label}</span>
+            </span>
+            {fullLabel && <span className="library-confirm-path-full">{fullLabel}</span>}
+          </li>
+        );
       })}
       {paths.length > 8 && <li>+{paths.length - 8} …</li>}
     </ul>
@@ -42,7 +64,8 @@ export function WorkspaceFilesConfirmDialogs({
   pendingTrash,
   trashing,
   selectionCtx,
-  formatPath,
+  describeTarget,
+  hasExternalTargets = false,
   onCancelDiscard,
   onConfirmDiscard,
   onCancelTrash,
@@ -57,7 +80,8 @@ export function WorkspaceFilesConfirmDialogs({
     showHidden: boolean;
     onlyChanged: boolean;
   };
-  formatPath?: (relativePath: string) => string;
+  describeTarget?: (relativePath: string) => ConfirmTargetDisplay;
+  hasExternalTargets?: boolean;
   onCancelDiscard: () => void;
   onConfirmDiscard: () => void;
   onCancelTrash: () => void;
@@ -97,52 +121,63 @@ export function WorkspaceFilesConfirmDialogs({
                 )}
               </p>
               <ul className="library-confirm-risk-list">
-                {pendingTrash.dirtyConfirm.dirtyRepos.map((repo) => (
-                  <li key={repo.relativePath} className="library-confirm-risk-item">
-                    <div className="library-confirm-risk-repo">
-                      <span className="sp-mono">{formatPath ? formatPath(repo.relativePath) : repo.relativePath}</span>
-                      {repo.branch && <span className="library-confirm-risk-branch sp-mono">{repo.branch}</span>}
-                    </div>
-                    <div className="library-confirm-risk-stats">
-                      {repo.dirtyCount > 0 && (
-                        <span>
-                          {t("library.cleanup.riskDirtyDetail", "{dirty} 处未提交改动", {
-                            dirty: repo.dirtyCount,
-                          })}
-                        </span>
-                      )}
-                      {repo.unpushedCount > 0 && (
-                        <span>
-                          {t("library.cleanup.riskUnpushedDetail", "{unpushed} 个未推送提交", {
-                            unpushed: repo.unpushedCount,
-                          })}
-                        </span>
-                      )}
-                      {repo.hasStash && (
-                        <span>{t("library.cleanup.riskHasStash", "存在未清理的 Git Stash 暂存")}</span>
-                      )}
-                      {repo.gitStatusUnknown ? (
-                        <span>{t("library.files.repoGitUnknown", "Git 状态未知")}</span>
-                      ) : (
-                        !repo.hasUpstream && (
-                          <span>{t("library.cleanup.riskNoUpstream", "未关联远程 upstream 分支")}</span>
-                        )
-                      )}
-                    </div>
-                    {repo.sampleFiles && repo.sampleFiles.length > 0 && (
-                      <div className="library-confirm-risk-samples sp-mono">
-                        {repo.sampleFiles.slice(0, 5).join(", ")}
+                {pendingTrash.dirtyConfirm.dirtyRepos.map((repo) => {
+                  const target = describeTarget
+                    ? describeTarget(repo.relativePath)
+                    : { isExternal: false, primaryPath: repo.relativePath };
+                  return (
+                    <li key={repo.relativePath} className="library-confirm-risk-item">
+                      <div className="library-confirm-risk-repo">
+                        {renderSourceTag(target.isExternal, hasExternalTargets)}
+                        <span className="sp-mono">{target.primaryPath}</span>
+                        {repo.branch && <span className="library-confirm-risk-branch sp-mono">{repo.branch}</span>}
                       </div>
-                    )}
-                  </li>
-                ))}
+                      {target.fullPath && (
+                        <div className="library-confirm-path-full sp-mono">{target.fullPath}</div>
+                      )}
+                      <div className="library-confirm-risk-stats">
+                        {repo.dirtyCount > 0 && (
+                          <span>
+                            {t("library.cleanup.riskDirtyDetail", "{dirty} 处未提交改动", {
+                              dirty: repo.dirtyCount,
+                            })}
+                          </span>
+                        )}
+                        {repo.unpushedCount > 0 && (
+                          <span>
+                            {t("library.cleanup.riskUnpushedDetail", "{unpushed} 个未推送提交", {
+                              unpushed: repo.unpushedCount,
+                            })}
+                          </span>
+                        )}
+                        {repo.hasStash && (
+                          <span>{t("library.cleanup.riskHasStash", "存在未清理的 Git Stash 暂存")}</span>
+                        )}
+                        {repo.gitStatusUnknown ? (
+                          <span>{t("library.files.repoGitUnknown", "Git 状态未知")}</span>
+                        ) : (
+                          !repo.hasUpstream && (
+                            <span>{t("library.cleanup.riskNoUpstream", "未关联远程 upstream 分支")}</span>
+                          )
+                        )}
+                      </div>
+                      {repo.sampleFiles && repo.sampleFiles.length > 0 && (
+                        <div className="library-confirm-risk-samples sp-mono">
+                          {repo.sampleFiles.slice(0, 5).join(", ")}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
-              {pendingTrash.paths.length > 0 && renderConfirmPathList(pendingTrash.paths, selectionCtx, formatPath)}
+              {pendingTrash.paths.length > 0 &&
+                renderConfirmPathList(pendingTrash.paths, selectionCtx, describeTarget, hasExternalTargets)}
             </div>
           ) : (
             <div className="library-confirm-paths">
               <p>{t("library.files.trashConfirmBody", "所选内容将安全移入系统废纸篓，必要时可在系统废纸篓中恢复。")}</p>
-              {pendingTrash && renderConfirmPathList(pendingTrash.paths, selectionCtx, formatPath)}
+              {pendingTrash &&
+                renderConfirmPathList(pendingTrash.paths, selectionCtx, describeTarget, hasExternalTargets)}
             </div>
           )
         }

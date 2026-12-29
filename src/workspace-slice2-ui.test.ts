@@ -149,4 +149,64 @@ describe('library-of-ai slice-2 UI models (#84/#107/#113/#118/#132)', () => {
       externalRoot: map.get('x:1'),
     });
   });
+
+  it('external target rework helpers cap huge dir renders, prune oversized restores, and disambiguate confirm targets (F1/F2/F3/F4)', async () => {
+    const mod = (await import(pathToFileURL(resolve(REPO_ROOT, 'ui/src/workspace-files-model.ts')).href)) as {
+      MAX_RENDERED_DIR_ENTRIES: number;
+      sliceRenderedDirEntries: <T>(entries: readonly T[], limit?: number) => { visible: readonly T[]; omittedCount: number };
+      pruneOversizedExpandedDirs: (
+        expanded: Readonly<Record<string, boolean>>,
+        dirEntries: Readonly<Record<string, readonly unknown[]>>,
+        limit?: number,
+      ) => { expandedDirs: Record<string, boolean>; droppedDirs: string[] };
+      summarizeVisibleHiddenCount: (input: {
+        rootHiddenCount: number;
+        dirHiddenCounts: Readonly<Record<string, number>>;
+        expandedDirs: Readonly<Record<string, boolean>>;
+        externalRoots?: readonly { relativePath: string; name: string; path: string; unavailable?: true }[];
+        onlyChanged: boolean;
+      }) => { count: number; hasUnloadedExternal: boolean };
+      buildExternalRootDisplayMap: (roots: readonly { relativePath: string; name: string; path: string }[]) => Map<string, { label: string; parentDisplay: string }>;
+      formatWorkspaceDisplayPath: (p: string, map: ReadonlyMap<string, unknown>) => { displayPath: string; fullPath: string; isExternal: boolean };
+      describeConfirmTarget: (p: string, map: ReadonlyMap<string, unknown>) => { isExternal: boolean; primaryPath: string; fullPath?: string };
+    };
+
+    // F1: render cap + auto-collapse oversized dir on refresh + honest hidden count across external roots
+    const huge = Array.from({ length: mod.MAX_RENDERED_DIR_ENTRIES + 42 }, (_, i) => i);
+    const sliced = mod.sliceRenderedDirEntries(huge);
+    assert.equal(sliced.visible.length, mod.MAX_RENDERED_DIR_ENTRIES);
+    assert.equal(sliced.omittedCount, 42);
+    assert.deepEqual(
+      mod.pruneOversizedExpandedDirs(
+        { 'x:1': true, 'x:1/node_modules': true, 'x:1/node_modules/pkg': true, docs: true },
+        { 'x:1': [1, 2], 'x:1/node_modules': huge, docs: [1] },
+      ),
+      { expandedDirs: { 'x:1': true, docs: true }, droppedDirs: ['x:1/node_modules', 'x:1/node_modules/pkg'] },
+    );
+    const extList = [{ relativePath: 'x:1', name: 'Atlas', path: '/tmp/.acc/materials/Atlas' }];
+    assert.deepEqual(
+      mod.summarizeVisibleHiddenCount({ rootHiddenCount: 1, dirHiddenCounts: {}, expandedDirs: {}, externalRoots: extList, onlyChanged: false }),
+      { count: 1, hasUnloadedExternal: true },
+    );
+    assert.deepEqual(
+      mod.summarizeVisibleHiddenCount({ rootHiddenCount: 1, dirHiddenCounts: { 'x:1': 2 }, expandedDirs: { 'x:1': true }, externalRoots: extList, onlyChanged: false }),
+      { count: 3, hasUnloadedExternal: false },
+    );
+
+    // F2 + F3 + F4: local docs/note.md vs external /projects/docs/note.md, trailing distinguishing parent, no raw x: fallback
+    const map = mod.buildExternalRootDisplayMap([
+      { relativePath: 'x:docs', name: 'docs', path: '/projects/docs' },
+      { relativePath: 'x:a1', name: 'Atlas', path: '/tmp/.files-acceptance-JH8rWV/project/Atlas' },
+      { relativePath: 'x:a2', name: 'Atlas', path: '/tmp/.files-acceptance-JH8rWV/materials/Atlas' },
+    ]);
+    assert.equal(map.get('x:a1')?.parentDisplay, '…/project');
+    assert.equal(map.get('x:a2')?.parentDisplay, '…/materials');
+    assert.deepEqual(mod.describeConfirmTarget('docs/note.md', map), { isExternal: false, primaryPath: 'docs/note.md' });
+    assert.deepEqual(mod.describeConfirmTarget('x:docs/note.md', map), {
+      isExternal: true,
+      primaryPath: 'docs/note.md',
+      fullPath: '/projects/docs/note.md',
+    });
+    assert.equal(mod.formatWorkspaceDisplayPath('x:unknown123/a.txt', new Map()).displayPath, 'a.txt');
+  });
 });
