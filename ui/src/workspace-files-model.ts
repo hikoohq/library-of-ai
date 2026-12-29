@@ -7,6 +7,12 @@ import type {
   WorkspaceRepoGitSummary,
 } from "./library-types.js";
 
+export const MAX_RENDERED_DIR_ENTRIES = 500;
+
+export function isExternalRootKey(relativePath: string): boolean {
+  return /^x:[^/]+$/.test(relativePath);
+}
+
 export type WorkspaceFileSaveErrorKind = "conflict" | "not_found" | "other";
 
 function readErrorDetailCode(err: unknown): string {
@@ -30,14 +36,89 @@ export function splitEntryPath(relativePath: string): { fileName: string; dirPat
   return { fileName: relativePath.slice(idx + 1), dirPath: relativePath.slice(0, idx) };
 }
 
-export function isExternalRootKey(relativePath: string): boolean {
-  return /^x:[^/]+$/.test(relativePath);
-}
-
 function stripExternalRootPrefix(relativePath: string): string {
   if (!relativePath.startsWith("x:")) return relativePath;
   const idx = relativePath.indexOf("/");
   return idx < 0 ? "" : relativePath.slice(idx + 1);
+}
+
+export function sliceRenderedDirEntries<T>(
+  entries: readonly T[],
+  limit = MAX_RENDERED_DIR_ENTRIES,
+): { visible: readonly T[]; omittedCount: number } {
+  if (entries.length <= limit) return { visible: entries, omittedCount: 0 };
+  return { visible: entries.slice(0, limit), omittedCount: entries.length - limit };
+}
+
+/**
+ * Collapses any expanded directory (and its descendants) whose entry count exceeded the render cap
+ * so refreshes and filter toggles never automatically restore/re-render huge folders like `node_modules`.
+ */
+export function pruneOversizedExpandedDirs(
+  expandedDirs: Readonly<Record<string, boolean>>,
+  dirEntries: Readonly<Record<string, readonly unknown[]>>,
+  limit = MAX_RENDERED_DIR_ENTRIES,
+  rememberedOversized?: ReadonlySet<string>,
+): { expandedDirs: Record<string, boolean>; droppedDirs: string[] } {
+  const oversized: string[] = [];
+  for (const [dir, open] of Object.entries(expandedDirs)) {
+    if (!open || !dir) continue;
+    const entries = dirEntries[dir];
+    if ((entries && entries.length > limit) || rememberedOversized?.has(dir)) {
+      oversized.push(dir);
+    }
+  }
+  if (oversized.length === 0) {
+    return { expandedDirs: expandedDirs as Record<string, boolean>, droppedDirs: [] };
+  }
+  const next: Record<string, boolean> = {};
+  const droppedDirs: string[] = [];
+  for (const [dir, open] of Object.entries(expandedDirs)) {
+    if (!open) continue;
+    if (pathMatchesDeleted(dir, oversized)) {
+      droppedDirs.push(dir);
+    } else {
+      next[dir] = true;
+    }
+  }
+  return { expandedDirs: next, droppedDirs };
+}
+
+function isDirVisiblyExpanded(
+  dirPath: string,
+  expandedDirs: Readonly<Record<string, boolean>>,
+): boolean {
+  if (!dirPath || !expandedDirs[dirPath]) return false;
+  let idx = dirPath.indexOf("/");
+  while (idx !== -1) {
+    if (!expandedDirs[dirPath.slice(0, idx)]) return false;
+    idx = dirPath.indexOf("/", idx + 1);
+  }
+  return true;
+}
+
+export function summarizeVisibleHiddenCount(input: {
+  rootHiddenCount: number;
+  dirHiddenCounts: Readonly<Record<string, number>>;
+  expandedDirs: Readonly<Record<string, boolean>>;
+  externalRoots?: readonly WorkspaceExternalRoot[];
+  onlyChanged: boolean;
+}): { count: number; hasUnloadedExternal: boolean } {
+  let count = Math.max(0, input.rootHiddenCount);
+  const availableExternal = (input.externalRoots ?? []).filter((root) => !root.unavailable);
+  if (input.onlyChanged) {
+    return { count, hasUnloadedExternal: availableExternal.length > 0 };
+  }
+  for (const [dir, hidden] of Object.entries(input.dirHiddenCounts)) {
+    if (!dir || hidden <= 0) continue;
+    if (isDirVisiblyExpanded(dir, input.expandedDirs)) {
+      count += hidden;
+    }
+  }
+  const hasUnloadedExternal = availableExternal.some(
+    (root) => !(root.relativePath in input.dirHiddenCounts) || !input.expandedDirs[root.relativePath],
+  );
+  return { count, hasUnloadedExternal };
 }
 
 export interface ExternalRootDisplay {
@@ -60,11 +141,11 @@ function splitFsPath(rawPath: string): {
 
 function formatCompactParent(
   parsed: ReturnType<typeof splitFsPath>,
-  minSegments: number,
+  keepSegments: number,
 ): string {
   const parentParts = parsed.parts.slice(0, -1);
   if (parentParts.length === 0) return "";
-  const keep = Math.max(2, minSegments);
+  const keep = Math.max(1, keepSegments);
   if (parentParts.length <= keep) {
     return `${parsed.leadingSlash ? "/" : ""}${parentParts.join(parsed.sep)}`;
   }
@@ -100,7 +181,7 @@ export function buildExternalRootDisplayMap(
       map.set(root.relativePath, {
         root,
         label,
-        parentDisplay: formatCompactParent(parsed, 2),
+        parentDisplay: formatCompactParent(parsed, 1),
       });
       continue;
     }
@@ -127,7 +208,7 @@ export function buildExternalRootDisplayMap(
       map.set(root.relativePath, {
         root,
         label,
-        parentDisplay: formatCompactParent(parsed, Math.max(2, chosenDepth - 1)),
+        parentDisplay: formatCompactParent(parsed, Math.max(1, chosenDepth - 1)),
       });
     }
   }
@@ -138,7 +219,7 @@ export function formatWorkspaceDisplayPath(
   relativePath: string,
   displayMap: ReadonlyMap<string, ExternalRootDisplay>,
 ): { displayPath: string; fullPath: string; isExternal: boolean; externalRoot?: ExternalRootDisplay } {
-  if (!relativePath || displayMap.size === 0) {
+  if (!relativePath) {
     return { displayPath: relativePath, fullPath: relativePath, isExternal: false };
   }
   const direct = displayMap.get(relativePath);
@@ -168,8 +249,36 @@ export function formatWorkspaceDisplayPath(
         externalRoot: rootInfo,
       };
     }
+    if (isExternalRootKey(prefix)) {
+      const inner = relativePath.slice(slashIdx + 1);
+      return { displayPath: inner, fullPath: inner, isExternal: true };
+    }
+  }
+  if (isExternalRootKey(relativePath)) {
+    return { displayPath: "", fullPath: "", isExternal: true };
   }
   return { displayPath: relativePath, fullPath: relativePath, isExternal: false };
+}
+
+export interface ConfirmTargetDisplay {
+  readonly isExternal: boolean;
+  readonly primaryPath: string;
+  readonly fullPath?: string;
+}
+
+export function describeConfirmTarget(
+  relativePath: string,
+  displayMap: ReadonlyMap<string, ExternalRootDisplay>,
+): ConfirmTargetDisplay {
+  const info = formatWorkspaceDisplayPath(relativePath, displayMap);
+  if (!info.isExternal) {
+    return { isExternal: false, primaryPath: info.displayPath };
+  }
+  return {
+    isExternal: true,
+    primaryPath: info.displayPath,
+    fullPath: info.fullPath && info.fullPath !== info.displayPath ? info.fullPath : info.externalRoot?.root.path,
+  };
 }
 
 export type NewWorkspaceFilePathResult =

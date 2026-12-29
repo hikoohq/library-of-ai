@@ -837,6 +837,7 @@ const LIBRARY_MESSAGES: MessageBundle = {
   "library.files.onlyChanged": { "zh-CN": "仅看改动", en: "Changed Only" },
   "library.files.showHidden": { "zh-CN": "显示隐藏", en: "Show Hidden" },
   "library.files.showHiddenCount": { "zh-CN": "隐藏 ({count})", en: "Hidden ({count})" },
+  "library.files.showHiddenCountPlus": { "zh-CN": "隐藏 ({count}+)", en: "Hidden ({count}+)" },
   "library.files.jumpDocs": { "zh-CN": "定位 docs/", en: "Go to docs/" },
   "library.files.revealRoot": { "zh-CN": "在访达显示", en: "Reveal in Finder" },
   "library.files.revealItem": { "zh-CN": "在访达中显示", en: "Reveal in File Manager" },
@@ -886,7 +887,20 @@ const LIBRARY_MESSAGES: MessageBundle = {
   },
   "library.files.emptyChanged": { "zh-CN": "暂无改动或最近修改文件", en: "No changed or recent files" },
   "library.files.emptyChangedHint": { "zh-CN": "所有 Git 仓当前均干净，且没有近期修改的非 Git 文件。", en: "All Git repos are clean with no recently modified files." },
+  "library.files.emptyChangedScanned": { "zh-CN": "已扫描范围内无改动", en: "No changes in scanned folders" },
+  "library.files.emptyChangedScannedHint": {
+    "zh-CN": "已访问的目录均无未提交改动或近期修改；下方不可访问的外部目标未纳入扫描。",
+    en: "Scanned folders have no uncommitted or recent changes; unavailable external targets below were not scanned.",
+  },
   "library.files.truncatedHint": { "zh-CN": "当前目录文件较多，仅展示部分内容，可在访达中查看全部。", en: "This folder has many items, so only some are shown. Open it in Finder to see everything." },
+  "library.files.renderCappedFinder": {
+    "zh-CN": "已展示前 {shown} 项，另有 {omitted} 项未显示（可在访达中查看全部）",
+    en: "Showing first {shown} items; {omitted} more not shown (open in Finder to view all)",
+  },
+  "library.files.renderCappedFileManager": {
+    "zh-CN": "已展示前 {shown} 项，另有 {omitted} 项未显示（可在文件管理器中查看全部）",
+    en: "Showing first {shown} items; {omitted} more not shown (open in File Manager to view all)",
+  },
   "library.files.badgeCloned": { "zh-CN": "克隆", en: "Cloned" },
   "library.files.badgeExternalTarget": { "zh-CN": "外部目标", en: "External" },
   "library.files.sectionWorkspaceRoot": { "zh-CN": "本工作区", en: "Workspace" },
