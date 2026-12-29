@@ -53,6 +53,7 @@ import {
   MAX_EXPORT_EXCLUDES,
   clearExportExcludesState,
   parseExportExcludeBatch,
+  planArchiveCleanupWithEditorGuard,
   planUnregisterWithEditorGuard,
   replaceExportExcludeRule,
   resolvePendingExportExcludes,
@@ -340,12 +341,24 @@ export function WorkspaceDetail({
   const [filesEditorDirty, setFilesEditorDirty] = useState(false);
   const [filesDirtyPath, setFilesDirtyPath] = useState<string | null>(null);
   const filesSaveRef = useRef<(() => Promise<boolean>) | null>(null);
-  const [pendingUnregisterGuard, setPendingUnregisterGuard] = useState<{
-    workspace: { id: string; name: string; rootMissing?: boolean; relayThreadCount?: number };
-    kind: UnregisterGuardKind;
-    fileName: string;
-    canSave: boolean;
-  } | null>(null);
+  const [pendingUnregisterGuard, setPendingUnregisterGuard] = useState<
+    | {
+        mode: "unregister";
+        workspace: { id: string; name: string; rootMissing?: boolean; relayThreadCount?: number };
+        kind: UnregisterGuardKind;
+        fileName: string;
+        canSave: boolean;
+      }
+    | {
+        mode: "archive-cleanup";
+        kind: UnregisterGuardKind;
+        fileName: string;
+        canSave: boolean;
+        onProceed: () => void;
+        onPreparePreserveChecked: (preserve: boolean) => void;
+      }
+    | null
+  >(null);
   const [savingBeforeUnregister, setSavingBeforeUnregister] = useState(false);
   const [servicesModalDirty, setServicesModalDirty] = useState(false);
   const [servicesSummary, setServicesSummary] = useState<WorkspaceServicesSummary | null>(null);
@@ -394,8 +407,8 @@ export function WorkspaceDetail({
   const inspectLoadedWsRef = useRef<string | null>(null);
 
   const loadCleanupInspect = useCallback(
-    async (workspaceId: string) => {
-      if (!bridge || !workspaceId) return;
+    async (workspaceId: string): Promise<WorkspaceCleanupInspectResponse | null> => {
+      if (!bridge || !workspaceId) return null;
       const seq = ++inspectSeqRef.current;
       inspectLoadedWsRef.current = workspaceId;
       setCleanupLoading(true);
@@ -404,11 +417,12 @@ export function WorkspaceDetail({
         const res = await bridge.invoke<WorkspaceCleanupInspectResponse>("workspaces.cleanup.inspect", {
           workspaceId,
         });
-        if (seq !== inspectSeqRef.current) return;
+        if (seq !== inspectSeqRef.current) return null;
         setCleanupInspect(res);
         onStatus("", false);
+        return res;
       } catch (err) {
-        if (seq !== inspectSeqRef.current) return;
+        if (seq !== inspectSeqRef.current) return null;
         const msg = errorText(err);
         if (cleanupInspectRef.current) {
           toast.push({ tone: "error", title: t("library.cleanup.loadFailed", "盘点工作区失败"), text: msg });
@@ -416,6 +430,7 @@ export function WorkspaceDetail({
           inspectLoadedWsRef.current = null;
           setCleanupError(err);
         }
+        return null;
       } finally {
         if (seq === inspectSeqRef.current) setCleanupLoading(false);
       }
@@ -1346,6 +1361,7 @@ export function WorkspaceDetail({
         return;
       }
       setPendingUnregisterGuard({
+        mode: "unregister",
         workspace,
         kind: decision.kind,
         fileName: decision.fileName,
@@ -1353,6 +1369,31 @@ export function WorkspaceDetail({
       });
     },
     [detail.group, detail.rootMissing, filesDirtyPath, filesEditorDirty, onUnregister, pageConfigDirty],
+  );
+
+  const handleGuardArchiveCleanup = useCallback(
+    (onProceed: () => void, onPreparePreserveChecked: (preserve: boolean) => void) => {
+      const decision = planArchiveCleanupWithEditorGuard({
+        includesChatArchive: true,
+        fileDirty: filesEditorDirty,
+        configDirty: pageConfigDirty,
+        dirtyFilePath: filesDirtyPath,
+        rootMissing: Boolean(detail.rootMissing),
+      });
+      if (decision.action === "proceed") {
+        onProceed();
+        return;
+      }
+      setPendingUnregisterGuard({
+        mode: "archive-cleanup",
+        kind: decision.kind,
+        fileName: decision.fileName,
+        canSave: decision.canSave,
+        onProceed,
+        onPreparePreserveChecked,
+      });
+    },
+    [detail.rootMissing, filesDirtyPath, filesEditorDirty, pageConfigDirty],
   );
 
   const panelClass = `spc-panel library-detail-cards${justCreated ? " spc-unlock-enter" : ""}`;
@@ -1689,6 +1730,7 @@ export function WorkspaceDetail({
                     onAfterCleanup={handleRefreshAll}
                     onBeforeArchiveCleanup={onBeforeArchiveCleanup}
                     onArchiveCleanupAborted={onArchiveCleanupAborted}
+                    onGuardArchiveCleanup={handleGuardArchiveCleanup}
                     onCleaned={onCleaned}
                     onUnregister={handleGuardedUnregister}
                     onStatus={onStatus}
@@ -2427,9 +2469,13 @@ export function WorkspaceDetail({
               disabled={savingBeforeUnregister}
               onClick={() => {
                 if (!pendingUnregisterGuard) return;
-                const target = pendingUnregisterGuard.workspace;
+                const req = pendingUnregisterGuard;
                 setPendingUnregisterGuard(null);
-                onUnregister(target);
+                if (req.mode === "archive-cleanup") {
+                  req.onProceed();
+                } else {
+                  onUnregister(req.workspace);
+                }
               }}
             >
               {t("library.unregister.discardAndContinue", "放弃修改并继续")}
@@ -2442,17 +2488,27 @@ export function WorkspaceDetail({
                 disabled={savingBeforeUnregister}
                 onClick={() => {
                   if (!pendingUnregisterGuard || savingBeforeUnregister) return;
-                  const { workspace: target, kind } = pendingUnregisterGuard;
+                  const req = pendingUnregisterGuard;
                   setSavingBeforeUnregister(true);
                   void (async () => {
                     try {
-                      if (kind === "config" || kind === "both") {
+                      if (req.kind === "config" || req.kind === "both") {
                         if (!(await handleSaveAll())) return;
                       }
-                      if (kind === "file" || kind === "both") {
+                      if (req.kind === "file" || req.kind === "both") {
                         if ((await filesSaveRef.current?.()) !== true) return;
                       }
-                      onUnregister(target);
+                      if (req.mode === "archive-cleanup") {
+                        req.onPreparePreserveChecked(true);
+                        const fresh = await loadCleanupInspect(detail.id);
+                        if (!fresh) {
+                          req.onPreparePreserveChecked(false);
+                          return;
+                        }
+                        req.onProceed();
+                      } else {
+                        onUnregister(req.workspace);
+                      }
                     } finally {
                       setSavingBeforeUnregister(false);
                       setPendingUnregisterGuard(null);
@@ -2468,28 +2524,45 @@ export function WorkspaceDetail({
       >
         <p className="sp-confirm-text" style={{ margin: 0 }}>
           {pendingUnregisterGuard?.kind === "config"
-            ? t(
-                "library.unregister.dirtyConfigText",
-                "当前工作区配置存在未保存的修改。取消登记会移除当前工作区登记并关闭配置页；请先保存，或明确放弃修改后再继续。",
-              )
+            ? pendingUnregisterGuard.mode === "archive-cleanup"
+              ? t(
+                  "library.cleanup.dirtyConfigText",
+                  "当前工作区配置存在未保存的修改。清理聊天归档（.hikoo/）会取消本工作区登记并关闭配置页；请先保存，或明确放弃修改后再继续。",
+                )
+              : t(
+                  "library.unregister.dirtyConfigText",
+                  "当前工作区配置存在未保存的修改。取消登记会移除当前工作区登记并关闭配置页；请先保存，或明确放弃修改后再继续。",
+                )
             : pendingUnregisterGuard?.kind === "both"
               ? pendingUnregisterGuard.canSave
-                ? t(
-                    "library.unregister.dirtyBothText",
-                    "当前工作区配置与文件「{name}」均存在未保存的修改。请先保存，或明确放弃修改后再继续。",
-                    { name: pendingUnregisterGuard.fileName || t("library.files.dirtyLabel", "文件编辑") },
-                  )
+                ? pendingUnregisterGuard.mode === "archive-cleanup"
+                  ? t(
+                      "library.cleanup.dirtyBothText",
+                      "当前工作区配置与文件「{name}」均存在未保存的修改。清理聊天归档（.hikoo/）会取消本工作区登记并关闭详情；请先保存，或明确放弃修改后再继续。",
+                      { name: pendingUnregisterGuard.fileName || t("library.files.dirtyLabel", "文件编辑") },
+                    )
+                  : t(
+                      "library.unregister.dirtyBothText",
+                      "当前工作区配置与文件「{name}」均存在未保存的修改。请先保存，或明确放弃修改后再继续。",
+                      { name: pendingUnregisterGuard.fileName || t("library.files.dirtyLabel", "文件编辑") },
+                    )
                 : t(
                     "library.unregister.dirtyBothRootMissingText",
                     "当前工作区配置与文件「{name}」均存在未保存的修改，但当前根目录无法访问，文件无法写回磁盘。你可以取消并保留草稿，或明确放弃修改后继续。",
                     { name: pendingUnregisterGuard.fileName || t("library.files.dirtyLabel", "文件编辑") },
                   )
               : pendingUnregisterGuard?.canSave
-                ? t(
-                    "library.unregister.dirtyText",
-                    "文件「{name}」存在未保存的编辑内容。取消登记不会删除磁盘目录，但会关闭当前编辑器；请先保存至磁盘，或明确放弃修改后再继续。",
-                    { name: pendingUnregisterGuard.fileName || t("library.files.dirtyLabel", "文件编辑") },
-                  )
+                ? pendingUnregisterGuard.mode === "archive-cleanup"
+                  ? t(
+                      "library.cleanup.dirtyFileText",
+                      "文件「{name}」存在未保存的编辑内容。清理聊天归档（.hikoo/）会取消本工作区登记并关闭编辑器；请先保存至磁盘，或明确放弃修改后再继续。",
+                      { name: pendingUnregisterGuard.fileName || t("library.files.dirtyLabel", "文件编辑") },
+                    )
+                  : t(
+                      "library.unregister.dirtyText",
+                      "文件「{name}」存在未保存的编辑内容。取消登记不会删除磁盘目录，但会关闭当前编辑器；请先保存至磁盘，或明确放弃修改后再继续。",
+                      { name: pendingUnregisterGuard.fileName || t("library.files.dirtyLabel", "文件编辑") },
+                    )
                 : t(
                     "library.unregister.dirtyRootMissingText",
                     "文件「{name}」存在未保存的编辑内容，但当前根目录无法访问，无法写回磁盘。你可以取消并保留草稿，或明确放弃修改后继续。",

@@ -106,4 +106,53 @@ describe('library-of-ai file editing and export selection', () => {
       { value: 'repo-b', label: 'repo-b · …/ws/repo-b' },
     );
   });
+
+  it('W19 F5: guards archive cleanup for unsaved drafts even when unchecked and preserves selectable selection across re-inspect', async () => {
+    const modUrl = pathToFileURL(resolve(REPO_ROOT, 'ui/src/library-validation.ts')).href;
+    const mod = (await import(modUrl)) as {
+      planArchiveCleanupWithEditorGuard: (input: {
+        includesChatArchive: boolean;
+        fileDirty: boolean;
+        configDirty: boolean;
+        dirtyFilePath?: string | null;
+        rootMissing?: boolean;
+      }) => { action: string; kind?: string; fileName?: string; canSave?: boolean };
+      preserveSelectableCleanupIds: (
+        prevCheckedIds: ReadonlySet<string>,
+        categories: readonly { readonly items: readonly { readonly id: string; readonly selectable: boolean }[] }[],
+      ) => Set<string>;
+    };
+
+    assert.deepEqual(
+      mod.planArchiveCleanupWithEditorGuard({
+        includesChatArchive: true,
+        fileDirty: true,
+        configDirty: false,
+        dirtyFilePath: 'notes.md',
+      }),
+      { action: 'prompt', kind: 'file', fileName: 'notes.md', canSave: true },
+    );
+    assert.deepEqual(
+      mod.planArchiveCleanupWithEditorGuard({
+        includesChatArchive: false,
+        fileDirty: true,
+        configDirty: false,
+        dirtyFilePath: 'notes.md',
+      }),
+      { action: 'proceed' },
+    );
+    assert.deepEqual(
+      [
+        ...mod.preserveSelectableCleanupIds(new Set(['.hikoo', 'blocked-item']), [
+          {
+            items: [
+              { id: '.hikoo', selectable: true },
+              { id: 'blocked-item', selectable: false },
+            ],
+          },
+        ]),
+      ],
+      ['.hikoo'],
+    );
+  });
 });

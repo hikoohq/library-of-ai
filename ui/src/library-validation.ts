@@ -252,6 +252,36 @@ export function planUnregisterWithEditorGuard(input: {
   };
 }
 
+/** Determines whether archive cleanup (which unregisters the workspace and closes detail) must protect unsaved edits. */
+export function planArchiveCleanupWithEditorGuard(input: {
+  includesChatArchive: boolean;
+  fileDirty: boolean;
+  configDirty: boolean;
+  dirtyFilePath?: string | null;
+  rootMissing?: boolean;
+}): UnregisterEditorGuardDecision {
+  if (!input.includesChatArchive) return { action: "proceed" };
+  return planUnregisterWithEditorGuard(input);
+}
+
+/** Preserves user-checked cleanup item IDs that remain selectable in a refreshed inspect snapshot. */
+export function preserveSelectableCleanupIds(
+  prevCheckedIds: ReadonlySet<string>,
+  categories: readonly { readonly items: readonly { readonly id: string; readonly selectable: boolean }[] }[],
+): Set<string> {
+  const selectable = new Set<string>();
+  for (const cat of categories) {
+    for (const item of cat.items) {
+      if (item.selectable) selectable.add(item.id);
+    }
+  }
+  const next = new Set<string>();
+  for (const id of prevCheckedIds) {
+    if (selectable.has(id)) next.add(id);
+  }
+  return next;
+}
+
 export interface GitDrawerRepoSelection {
   repoId: string;
   targetInvalid: boolean;
