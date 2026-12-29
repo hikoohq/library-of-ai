@@ -1585,8 +1585,8 @@ export function WorkspaceDetail({
               pageDraft.draft.sandbox.extraWritePaths.length > 0
                 ? [{ key: "extraPaths", label: t("library.adv.sum.extraPaths", "目录 +{count}", { count: pageDraft.draft.sandbox.extraWritePaths.length }) }]
                 : []),
-              ...(!detail.rootMissing && pageDraft.draft.sandbox.localPortMode === "all-local"
-                ? [{ key: "allLocalPorts", label: t("library.adv.sum.allLocalPorts", "全本机端口"), tone: "warn" as const }]
+              ...(!detail.rootMissing && pageDraft.draft.sandbox.localPortMode === "restricted"
+                ? [{ key: "restrictedPorts", label: t("library.adv.sum.restrictedPorts", "受控端口") }]
                 : []),
               ...(!detail.rootMissing && pageDraft.draft.sandbox.egressMode === "offline"
                 ? [{ key: "egressOffline", label: t("library.adv.sum.egressOffline", "断外网") }]

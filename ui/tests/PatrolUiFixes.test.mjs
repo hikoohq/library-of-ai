@@ -866,6 +866,8 @@ describe("Library patrol UI fixes (PLG-11 UI & PLG-16)", () => {
         resolveWorkspaceSandboxDraft({ fileScope: "workspace-plus", extraWritePaths: ["/Volumes/Disk/cache"] }).extraWritePaths,
         ["/Volumes/Disk/cache"],
       );
+      assert.equal(resolveWorkspaceSandboxDraft(undefined).localPortMode, "all-local");
+      assert.equal(resolveWorkspaceSandboxDraft({ localPortMode: "restricted" }).localPortMode, "restricted");
 
       // W4-02b: real WorkspaceDetail + WorkspaceSandboxCard switches workspace-plus (offline path) -> workspace and submits extraWritePaths: []
       await withFakeDom(async ({ container }) => {

@@ -182,8 +182,8 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
   const localPortOptions = useMemo<readonly PaperSegmentedOption<SandboxLocalPortMode>[]>(() => {
     void locale;
     return [
-      { value: "restricted", label: t("library.sandbox.portMode.restricted", "受控端口（默认）") },
-      { value: "all-local", label: t("library.sandbox.portMode.allLocal", "放开全部本机端口") },
+      { value: "all-local", label: t("library.sandbox.portMode.allLocal", "放开全部本机端口（默认）") },
+      { value: "restricted", label: t("library.sandbox.portMode.restricted", "受控端口白名单") },
     ];
   }, [locale]);
 
@@ -637,13 +637,13 @@ export const WorkspaceSandboxCard = memo(function WorkspaceSandboxCard({
       <div className="library-sandbox-net-group">
         <Field
           label={t("library.sandbox.localPortLabel", "本机端口策略")}
-          htmlFor={`${idPrefix}-port-mode-restricted`}
+          htmlFor={`${idPrefix}-port-mode-all-local`}
           helpTip={
             <HelpTip
               fieldLabel={t("library.sandbox.localPortLabel", "本机端口策略")}
               content={t(
                 "library.sandbox.localPortHint",
-                "受控端口仅放行 Hikoo 必要端口、本工作区已登记服务端口与下方白名单端口，拦截本机其他敏感端口。",
+                "默认放开本机回环端口（便于运行单测与本地开发服务）；切为「受控端口白名单」后仅放行 Hikoo 必要端口、本工作区已登记服务端口与下方白名单端口。",
               )}
             />
           }
