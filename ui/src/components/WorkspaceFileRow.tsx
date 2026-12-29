@@ -90,6 +90,9 @@ interface WorkspaceFileRowProps {
   /** Folder sizes of this level are still being computed. */
   sizePending: boolean;
   repoInfo?: WorkspaceRepoGitSummary;
+  displayPath?: string;
+  fullPath?: string;
+  isExternal?: boolean;
   /** Only redraws the row when the language changes. */
   locale: string;
   /** Always the newest handlers; the ref itself never changes, so typing in the editor leaves the tree alone. */
@@ -110,10 +113,15 @@ export const WorkspaceFileRow = memo(function WorkspaceFileRow({
   coveredByParent,
   sizePending,
   repoInfo,
+  displayPath,
+  fullPath,
+  isExternal = false,
   actions,
 }: WorkspaceFileRowProps) {
   const isDir = entry.kind === "dir";
   const isDeleted = entry.gitStatus === "D";
+  const resolvedDisplayPath = displayPath ?? entry.relativePath;
+  const resolvedFullPath = fullPath ?? entry.relativePath;
   const checkDisabled = Boolean(entry.protected || isDeleted);
   const checkTitle = isDeleted
     ? t("library.files.deletedDisabled", "该文件已在工作区删除（Git 待提交删除）")
@@ -131,9 +139,9 @@ export const WorkspaceFileRow = memo(function WorkspaceFileRow({
       ? (sizePending ? t("library.files.sizeCalculating", "计算中…") : "")
       : formatByteSize(entry.size, entry.sizePartial);
   const { fileName, dirPath } = onlyChanged
-    ? splitEntryPath(entry.relativePath)
+    ? splitEntryPath(resolvedDisplayPath)
     : { fileName: entry.name, dirPath: "" };
-  const hasBadges = hasFileEntryBadges(entry, onlyChanged, repoInfo);
+  const hasBadges = hasFileEntryBadges(entry, onlyChanged, repoInfo, isExternal);
   const gitTipSpec = gitStatusTooltipSpec(entry.gitStatus);
 
   return (
@@ -160,7 +168,7 @@ export const WorkspaceFileRow = memo(function WorkspaceFileRow({
           indeterminate={indeterminate}
           covered={coveredByParent}
           disabled={checkDisabled}
-          ariaLabel={entry.relativePath}
+          ariaLabel={resolvedDisplayPath}
           title={checkTitle}
           onChange={(nextChecked) => actions.current?.toggleCheck(entry.relativePath, nextChecked)}
         />
@@ -170,7 +178,7 @@ export const WorkspaceFileRow = memo(function WorkspaceFileRow({
         type="button"
         className="library-file-main"
         onClick={() => actions.current?.select(entry)}
-        title={entry.relativePath}
+        title={resolvedFullPath}
       >
         <span className={`library-file-chevron-slot${isDir && !onlyChanged ? "" : " is-spacer"}`} aria-hidden="true">
           {isDir && !onlyChanged && (
@@ -197,6 +205,11 @@ export const WorkspaceFileRow = memo(function WorkspaceFileRow({
           </span>
           {hasBadges && (
             <span className="library-file-badges">
+              {onlyChanged && isExternal && (
+                <span className="library-file-tag library-file-tag--external">
+                  {t("library.files.badgeExternalTarget", "外部目标")}
+                </span>
+              )}
               {entry.isCloned && (
                 <span className="library-file-tag library-file-tag--cloned">
                   {t("library.files.badgeCloned", "克隆")}

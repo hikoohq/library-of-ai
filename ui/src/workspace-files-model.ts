@@ -1,4 +1,5 @@
 import type {
+  WorkspaceExternalRoot,
   WorkspaceFileCreateResponse,
   WorkspaceFileEntry,
   WorkspaceFileReadResponse,
@@ -27,6 +28,148 @@ export function splitEntryPath(relativePath: string): { fileName: string; dirPat
   const idx = relativePath.lastIndexOf("/");
   if (idx < 0) return { fileName: relativePath, dirPath: "" };
   return { fileName: relativePath.slice(idx + 1), dirPath: relativePath.slice(0, idx) };
+}
+
+export function isExternalRootKey(relativePath: string): boolean {
+  return /^x:[^/]+$/.test(relativePath);
+}
+
+function stripExternalRootPrefix(relativePath: string): string {
+  if (!relativePath.startsWith("x:")) return relativePath;
+  const idx = relativePath.indexOf("/");
+  return idx < 0 ? "" : relativePath.slice(idx + 1);
+}
+
+export interface ExternalRootDisplay {
+  readonly root: WorkspaceExternalRoot;
+  readonly label: string;
+  readonly parentDisplay: string;
+}
+
+function splitFsPath(rawPath: string): {
+  trimmed: string;
+  parts: string[];
+  sep: "/" | "\\";
+  leadingSlash: boolean;
+} {
+  const sep: "/" | "\\" = rawPath.includes("\\") && !rawPath.includes("/") ? "\\" : "/";
+  const trimmed = rawPath.replace(/[\\/]+$/, "");
+  const parts = trimmed.split(/[\\/]+/).filter(Boolean);
+  return { trimmed, parts, sep, leadingSlash: trimmed.startsWith("/") };
+}
+
+function formatCompactParent(
+  parsed: ReturnType<typeof splitFsPath>,
+  minSegments: number,
+): string {
+  const parentParts = parsed.parts.slice(0, -1);
+  if (parentParts.length === 0) return "";
+  const keep = Math.max(2, minSegments);
+  if (parentParts.length <= keep) {
+    return `${parsed.leadingSlash ? "/" : ""}${parentParts.join(parsed.sep)}`;
+  }
+  return `…${parsed.sep}${parentParts.slice(-keep).join(parsed.sep)}`;
+}
+
+/**
+ * Computes readable, collision-free labels and compact parent subtitles for external target roots
+ * without ever exposing internal `x:<digest>` keys to users.
+ */
+export function buildExternalRootDisplayMap(
+  externalRoots?: readonly WorkspaceExternalRoot[],
+): Map<string, ExternalRootDisplay> {
+  const map = new Map<string, ExternalRootDisplay>();
+  if (!externalRoots || externalRoots.length === 0) return map;
+
+  const parsedList = externalRoots.map((root) => ({
+    root,
+    parsed: splitFsPath(root.path || root.name),
+  }));
+  const byName = new Map<string, typeof parsedList>();
+  for (const item of parsedList) {
+    const key = (item.root.name || item.parsed.parts.at(-1) || "").toLowerCase();
+    const group = byName.get(key);
+    if (group) group.push(item);
+    else byName.set(key, [item]);
+  }
+
+  for (const group of byName.values()) {
+    if (group.length === 1) {
+      const { root, parsed } = group[0]!;
+      const label = root.name || parsed.parts.at(-1) || root.path;
+      map.set(root.relativePath, {
+        root,
+        label,
+        parentDisplay: formatCompactParent(parsed, 2),
+      });
+      continue;
+    }
+
+    const maxDepth = Math.max(...group.map((g) => g.parsed.parts.length), 2);
+    const tailFor = (parsed: ReturnType<typeof splitFsPath>, depth: number): string => {
+      if (parsed.parts.length <= depth) {
+        return parsed.trimmed || parsed.parts.join("/");
+      }
+      return parsed.parts.slice(-depth).join("/");
+    };
+
+    let chosenDepth = maxDepth;
+    for (let d = 2; d <= maxDepth; d += 1) {
+      const seen = new Set(group.map((g) => tailFor(g.parsed, d).toLowerCase()));
+      if (seen.size === group.length) {
+        chosenDepth = d;
+        break;
+      }
+    }
+
+    for (const { root, parsed } of group) {
+      const label = tailFor(parsed, chosenDepth) || root.name || root.path;
+      map.set(root.relativePath, {
+        root,
+        label,
+        parentDisplay: formatCompactParent(parsed, Math.max(2, chosenDepth - 1)),
+      });
+    }
+  }
+  return map;
+}
+
+export function formatWorkspaceDisplayPath(
+  relativePath: string,
+  displayMap: ReadonlyMap<string, ExternalRootDisplay>,
+): { displayPath: string; fullPath: string; isExternal: boolean; externalRoot?: ExternalRootDisplay } {
+  if (!relativePath || displayMap.size === 0) {
+    return { displayPath: relativePath, fullPath: relativePath, isExternal: false };
+  }
+  const direct = displayMap.get(relativePath);
+  if (direct) {
+    return {
+      displayPath: direct.label,
+      fullPath: direct.root.path || direct.label,
+      isExternal: true,
+      externalRoot: direct,
+    };
+  }
+  const slashIdx = relativePath.indexOf("/");
+  if (slashIdx > 0) {
+    const prefix = relativePath.slice(0, slashIdx);
+    const rootInfo = displayMap.get(prefix);
+    if (rootInfo) {
+      const inner = relativePath.slice(slashIdx + 1);
+      const sep = rootInfo.root.path.includes("\\") && !rootInfo.root.path.includes("/") ? "\\" : "/";
+      const base = rootInfo.root.path.replace(/[\\/]+$/, "");
+      const fullPath = base
+        ? `${base}${sep}${sep === "\\" ? inner.replace(/\//g, "\\") : inner}`
+        : `${rootInfo.label}/${inner}`;
+      return {
+        displayPath: `${rootInfo.label}/${inner}`,
+        fullPath,
+        isExternal: true,
+        externalRoot: rootInfo,
+      };
+    }
+  }
+  return { displayPath: relativePath, fullPath: relativePath, isExternal: false };
 }
 
 export type NewWorkspaceFilePathResult =
@@ -218,14 +361,15 @@ export function isProtectedWorkspaceFilePath(
   activePath: string | null,
   readonlyReason?: WorkspaceFileReadonlyReason,
 ): boolean {
-  if (!activePath) return true;
+  if (!activePath || isExternalRootKey(activePath)) return true;
+  const innerPath = stripExternalRootPrefix(activePath);
   return (
     readonlyReason === "HIKOO_INTERNAL" ||
     readonlyReason === "GIT_INTERNAL" ||
-    activePath === ".hikoo" ||
-    activePath.startsWith(".hikoo/") ||
-    activePath === ".git" ||
-    activePath.startsWith(".git/")
+    innerPath === ".hikoo" ||
+    innerPath.startsWith(".hikoo/") ||
+    innerPath === ".git" ||
+    innerPath.startsWith(".git/")
   );
 }
 
@@ -248,12 +392,14 @@ export function hasFileEntryBadges(
   entry: WorkspaceFileEntry,
   onlyChanged: boolean,
   repoInfo?: WorkspaceRepoGitSummary,
+  isExternal = false,
 ): boolean {
   return Boolean(
     entry.isCloned ||
       entry.protected ||
       entry.kind === "symlink" ||
       entry.gitStatus ||
+      (onlyChanged && isExternal) ||
       (onlyChanged && entry.changeReason === "recent" && !entry.gitStatus) ||
       (repoInfo && (repoInfo.unpushedCount > 0 || !repoInfo.hasUpstream || repoInfo.gitStatusUnknown)),
   );

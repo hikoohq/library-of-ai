@@ -107,6 +107,8 @@ describe('library-of-ai slice-2 UI models (#84/#107/#113/#118/#132)', () => {
       pathMatchesDeleted: (file: string, deleted: readonly string[]) => boolean;
       isProtectedWorkspaceFilePath: (p: string | null, reason?: string) => boolean;
       gitStatusTone: (status?: string) => string;
+      buildExternalRootDisplayMap: (roots: readonly { relativePath: string; name: string; path: string }[]) => Map<string, { label: string; parentDisplay: string }>;
+      formatWorkspaceDisplayPath: (p: string, map: ReadonlyMap<string, { label: string; parentDisplay: string; root: { path: string } }>) => { displayPath: string; fullPath: string; isExternal: boolean };
     };
 
     assert.deepEqual(
@@ -124,8 +126,27 @@ describe('library-of-ai slice-2 UI models (#84/#107/#113/#118/#132)', () => {
     assert.equal(mod.pathMatchesDeleted('dir/a.ts', ['dir']), true);
     assert.equal(mod.pathMatchesDeleted('dir2/a.ts', ['dir']), false);
     assert.equal(mod.isProtectedWorkspaceFilePath('.hikoo/workspace.json'), true);
+    assert.equal(mod.isProtectedWorkspaceFilePath('x:ext1'), true);
+    assert.equal(mod.isProtectedWorkspaceFilePath('x:ext1/.git/HEAD'), true);
+    assert.equal(mod.isProtectedWorkspaceFilePath('x:ext1/src/app.ts'), false);
     assert.equal(mod.isProtectedWorkspaceFilePath('README.md'), false);
     assert.equal(mod.gitStatusTone('M'), 'waiting');
     assert.equal(mod.gitStatusTone('D'), 'error');
+
+    const map = mod.buildExternalRootDisplayMap([
+      { relativePath: 'x:1', name: 'api', path: '/Users/nako/work/team-a/api' },
+      { relativePath: 'x:2', name: 'api', path: '/Users/nako/work/team-b/api' },
+      { relativePath: 'x:3', name: 'docs-ext', path: '/tmp/docs-ext' },
+    ]);
+    assert.equal(map.get('x:1')?.label, 'team-a/api');
+    assert.equal(map.get('x:2')?.label, 'team-b/api');
+    assert.equal(map.get('x:3')?.label, 'docs-ext');
+    assert.equal(map.get('x:3')?.parentDisplay, '/tmp');
+    assert.deepEqual(mod.formatWorkspaceDisplayPath('x:1/src/index.ts', map as never), {
+      displayPath: 'team-a/api/src/index.ts',
+      fullPath: '/Users/nako/work/team-a/api/src/index.ts',
+      isExternal: true,
+      externalRoot: map.get('x:1'),
+    });
   });
 });
