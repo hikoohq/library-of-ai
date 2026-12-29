@@ -251,7 +251,7 @@ export function resolveWorkspaceSandboxDraft(policy?: WorkspaceSandboxPolicy): W
   return {
     fileScope,
     extraWritePaths: fileScope === "workspace-plus" ? extraWritePaths : [],
-    localPortMode: policy?.localPortMode ?? "restricted",
+    localPortMode: policy?.localPortMode ?? "all-local",
     allowedLocalPorts: [...new Set(policy?.allowedLocalPorts ?? [])].sort((a, b) => a - b),
     egressMode: policy?.egressMode ?? null,
     allowedDomains: [...(policy?.allowedDomains ?? [])],
