@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
 import { lstat, realpath } from 'node:fs/promises';
-import { dirname, join, posix } from 'node:path';
+import { basename, dirname, join, posix } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { failedPrecondition, timeoutError } from '@hikoo-core/ai-law-contracts';
 import type { WorkspaceDirtyRepoDetail, WorkspaceFileGitStatus, WorkspaceRepoGitSummary } from './contract.js';
 import { canonicalWorktreeRegistrations, git, worktreeKind } from './git.js';
 import { inside, isId } from './paths.js';
-import { cloneProvenance, includesPath, ioMissing, pathsOverlap, relativeTo, type TreeNode, type WorkspaceFileScope } from './workspace-tree.js';
+import { cloneProvenance, includesPath, internalPath, ioMissing, pathsOverlap, relativeTo, type TreeNode, type WorkspaceFileScope } from './workspace-tree.js';
 
 type WorkspaceGitRepo = {
   path: string;
@@ -127,7 +127,10 @@ export async function scanWorkspaceGit(scope: WorkspaceFileScope, nodes: Readonl
   const starts = typeof start === 'string' ? [start] : start;
   const targets = starts.map(path => join(scope.root, path));
   for (const { id, path } of scope.document.repos) {
-    const actual = await realpath(path).catch(error => { if (!ioMissing(error)) throw error; });
+    if (scope.prefix && (!inside(scope.root, path) || internalPath(relativeTo(scope.root, path), true))) continue;
+    const actual = await realpath(path).catch(error => {
+      if (!ioMissing(error) && inside(scope.root, path)) throw error;
+    });
     if (actual && inside(scope.root, actual) && targets.some(target => pathsOverlap(target, actual)) &&
         !scope.protectedPaths.some(parent => inside(parent, actual))) paths.set(actual, id);
   }
@@ -176,7 +179,7 @@ export function gitRisks(repos: WorkspaceGitRepo[], selection: string[]) {
 
 export function dirtyRepoDetail(repo: WorkspaceGitRepo): WorkspaceDirtyRepoDetail {
   const { relativePath, branch, dirtyCount, unpushedCount, hasUpstream, hasStash, gitStatusUnknown } = repo.summary;
-  return { relativePath, name: relativePath.split('/').at(-1) || repo.path.split(/[\\/]/).at(-1) || relativePath,
+  return { relativePath, name: basename(repo.path) || relativePath,
     branch, dirtyCount, unpushedCount, hasUpstream, ...(hasStash && { hasStash }), ...(gitStatusUnknown && { gitStatusUnknown }),
     sampleFiles: [...repo.changes.keys()].slice(0, 12) };
 }

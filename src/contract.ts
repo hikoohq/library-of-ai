@@ -179,6 +179,15 @@ export interface WorkspaceRepoGitSummary {
   clonedAt?: string;
 }
 
+export interface WorkspaceExternalRoot {
+  relativePath: string;
+  name: string;
+  path: string;
+  unavailable?: true;
+  isGitRepo?: boolean;
+  dirtyCount?: number;
+}
+
 export interface WorkspaceFilesListResponse {
   workspaceId: string;
   rootPath: string;
@@ -189,6 +198,7 @@ export interface WorkspaceFilesListResponse {
   totalBytesPartial?: boolean;
   statsPending?: boolean;
   entries: WorkspaceFileEntry[];
+  externalRoots?: WorkspaceExternalRoot[];
   repos: WorkspaceRepoGitSummary[];
   truncated?: boolean;
 }

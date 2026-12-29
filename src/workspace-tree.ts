@@ -1,6 +1,6 @@
 import { lstat, opendir, realpath } from 'node:fs/promises';
 import type { Stats } from 'node:fs';
-import { dirname, join, relative, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { DETAIL_CODES, forbidden, notFound } from '@hikoo-core/ai-law-contracts';
 import { canonicalSandboxPath, inspectWorkspacePath, isWorkspaceVolumeRoot, otherWorkspaceLocations, workspaceLocationPaths,
@@ -22,9 +22,9 @@ export function cloneProvenance(root: string, document: WorkspaceFile, absoluteP
   return cloned ? { origin: 'cloned', clonedFrom: cloned.clonedFrom, clonedAt: cloned.clonedAt } : { origin: 'mounted' };
 }
 
-export function internalPath(relativePath: string): WorkspaceFileReadonlyReason | undefined {
+export function internalPath(relativePath: string, external = false): WorkspaceFileReadonlyReason | undefined {
   const parts = relativePath.toLowerCase().split('/');
-  if (parts[0] === '.hikoo') return 'HIKOO_INTERNAL';
+  if (external ? parts.includes('.hikoo') : parts[0] === '.hikoo') return 'HIKOO_INTERNAL';
   if (parts.includes('.git')) return 'GIT_INTERNAL';
 }
 
@@ -49,8 +49,9 @@ export async function workspaceFileScope(service: Workspaces, workspaceId: strin
       throw forbidden('Workspace is inside another registered location.', { workspaceId: other.workspaceId });
     protectedPaths.push(...paths);
   }
-  protectedPaths.push(...await Promise.all((location.document.mountedPaths ?? []).map(canonicalSandboxPath)));
-  return { ...location, protectedPaths, registrations };
+  const mounts = await Promise.all((location.document.mountedPaths ?? []).map(path => canonicalSandboxPath(path).catch(() => resolve(path))));
+  protectedPaths.push(...mounts.filter(path => !inside(path, root)));
+  return { ...location, protectedPaths, registrations, workspaceRoot: root, prefix: '' };
 }
 
 export type WorkspaceFileScope = Awaited<ReturnType<typeof workspaceFileScope>>;
@@ -100,14 +101,16 @@ async function scanTree(scope: WorkspaceFileScope, first: DirectoryTarget, deadl
   };
 
   function record(path: string, relativePath: string, info: Stats) {
-    const protectedPath = info.dev !== first.info.dev || scope.protectedPaths.some(parent => inside(parent, path));
+    const protectedPath = info.dev !== first.info.dev || scope.protectedPaths.some(parent => inside(parent, path)) ||
+      Boolean(scope.prefix && internalPath(relativePath, true) === 'HIKOO_INTERNAL');
     // Dependency trees are skipped unless explicitly opened as the scan start; their sizes stay partial.
     const dependencyDir = !protectedPath && info.isDirectory() && relativePath !== start &&
       relativePath.slice(relativePath.lastIndexOf('/') + 1).toLowerCase() === 'node_modules';
     const node: TreeNode = { path, relativePath, info, protected: protectedPath, bytes: info.isFile() ? info.size : 0,
       bytesPartial: protectedPath || shallow && info.isDirectory() || dependencyDir, incomplete: false, directIncomplete: false };
     nodes.set(relativePath, node);
-    if (!protectedPath && info.isDirectory() && !dependencyDir && (!shallow || relativePath === start)) {
+    if (!protectedPath && info.isDirectory() && !dependencyDir && (!shallow || relativePath === start) &&
+        !(scope.prefix && gitInternal(relativePath))) {
       (gitInternal(relativePath) && !start ? gitDirs : pending).push(node);
     }
     return node;

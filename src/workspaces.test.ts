@@ -244,6 +244,88 @@ test('workspace file RPCs report hidden files and previews, and save only the cu
   assert.equal(skipped[0]?.code, 'PROTECTED');
 });
 
+async function externalFiles(t: TestContext) {
+  const base = await realpath(await temporary(t)), home = join(base, 'home'), repo = join(base, 'code'), files = join(base, 'files');
+  await mkdir(join(files, 'node_modules'), { recursive: true });
+  await git(base, ['init', '-q', '-b', 'sample', repo]);
+  await writeFile(join(repo, 'note.md'), 'original');
+  const call = await activate(t, home, trashBridge(home, join(base, 'trash')));
+  const { id: workspaceId, rootPath } = await call<{ id: string; rootPath: string }>('workspaces.create', {
+    name: 'Lab', targetMode: 'in-place', storageParentDir: join(base, 'managed'), targets: [{ sourcePath: repo }, { sourcePath: files }],
+  });
+  await mkdir(join(rootPath, 'docs'), { recursive: true });
+  const rpc = <T>(method: string, input = {}) => call<T>('workspaces.files.' + method, { workspaceId, ...input }, groups);
+  const list = (input = {}) => rpc<WorkspaceFilesListResponse>('list', input);
+  return { base, home, repo, files, rootPath, rpc, list, call };
+}
+
+test('external roots keep Git and file keys across list, changes, edits and missing targets', async t => {
+  const { base, home, repo, files, rootPath, rpc, list, call } = await externalFiles(t);
+  await git(files, ['init', '-q', join(files, 'nested')]);
+  const doc = (await readWorkspaceFile(rootPath))!;
+  await writeWorkspaceFile(rootPath, { ...doc, repos: [...doc.repos, { id: 'nested', path: join(files, 'nested') }] });
+  const shared = join(base, 'shared');
+  await mkdir(shared);
+  await createWorkspace(home, { id: 'shared', name: 'Shared', rootPath: shared, repos: [{ id: 'code', path: repo }] });
+  const { entries, externalRoots } = await list({ shallow: true });
+  assert.deepEqual(entries.map(row => row.name), ['docs']);
+  assert.equal(externalRoots?.length, 2);
+  const key = externalRoots!.find(row => row.path === repo)!.relativePath, relativePath = key + '/note.md';
+  const nested = await list({ relativePath: externalRoots!.find(row => row.path === files)!.relativePath });
+  assert.equal(nested.truncated, undefined);
+  assert.equal(nested.entries[0]?.protected, undefined);
+  assert.equal((await list()).repos.find(row => row.relativePath === key)?.branch, 'sample');
+  assert.equal((await list({ onlyChanged: true })).entries.find(row => row.relativePath === relativePath)?.gitStatus, 'U');
+  const { etag } = await rpc<WorkspaceFileReadResponse>('read', { relativePath });
+  const save = () => rpc('write', { relativePath, expectedEtag: etag, content: 'saved' });
+  await save();
+  await assert.rejects(save(), { details: { code: 'FILE_CONFLICT' } });
+  assert.equal(await readFile(join(repo, 'note.md'), 'utf8'), 'saved');
+  await rename(files, join(base, 'offline'));
+  assert.deepEqual((await list()).externalRoots?.filter(row => row.unavailable).map(row => row.path), [files]);
+  for (const id of ['single', 'copy']) {
+    const root = join(base, id), path = id === 'single' ? root : join(root, 'code');
+    await mkdir(path, { recursive: true });
+    await createWorkspace(home, { id, name: id, rootPath: root, repos: [{ id, path }],
+      ...(id === 'copy' && { clonedPaths: [{ path: 'code', clonedFrom: repo, clonedAt: new Date().toISOString() }] }) });
+    assert.equal((await call<WorkspaceFilesListResponse>('workspaces.files.list', { workspaceId: id, shallow: true })).externalRoots, undefined);
+  }
+});
+
+test('external Trash protects the root and confirms dirty changes before moving a mixed selection', async t => {
+  const { repo, rootPath, list, rpc } = await externalFiles(t);
+  const root = (await list({ shallow: true })).externalRoots!.find(row => row.path === repo)!.relativePath;
+  const trash = (...paths: string[]) => rpc<WorkspaceFilesTrashResponse>('trash', { paths });
+  const doc = (await readWorkspaceFile(rootPath))!, mount = join(repo, 'folder', 'mounted');
+  await mkdir(mount, { recursive: true });
+  await writeWorkspaceFile(rootPath, { ...doc, mountedPaths: [...doc.mountedPaths!, mount] });
+  assert.equal((await trash(root)).skipped[0]?.code, 'PROTECTED');
+  assert.equal((await trash(root + '/folder')).skipped[0]?.code, 'PROTECTED');
+  await assert.rejects(trash(root + '/..'), { code: 'INVALID_ARGUMENT' });
+  await assert.rejects(trash('docs', root + '/note.md'), error => {
+    if (!isVortexError(error) || error.details?.code !== 'GIT_DIRTY_CONFIRM_REQUIRED') return false;
+    const repos = error.details.dirtyRepos;
+    return Boolean(error.details.confirmToken) && Array.isArray(repos) && repos[0]?.relativePath === root && repos[0]?.name === 'code';
+  });
+  assert.ok((await lstat(join(rootPath, 'docs'))).isDirectory());
+  assert.equal(await readFile(join(repo, 'note.md'), 'utf8'), 'original');
+});
+
+test('external actions reject traversal, links and protected targets', async t => {
+  const { files, rootPath, home, list, rpc } = await externalFiles(t);
+  const doc = (await readWorkspaceFile(rootPath))!;
+  await writeWorkspaceFile(rootPath, { ...doc, mountedPaths: [files, home] });
+  await symlink(rootPath, join(files, 'link'), 'dir');
+  const roots = (await list({ shallow: true })).externalRoots!;
+  const key = roots.find(row => row.path === files)!.relativePath;
+  await assert.rejects(list({ relativePath: roots.find(row => row.path === home)!.relativePath }), { code: 'FORBIDDEN' });
+  await assert.rejects(list({ relativePath: key + '/../code' }), { code: 'INVALID_ARGUMENT' });
+  for (const method of ['list', 'read', 'write', 'open', 'reveal']) {
+    await assert.rejects(rpc(method, { relativePath: key + '/link/docs', ...(method === 'write' && { content: '', expectedEtag: 'x' }) }),
+      { code: 'FORBIDDEN' });
+  }
+});
+
 test('workspace media is a bounded preview, opt-in for existing clients and unavailable remotely', async t => {
   const base = await realpath(await temporary(t, tmpdir())), home = join(base, 'home'), root = join(base, 'workspace');
   useFileTestProfile(t, base);

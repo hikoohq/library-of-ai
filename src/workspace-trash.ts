@@ -1,6 +1,7 @@
 import { copyFile, cp, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { DETAIL_CODES, failedPrecondition, forbidden, isVortexError, notSupported } from '@hikoo-core/ai-law-contracts';
+import { runProcess } from '@hikoo-core/ai-tide-core';
 import { canonicalSandboxPath, inspectRelayCleanupGuard, inspectWorkspacePath, readGroup, readWorkspaceFile, removeResource, verifyWorkspacePath, workspaceLocationPaths,
   writeWorkspaceFile } from '@hikoo-core/ai-scroll-spec';
 import type { ActiveSession, WorkspaceReasonCode } from './contract.js';
@@ -21,7 +22,7 @@ export function collapsePaths<T>(items: T[], pathOf: (item: T) => string) {
   });
 }
 
-export async function cleanupActivity(service: Workspaces, { root, entry }: Pick<WorkspaceFileScope, 'root' | 'entry'>) {
+export async function cleanupActivity(service: Workspaces, { root, entry }: Pick<WorkspaceFileScope, 'root' | 'entry'>, targetRoot = root) {
   const [sessions, relay, group] = await Promise.all([
     service.active(entry.id, true), inspectRelayCleanupGuard(root), readGroup(root),
   ]);
@@ -30,14 +31,14 @@ export async function cleanupActivity(service: Workspaces, { root, entry }: Pick
     if (!value) return [];
     const cwd = resolve(root, value);
     const configured = !inside(root, cwd) && inside(entry.rootPath, cwd) ? join(root, relative(entry.rootPath, cwd)) : cwd;
-    return [...new Set([configured, await canonicalSandboxPath(cwd)].filter(path => inside(root, path)))];
+    return [...new Set([configured, await canonicalSandboxPath(cwd)].filter(path => inside(targetRoot, path)))];
   };
   const [sessionCwds, memberPaths] = await Promise.all([
     Promise.all(sessions.map(session => workspaceCwds(session.cwd))),
     Promise.all((group?.members ?? []).filter(member => member.disabled !== true && member.cwd !== '.')
       .map(member => workspaceCwds(member.cwd))),
   ]);
-  return { root, sessions, sessionCwds, memberCwds: [...new Set(memberPaths.flat().filter(cwd => cwd !== root))].sort(),
+  return { root: targetRoot, sessions, sessionCwds, memberCwds: [...new Set(memberPaths.flat().filter(cwd => cwd !== targetRoot))].sort(),
     relay, group, groupActive };
 }
 
@@ -83,7 +84,10 @@ export const incompleteScanBlocker: TrashBlocker = {
 
 export function trashBlocker(scope: WorkspaceFileScope, relativePath: string, repos: WorkspaceGitRepo[], directory = false): TrashBlocker | undefined {
   const path = join(scope.root, relativePath);
-  const registration = scope.registrations.find(other => workspaceLocationPaths(other).some(location => pathsOverlap(path, location)));
+  if (scope.prefix && (inside(path, scope.root) || scope.document.mountedPaths?.some(mount => inside(path, mount))))
+    return { kind: 'protected', reasonCode: 'EXTERNAL_MOUNT', reason: '不能移除外部挂载根目录或其上级目录。' };
+  const registration = scope.registrations.find(other => workspaceLocationPaths(other).some(location =>
+    scope.prefix ? inside(path, location) : pathsOverlap(path, location)));
   if (registration || scope.protectedPaths.some(other => pathsOverlap(path, other)))
     return { kind: 'protected', reasonCode: 'PROTECTED_PATH',
       reason: registration ? '与已登记的工作区或仓库重叠（' + registration.workspaceId + '）。' : '与受保护的位置重叠。' };
@@ -241,20 +245,21 @@ export async function moveWorkspaceItem(service: Workspaces, scope: WorkspaceFil
   const blocker = trashBlocker(scope, relativePath, repos, target.info.isDirectory());
   if (blocker) throw forbidden(blocker.reason, { reasonCode: blocker.reasonCode });
   const current = await service.location(scope.entry.id);
-  if (current.root !== scope.root) throw forbidden('Workspace root changed.');
+  if (current.root !== scope.workspaceRoot) throw forbidden('Workspace root changed.');
   const { approved, hasUnapproved } = await approvedWorktrees({ ...scope, document: current.document }, repos, relativePath);
   const rollback: Array<() => Promise<void>> = [];
   try {
     if (relativePath !== '.hikoo') {
-      const activity = await cleanupActivity(service, current);
-      const busy = trashActivityBlocker(activity, relativePath, repos, current.document.clonedPaths?.map(row => row.path));
+      const activity = await cleanupActivity(service, current, scope.root);
+      const busy = trashActivityBlocker(activity, relativePath, repos, scope.prefix ? [] : current.document.clonedPaths?.map(row => row.path));
       if (busy) throw forbidden(busy.reason, { reasonCode: busy.reasonCode });
     }
     await verifyWorkspacePath(scope.root, relativePath, target.identity);
     for (const tree of approved) rollback.push(await stageWorktree(tree));
     if (approved.length) await verifyWorkspacePath(scope.root, relativePath, target.identity);
-    const receipt = await service.host.callCapability<{ trashed?: boolean }>('hikoo.core', 'locations.trashItem',
-      { workspaceId: scope.entry.id, relativePath });
+    const receipt = scope.prefix ? await trashExternal(target.path)
+      : await service.host.callCapability<{ trashed?: boolean }>('hikoo.core', 'locations.trashItem',
+        { workspaceId: scope.entry.id, relativePath });
     if (receipt?.trashed !== true) throw notSupported('系统废纸篓不可用。', { code: DETAIL_CODES.TRASH_UNAVAILABLE });
   } catch (error) {
     const reverted = await Promise.allSettled(rollback.reverse().map(restore => restore()));
@@ -265,6 +270,13 @@ export async function moveWorkspaceItem(service: Workspaces, scope: WorkspaceFil
   const warnings = await pruneMovedWorktrees(scope.root, approved);
   if (hasUnapproved && !warnings.includes(pruneWarning)) warnings.push(pruneWarning);
   return warnings;
+}
+
+async function trashExternal(path: string) {
+  // Core's workspace Trash RPC can only address files beneath the workspace root.
+  const result = process.platform === 'darwin' ? await runProcess('/usr/bin/trash', [path], { timeoutMs: 25_000 })
+    : process.platform === 'linux' ? await runProcess('/usr/bin/gio', ['trash', '--', path], { timeoutMs: 25_000 }) : undefined;
+  return { trashed: result?.code === 0 };
 }
 
 export async function snapshotRepoPaths({ document }: Pick<WorkspaceFileScope, 'document'>) {
