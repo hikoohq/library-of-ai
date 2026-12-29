@@ -322,6 +322,9 @@ test('workspace media is a bounded preview, opt-in for existing clients and unav
   assert.deepEqual(await read({ includeMedia: true }), noStream);
   assert.deepEqual(await call('workspaces.files.open', { workspaceId, relativePath }, groups), { opened: true });
   assert.deepEqual(calls[2], ['hikoo.core', 'locations.openWorkspaceFile', { workspaceId, relativePath }]);
+  const choose = { workspaceId, relativePath, chooseApp: true };
+  await call('workspaces.files.open', choose, groups);
+  assert.deepEqual(calls.at(-1), ['hikoo.core', 'locations.openWorkspaceFile', choose]);
 });
 
 function useFileTestProfile(t: TestContext, profile: string) {

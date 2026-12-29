@@ -313,9 +313,9 @@ export class WorkspaceFiles {
       { workspaceId, ...(relativePath !== undefined && { relativePath: workspaceRelativePath(relativePath, true) }) });
   }
 
-  open({ workspaceId, relativePath }: WorkspaceFileOpenInput): Promise<WorkspaceFileOpenResponse> {
+  open({ workspaceId, relativePath, chooseApp }: WorkspaceFileOpenInput): Promise<WorkspaceFileOpenResponse> {
     return this.service.host.callCapability('hikoo.core', 'locations.openWorkspaceFile',
-      { workspaceId, relativePath: workspaceRelativePath(relativePath) });
+      { workspaceId, relativePath: workspaceRelativePath(relativePath), ...(chooseApp && { chooseApp }) });
   }
 
   async trash(input: WorkspaceFilesTrashInput): Promise<WorkspaceFilesTrashResponse> {
