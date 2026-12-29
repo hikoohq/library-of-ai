@@ -53,7 +53,6 @@ import {
   MAX_EXPORT_EXCLUDES,
   clearExportExcludesState,
   parseExportExcludeBatch,
-  planArchiveCleanupWithEditorGuard,
   planUnregisterWithEditorGuard,
   replaceExportExcludeRule,
   resolvePendingExportExcludes,
@@ -1373,8 +1372,7 @@ export function WorkspaceDetail({
 
   const handleGuardArchiveCleanup = useCallback(
     (onProceed: () => void, onPreparePreserveChecked: (preserve: boolean) => void) => {
-      const decision = planArchiveCleanupWithEditorGuard({
-        includesChatArchive: true,
+      const decision = planUnregisterWithEditorGuard({
         fileDirty: filesEditorDirty,
         configDirty: pageConfigDirty,
         dirtyFilePath: filesDirtyPath,

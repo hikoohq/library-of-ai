@@ -252,18 +252,6 @@ export function planUnregisterWithEditorGuard(input: {
   };
 }
 
-/** Determines whether archive cleanup (which unregisters the workspace and closes detail) must protect unsaved edits. */
-export function planArchiveCleanupWithEditorGuard(input: {
-  includesChatArchive: boolean;
-  fileDirty: boolean;
-  configDirty: boolean;
-  dirtyFilePath?: string | null;
-  rootMissing?: boolean;
-}): UnregisterEditorGuardDecision {
-  if (!input.includesChatArchive) return { action: "proceed" };
-  return planUnregisterWithEditorGuard(input);
-}
-
 /** Preserves user-checked cleanup item IDs that remain selectable in a refreshed inspect snapshot. */
 export function preserveSelectableCleanupIds(
   prevCheckedIds: ReadonlySet<string>,
