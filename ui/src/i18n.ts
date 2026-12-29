@@ -1252,8 +1252,8 @@ const LIBRARY_MESSAGES: MessageBundle = {
     en: "Target path cannot target reserved directories .hikoo or .git.",
   },
   "library.err.cleanupBlocked": {
-    "zh-CN": "工作区暂时无法清理，因为还有未结束的会话或未保存的改动（{items}）。请先停止相关会话、提交或处理改动后，再点「重新检查」。",
-    en: "Workspace cannot be cleaned up yet because active sessions or unsaved changes remain ({items}). Stop sessions or resolve changes and click Rescan.",
+    "zh-CN": "操作已阻止：仍有未结束的会话或未提交改动（{items}）。请先停止相关会话、提交或处理改动后重试。",
+    en: "Operation blocked because active sessions or uncommitted changes remain ({items}). Stop active sessions, commit or resolve changes, and try again.",
   },
   "library.sandbox.errProtectedPath": {
     "zh-CN": "「{path}」属于系统根目录或受保护敏感目录（如 /、/Volumes、~/.hikoo 等），不允许加入额外写入白名单。",

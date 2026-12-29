@@ -608,7 +608,7 @@ export function blockerSummaryText(details?: Record<string, unknown>): string {
   return lines.length
     ? t(
         "library.err.cleanupBlocked",
-        "工作区暂时无法清理，因为还有未结束的会话或未保存的改动（{items}）。请先停止相关会话、提交或处理改动后，再点「重新检查」。",
+        "操作已阻止：仍有未结束的会话或未提交改动（{items}）。请先停止相关会话、提交或处理改动后重试。",
         { items: lines.join(" · ") },
       )
     : "";
