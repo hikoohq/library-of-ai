@@ -7,6 +7,7 @@ import { TextDecoder } from 'node:util';
 import { DETAIL_CODES, LOCAL_MEDIA_HEADER_BYTES, alreadyExists, detectLocalMediaFormat, failedPrecondition, forbidden, invalidArgument,
   isSupportedLocalMediaExtension, isVortexError, notFound, notSupported, type LocalMediaStreamResponse } from '@hikoo-core/ai-law-contracts';
 import { acquireWorkspaceArtifactLock, inspectWorkspacePath, verifyWorkspacePath, workspaceRelativePath } from '@hikoo-core/ai-scroll-spec';
+import { runProcess } from '@hikoo-core/ai-tide-core';
 import type { WorkspaceDirtyGitConfirmation, WorkspaceFileCreateInput, WorkspaceFileCreateResponse, WorkspaceFileEntry,
   WorkspaceFileOpenInput, WorkspaceFileOpenResponse, WorkspaceFileReadInput, WorkspaceFileReadResponse, WorkspaceFileRevealInput,
   WorkspaceFileRevealResponse, WorkspaceFilesListInput, WorkspaceFilesListResponse, WorkspaceFilesTrashInput, WorkspaceFilesTrashResponse,
@@ -17,6 +18,7 @@ import { dirtyRepoDetail, gitRisks, scanWorkspaceGit, workspaceRevision, type Wo
 import { includesPath, internalPath, ioMissing, sameEntry, scanWorkspaceShallow, scanWorkspaceTree, workspaceFileScope, workspaceLocation,
   type TreeNode, type WorkspaceFileScope } from './workspace-tree.js';
 import { inside } from './paths.js';
+import { externalFileTargets, fileKey, isExternalKey, resolveFileKey } from './workspace-file-targets.js';
 import type { Workspaces } from './workspaces.js';
 
 const previewBytes = 512 * 1024, pictureBytes = 10 * 1024 * 1024;
@@ -116,9 +118,48 @@ async function directGitMarkers(scope: WorkspaceFileScope, entries: readonly Tre
 export class WorkspaceFiles {
   constructor(private readonly service: Workspaces) {}
 
+  private async location(workspaceId: string, key: string, allowRoot = false) {
+    const workspace = await workspaceFileScope(this.service, workspaceId);
+    const targets = isExternalKey(key) ? await externalFileTargets(this.service.home, workspace) : [];
+    return resolveFileKey(workspace, targets, key, allowRoot);
+  }
+
   async list(input: WorkspaceFilesListInput): Promise<WorkspaceFilesListResponse> {
-    const scope = await workspaceFileScope(this.service, input.workspaceId);
-    const relativePath = workspaceRelativePath(input.relativePath, true);
+    const workspace = await workspaceFileScope(this.service, input.workspaceId);
+    const targets = !input.relativePath || isExternalKey(input.relativePath) ? await externalFileTargets(this.service.home, workspace) : [];
+    const { scope, relativePath } = resolveFileKey(workspace, targets, input.relativePath, true);
+    const listing = await this.listDirectory(scope, relativePath, input);
+    const docs = join(workspace.root, 'docs');
+    const hasDocsDir = await lstat(docs).then(info => info.isDirectory() && !workspace.protectedPaths.some(path => inside(path, docs)),
+      error => { if (!ioMissing(error)) throw error; return false; });
+    const result: WorkspaceFilesListResponse = { workspaceId: input.workspaceId, rootPath: workspace.root,
+      relativePath: fileKey(scope, relativePath), hasDocsDir, ...listing };
+    if (result.relativePath || !targets.length) return result;
+    result.externalRoots = targets.map(target => target.info);
+    if (result.statsPending) return result;
+    for (const { info, scope: external } of targets) {
+      if (!external) continue;
+      try {
+        const other = await this.listDirectory(external, '', input);
+        result.repos.push(...other.repos);
+        info.dirtyCount = other.repos.reduce((sum, repo) => sum + repo.dirtyCount, 0);
+        if (input.onlyChanged) {
+          result.entries.push(...other.entries);
+          result.truncated ||= other.truncated;
+        }
+      } catch {
+        info.unavailable = true;
+      }
+    }
+    if (input.onlyChanged) {
+      const recent = result.entries.filter(entry => entry.changeReason === 'recent')
+        .sort((a, b) => b.mtime.localeCompare(a.mtime)).slice(0, 50);
+      result.entries = result.entries.filter(entry => entry.changeReason === 'git').concat(recent);
+    }
+    return result;
+  }
+
+  private async listDirectory(scope: WorkspaceFileScope, relativePath: string, input: WorkspaceFilesListInput) {
     const target = await inspectWorkspacePath(scope.root, relativePath, true);
     checkVisible(scope, target.path);
     if (!target.info.isDirectory()) throw invalidArgument('Expected a workspace directory.');
@@ -139,7 +180,8 @@ export class WorkspaceFiles {
       const byPath = new Map<string, WorkspaceFileEntry>();
       for (const [full, gitStatus] of changes.paths) {
         const node = nodes.get(full);
-        if (node?.protected || scope.protectedPaths.some(parent => inside(parent, join(scope.root, full))) ||
+        if (node?.protected || (scope.prefix && internalPath(full, true)) ||
+            scope.protectedPaths.some(parent => inside(parent, join(scope.root, full))) ||
             (!input.showHidden && hiddenPath(full))) continue;
         const row = node ? entry(node) : { name: posix.basename(full), relativePath: full, kind: 'file' as const, size: 0, mtime: new Date(0).toISOString() };
         byPath.set(full, { ...row, gitStatus, changeReason: 'git' });
@@ -150,38 +192,45 @@ export class WorkspaceFiles {
       for (const node of recent) byPath.set(node.relativePath, { ...entry(node), changeReason: 'recent' });
       entries = [...byPath.values()];
     } else {
-      entries = direct.filter(node => input.showHidden || !hiddenNames.has(basename(node.path).toLowerCase())).map(entry);
+      entries = direct.filter(node => !(scope.prefix && internalPath(node.relativePath, true)) &&
+        (input.showHidden || !hiddenNames.has(basename(node.path).toLowerCase()))).map(entry);
       entries.sort((a, b) => Number(b.kind === 'dir') - Number(a.kind === 'dir') || a.name.localeCompare(b.name));
     }
-    const docs = join(scope.root, 'docs');
-    const hasDocsDir = await lstat(docs).then(info => info.isDirectory() && !scope.protectedPaths.some(path => inside(path, docs)),
-      error => { if (!ioMissing(error)) throw error; return false; });
-    return { workspaceId: input.workspaceId, rootPath: scope.root, relativePath, hasDocsDir,
+    if (scope.prefix) {
+      for (const row of entries) row.relativePath = fileKey(scope, row.relativePath);
+      for (const repo of repos) repo.summary.relativePath = fileKey(scope, repo.summary.relativePath);
+    }
+    return {
       hiddenCount: direct.filter(node => hiddenNames.has(basename(node.path).toLowerCase())).length,
       ...(shallow ? { statsPending: true, totalBytesPartial: true }
-        : rootNode.relativePath === '' && { totalBytes: rootNode.bytes, totalBytesPartial: rootNode.bytesPartial }),
+        : !scope.prefix && rootNode.relativePath === '' && { totalBytes: rootNode.bytes, totalBytesPartial: rootNode.bytesPartial }),
       entries, repos: repos.map(repo => repo.summary), truncated };
   }
 
+  private localAction<T>(action: 'open' | 'reveal' | 'stream', path: string, chooseApp?: boolean) {
+    return this.service.host.callCapability<T>('groups', 'workspaceFiles.localAction',
+      { action, path, ...(chooseApp && { chooseApp }) }, { pluginId: 'hikoo.as-ai-has-written' });
+  }
+
   async read({ workspaceId, relativePath: supplied, includeMedia, includeMediaStream }: WorkspaceFileReadInput): Promise<WorkspaceFileReadResponse> {
-    const scope = await workspaceFileScope(this.service, workspaceId);
-    const relativePath = workspaceRelativePath(supplied);
+    const { scope, relativePath } = await this.location(workspaceId, supplied);
     const prefix = posix.dirname(relativePath);
     const parent = await inspectWorkspacePath(scope.root, prefix === '.' ? '' : prefix, true);
     const path = join(parent.path, posix.basename(relativePath));
     checkVisible(scope, path);
     const link = await lstat(path).catch(error => { if (!ioMissing(error)) throw error; });
-    if (link?.isSymbolicLink()) return { relativePath, name: basename(path), kind: 'binary', size: link.size,
+    if (link?.isSymbolicLink()) return { relativePath: supplied, name: basename(path), kind: 'binary', size: link.size,
       mtime: mtime(link), editable: false, readonlyReason: 'SYMLINK' };
     const target = await inspectWorkspacePath(scope.root, relativePath);
     if (isSupportedLocalMediaExtension(target.path)) {
       const { bytes, info } = await readRegular(target, LOCAL_MEDIA_HEADER_BYTES);
       const media = detectLocalMediaFormat(target.path, bytes);
       if (media) {
-        const meta = { relativePath, name: basename(target.path), size: info.size, mtime: mtime(info), editable: false };
+        const meta = { relativePath: supplied, name: basename(target.path), size: info.size, mtime: mtime(info), editable: false };
         if (includeMedia !== true) return { ...meta, kind: 'binary', readonlyReason: 'BINARY' };
         const stream = includeMediaStream === false || internalPath(relativePath) ? undefined :
-          await this.service.host.callCapability<LocalMediaStreamResponse>('hikoo.core', 'media.issueWorkspaceStream', { workspaceId, relativePath })
+          await (scope.prefix ? this.localAction<LocalMediaStreamResponse>('stream', target.path)
+            : this.service.host.callCapability<LocalMediaStreamResponse>('hikoo.core', 'media.issueWorkspaceStream', { workspaceId, relativePath }))
             .catch(error => {
               if (!isVortexError(error) || !['NOT_SUPPORTED', 'NOT_FOUND', 'FORBIDDEN'].includes(error.code)) throw error;
               return undefined;
@@ -191,7 +240,7 @@ export class WorkspaceFiles {
     }
     const picture = pictureExtensions.has(extname(target.path).toLowerCase());
     const { bytes, info } = await readRegular(target, picture ? pictureBytes : previewBytes);
-    const meta = { relativePath, name: basename(target.path), size: info.size, mtime: mtime(info) };
+    const meta = { relativePath: supplied, name: basename(target.path), size: info.size, mtime: mtime(info) };
     const mime = imageMime(target.path, bytes);
     if (mime) return { ...meta, kind: 'image', editable: false, ...(info.size > pictureBytes
       ? { imageTooLarge: true, readonlyReason: 'TOO_LARGE' as const }
@@ -207,19 +256,18 @@ export class WorkspaceFiles {
   }
 
   async write({ workspaceId, relativePath: supplied, content, expectedEtag }: WorkspaceFileWriteInput): Promise<WorkspaceFileWriteResponse> {
-    const relativePath = workspaceRelativePath(supplied);
+    const { scope, relativePath } = await this.location(workspaceId, supplied);
     if (internalPath(relativePath)) throw readonly('工作区或 Git 内部路径为只读。');
     const bytes = Buffer.from(content, 'utf8');
     if (bytes.length > previewBytes) throw failedPrecondition('文本超过 512 KiB。', { code: 'FILE_TOO_LARGE' });
-    const scope = await workspaceFileScope(this.service, workspaceId);
     const checkMissing = (error: unknown) => {
       if (ioMissing(error) || (isVortexError(error) && error.code === 'NOT_FOUND')) {
-        throw notFound('文件已被移动或删除。', { code: 'WORKSPACE_FILE_NOT_FOUND', path: relativePath });
+        throw notFound('文件已被移动或删除。', { code: 'WORKSPACE_FILE_NOT_FOUND', path: supplied });
       }
     };
     const target = await inspectWorkspacePath(scope.root, relativePath).catch(error => {
       checkMissing(error);
-      if (isVortexError(error) && error.code === 'FORBIDDEN') throw readonly(error.message);
+      if (!scope.prefix && isVortexError(error) && error.code === 'FORBIDDEN') throw readonly(error.message);
       throw error;
     });
     checkVisible(scope, target.path);
@@ -244,7 +292,7 @@ export class WorkspaceFiles {
       if (etag(currentBytes) !== expectedEtag) throw fileConflict();
       await rename(temporary, target.path);
       const info = await file.stat();
-      return { relativePath, size: info.size, mtime: mtime(info), etag: etag(bytes) };
+      return { relativePath: supplied, size: info.size, mtime: mtime(info), etag: etag(bytes) };
     } finally {
       const info = await file.stat().catch(() => undefined);
       const left = await lstat(temporary).catch(() => undefined);
@@ -308,101 +356,146 @@ export class WorkspaceFiles {
     }
   }
 
-  reveal({ workspaceId, relativePath }: WorkspaceFileRevealInput): Promise<WorkspaceFileRevealResponse> {
+  async reveal({ workspaceId, relativePath }: WorkspaceFileRevealInput): Promise<WorkspaceFileRevealResponse> {
+    if (relativePath && isExternalKey(relativePath)) {
+      const { scope, relativePath: local } = await this.location(workspaceId, relativePath, true);
+      const target = await inspectWorkspacePath(scope.root, local, true);
+      if (target.info.isFile()) return this.localAction('reveal', target.path);
+      if (/^(1|true|yes)$/i.test(process.env.HIKOO_DISABLE_EXTERNAL_OPEN?.trim() ?? '')) return { revealed: true };
+      const result = process.platform === 'darwin' ? await runProcess('/usr/bin/open', ['-R', target.path])
+        : process.platform === 'linux' ? await runProcess('/usr/bin/xdg-open', [dirname(target.path)]) : undefined;
+      if (result?.code === 0) return { revealed: true };
+      throw notSupported('系统文件管理器不可用。', { code: DETAIL_CODES.REVEAL_UNAVAILABLE });
+    }
     return this.service.host.callCapability('hikoo.core', 'locations.revealInFileManager',
       { workspaceId, ...(relativePath !== undefined && { relativePath: workspaceRelativePath(relativePath, true) }) });
   }
 
-  open({ workspaceId, relativePath, chooseApp }: WorkspaceFileOpenInput): Promise<WorkspaceFileOpenResponse> {
+  async open({ workspaceId, relativePath, chooseApp }: WorkspaceFileOpenInput): Promise<WorkspaceFileOpenResponse> {
+    if (isExternalKey(relativePath)) {
+      const { scope, relativePath: local } = await this.location(workspaceId, relativePath);
+      const target = await inspectWorkspacePath(scope.root, local);
+      if (!target.info.isFile()) throw forbidden('Only regular files can be opened.');
+      return this.localAction('open', target.path, chooseApp);
+    }
     return this.service.host.callCapability('hikoo.core', 'locations.openWorkspaceFile',
       { workspaceId, relativePath: workspaceRelativePath(relativePath), ...(chooseApp && { chooseApp }) });
+  }
+
+  private async prepareTrash(workspace: WorkspaceFileScope, scope: WorkspaceFileScope, paths: string[]) {
+    const skipped: WorkspaceFilesTrashResponse['skipped'] = [];
+    const activity = await cleanupActivity(this.service, workspace, scope.root);
+    const eligible: Array<{ path: string; entry: Awaited<ReturnType<typeof inspectWorkspacePath>> }> = [];
+    for (const path of paths) {
+      const pathKind = internalPath(path);
+      const active = path !== '.' && pathKind !== 'GIT_INTERNAL' ? trashActivityBlocker(activity, path, []) : undefined;
+      if (active) {
+        skipped.push({ path, ...blockedTrash(active) });
+        continue;
+      }
+      if (path === '.' || pathKind) {
+        skipped.push({ path, kind: 'protected', code: 'PROTECTED', reasonCode: 'PROTECTED_PATH', reason: '该工作区路径受保护。' });
+        continue;
+      }
+      const blocked = trashBlocker(scope, path, []);
+      if (blocked) {
+        skipped.push({ path, ...blockedTrash(blocked) });
+        continue;
+      }
+      try {
+        eligible.push({ path, entry: await inspectWorkspacePath(scope.root, path) });
+      } catch (error) { skipped.push({ path, ...trashFailure(error) }); }
+    }
+    const selected = collapsePaths(eligible, item => item.path);
+    const nodes = new Map<string, TreeNode>();
+    const measured: Array<{ path: string; identity: string; bytes: number; directory: boolean }> = [];
+    for (const { path, entry } of selected) {
+      const directory = entry.info.isDirectory();
+      let bytes = entry.info.size;
+      if (directory) {
+        try {
+          const tree = await scanWorkspaceTree(scope, path);
+          if (!sameEntry(tree.rootNode.info, entry.info)) throw fileConflict();
+          if (tree.rootNode.incomplete) {
+            skipped.push({ path, ...blockedTrash(incompleteScanBlocker) });
+            continue;
+          }
+          for (const [rel, node] of tree.nodes) nodes.set(rel, node);
+          bytes = tree.rootNode.bytes;
+        } catch (error) {
+          skipped.push({ path, ...trashFailure(error) });
+          continue;
+        }
+      }
+      measured.push({ path, identity: entry.identity, bytes, directory });
+    }
+    if (!measured.length) return { targets: measured, repos: [], risky: [], skipped };
+    const repos = await scanWorkspaceGit(scope, nodes, undefined, measured.map(({ path }) => path));
+    const currentActivity = await cleanupActivity(this.service, workspace, scope.root);
+    const targets = measured.filter(({ path, directory }) => {
+      const blocked = trashActivityBlocker(currentActivity, path, repos) ?? trashBlocker(scope, path, repos, directory);
+      if (blocked) skipped.push({ path, ...blockedTrash(blocked) });
+      return !blocked;
+    });
+    return { targets, repos, risky: gitRisks(repos, targets.map(item => item.path)), skipped };
   }
 
   async trash(input: WorkspaceFilesTrashInput): Promise<WorkspaceFilesTrashResponse> {
     const root = (await workspaceLocation(this.service, input.workspaceId)).root;
     const unlock = await acquireWorkspaceArtifactLock(root);
     try {
-      const scope = await workspaceFileScope(this.service, input.workspaceId);
-      if (scope.root !== root) throw forbidden('Workspace root changed.');
+      const workspace = await workspaceFileScope(this.service, input.workspaceId);
+      if (workspace.root !== root) throw forbidden('Workspace root changed.');
       const result: WorkspaceFilesTrashResponse = { trashed: [], skipped: [], freedBytes: 0, prunedRepoIds: [] };
-      const paths = [...new Set(input.paths.map(path => path === '.' ? path : workspaceRelativePath(path)))];
-      const activity = await cleanupActivity(this.service, scope);
-      const eligible: Array<{ path: string; entry: Awaited<ReturnType<typeof inspectWorkspacePath>> }> = [];
-      for (const path of paths) {
-        const pathKind = internalPath(path);
-        const active = path !== '.' && pathKind !== 'GIT_INTERNAL' ? trashActivityBlocker(activity, path, []) : undefined;
-        if (active) {
-          result.skipped.push({ path, ...blockedTrash(active) });
+      const external = input.paths.some(isExternalKey) ? await externalFileTargets(this.service.home, workspace) : [];
+      const groups = new Map<WorkspaceFileScope, string[]>();
+      for (const key of new Set(input.paths)) {
+        const { scope, relativePath } = key === '.' ? { scope: workspace, relativePath: '.' }
+          : resolveFileKey(workspace, external, key, true);
+        if (!relativePath) {
+          result.skipped.push({ path: key, code: 'PROTECTED', kind: 'protected', reasonCode: 'EXTERNAL_MOUNT',
+            reason: '不能移除外部挂载根目录。' });
           continue;
         }
-        if (path === '.' || pathKind) {
-          result.skipped.push({ path, kind: 'protected', code: 'PROTECTED', reasonCode: 'PROTECTED_PATH', reason: '该工作区路径受保护。' });
-          continue;
-        }
-        const blocked = trashBlocker(scope, path, []);
-        if (blocked) {
-          result.skipped.push({ path, ...blockedTrash(blocked) });
-          continue;
-        }
-        try {
-          eligible.push({ path, entry: await inspectWorkspacePath(root, path) });
-        } catch (error) { result.skipped.push({ path, ...trashFailure(error) }); }
+        const paths = groups.get(scope) ?? [];
+        paths.push(relativePath);
+        groups.set(scope, paths);
       }
-      const selected = collapsePaths(eligible, item => item.path);
-      if (!selected.length) return result;
-      const nodes = new Map<string, TreeNode>();
-      const measured: Array<{ path: string; identity: string; bytes: number; directory: boolean }> = [];
-      for (const { path, entry } of selected) {
-        const directory = entry.info.isDirectory();
-        let bytes = entry.info.size;
-        if (directory) {
-          try {
-            const tree = await scanWorkspaceTree(scope, path);
-            if (!sameEntry(tree.rootNode.info, entry.info)) throw fileConflict();
-            if (tree.rootNode.incomplete) {
-              result.skipped.push({ path, ...blockedTrash(incompleteScanBlocker) });
-              continue;
-            }
-            for (const [rel, node] of tree.nodes) nodes.set(rel, node);
-            bytes = tree.rootNode.bytes;
-          } catch (error) {
-            result.skipped.push({ path, ...trashFailure(error) });
-            continue;
-          }
-        }
-        measured.push({ path, identity: entry.identity, bytes, directory });
+
+      // Keep root-local Git comparisons, then confirm the entire selection before the first move.
+      const targets = [], risky = [];
+      for (const [scope, paths] of groups) {
+        const plan = await this.prepareTrash(workspace, scope, paths);
+        for (const row of plan.skipped) result.skipped.push({ ...row, path: fileKey(scope, row.path) });
+        for (const item of plan.targets) targets.push({ scope, repos: plan.repos, item, path: fileKey(scope, item.path) });
+        for (const repo of plan.risky) risky.push({ ...repo, summary: { ...repo.summary, relativePath: fileKey(scope, repo.summary.relativePath) } });
       }
-      if (!measured.length) return result;
-      const repos = await scanWorkspaceGit(scope, nodes, undefined, measured.map(({ path }) => path));
-      const currentActivity = await cleanupActivity(this.service, scope);
-      const targets = measured.filter(({ path, directory }) => {
-        const blocked = trashActivityBlocker(currentActivity, path, repos) ?? trashBlocker(scope, path, repos, directory);
-        if (blocked) result.skipped.push({ path, ...blockedTrash(blocked) });
-        return !blocked;
-      });
-      const risky = gitRisks(repos, targets.map(item => item.path));
-      const token = workspaceRevision([input.workspaceId, root, targets.sort((a, b) => a.path.localeCompare(b.path)),
+      if (!targets.length) return result;
+      targets.sort((a, b) => a.path.localeCompare(b.path));
+      const token = workspaceRevision([input.workspaceId, root, targets.map(({ item, path }) => ({ ...item, path })),
         risky.map(repo => [repo.summary, repo.revision])]);
       if (risky.length && (!input.confirmDirtyGit || input.confirmToken !== token)) {
         throw failedPrecondition('请确认移入废纸篓的 Git 改动。', {
           code: 'GIT_DIRTY_CONFIRM_REQUIRED', confirmToken: token, dirtyRepos: risky.map(dirtyRepoDetail),
         } satisfies WorkspaceDirtyGitConfirmation);
       }
-      if (!targets.length) return result;
-      const previousPaths = await snapshotRepoPaths(scope);
-      for (const target of targets) {
+      const previousPaths = groups.has(workspace) ? await snapshotRepoPaths(workspace) : undefined;
+      const localMoves: string[] = [];
+      for (const { scope, repos, item, path } of targets) {
         try {
-          const warnings = await moveWorkspaceItem(this.service, scope, target.path, repos, target.identity);
-          result.trashed.push(target.path);
-          result.freedBytes += target.bytes;
-          for (const reason of warnings) result.skipped.push({ path: target.path, code: 'FAILED', kind: 'failed', reasonCode: 'FAILED', reason });
-        } catch (error) { result.skipped.push({ path: target.path, ...trashFailure(error) }); }
+          const warnings = await moveWorkspaceItem(this.service, scope, item.path, repos, item.identity);
+          result.trashed.push(path);
+          if (scope === workspace) localMoves.push(path);
+          result.freedBytes += item.bytes;
+          for (const reason of warnings) result.skipped.push({ path, code: 'FAILED', kind: 'failed', reasonCode: 'FAILED', reason });
+        } catch (error) { result.skipped.push({ path, ...trashFailure(error) }); }
       }
       if (!result.trashed.length && result.skipped.some(row => row.code === 'TRASH_UNAVAILABLE'))
         throw notSupported('系统废纸篓不可用。', { code: DETAIL_CODES.TRASH_UNAVAILABLE });
-      try { result.prunedRepoIds = await pruneWorkspaceMetadata(scope, result.trashed, previousPaths); }
+      if (!previousPaths || !localMoves.length) return result;
+      try { result.prunedRepoIds = await pruneWorkspaceMetadata(workspace, localMoves, previousPaths); }
       catch {
-        for (const path of result.trashed)
+        for (const path of localMoves)
           result.skipped.push({ path, code: 'FAILED', kind: 'failed', reasonCode: 'FAILED', reason: '条目已移入废纸篓，工作区来源或仓库登记尚未同步。' });
       }
       return result;

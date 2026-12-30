@@ -51,6 +51,7 @@ import type {
   WorkspaceDetailData,
   WorkspaceDirtyGitConfirmation,
   WorkspaceDirtyRepoDetail,
+  WorkspaceExternalRoot,
   WorkspaceFileEntry,
   WorkspaceFileGitStatus,
   WorkspaceFileReadInput,
@@ -125,6 +126,7 @@ export type {
   WorkspaceDetailData,
   WorkspaceDirtyGitConfirmation,
   WorkspaceDirtyRepoDetail,
+  WorkspaceExternalRoot,
   WorkspaceFileEntry,
   WorkspaceFileGitStatus,
   WorkspaceFileReadInput,
@@ -166,6 +168,7 @@ export type {
   SessionRecordSourceKind,
   ShellFocusPayload,
 };
+
 export type LibraryTabId = "workspaces" | "historian" | "identities" | "cli-workbench" | "settings";
 export type WorkspaceSubTabId = "files" | "history" | "branches" | "services" | "overview";
 

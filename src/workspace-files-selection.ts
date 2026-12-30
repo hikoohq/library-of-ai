@@ -1,5 +1,10 @@
 import type { WorkspaceFileEntry } from "./contract.js";
 
+export interface WorkspaceExternalRootRef {
+  relativePath: string;
+  unavailable?: boolean;
+}
+
 export interface DirectoryListingMeta {
   hiddenCount: number;
   truncated: boolean;
@@ -10,6 +15,7 @@ export interface TreeSelectionContext {
   dirMeta: Readonly<Record<string, DirectoryListingMeta>>;
   showHidden: boolean;
   onlyChanged: boolean;
+  externalRoots?: readonly WorkspaceExternalRootRef[];
 }
 
 export interface FileCheckState {
@@ -26,8 +32,29 @@ export interface SelectionIndex {
   coveredLoadedCount: number;
 }
 
+function isExternalRootKey(relativePath: string): boolean {
+  return /^x:[^/]+$/.test(relativePath);
+}
+
+function isExternalRootPath(
+  relativePath: string,
+  externalRoots?: readonly WorkspaceExternalRootRef[],
+): boolean {
+  return isExternalRootKey(relativePath) || Boolean(externalRoots?.some((root) => root.relativePath === relativePath));
+}
+
+function isUnavailableExternalDescendant(
+  relativePath: string,
+  externalRoots?: readonly WorkspaceExternalRootRef[],
+): boolean {
+  if (!externalRoots || externalRoots.length === 0) return false;
+  const slashIdx = relativePath.indexOf("/");
+  const rootKey = slashIdx < 0 ? relativePath : relativePath.slice(0, slashIdx);
+  return externalRoots.some((root) => root.relativePath === rootKey && Boolean(root.unavailable));
+}
+
 export function isWorkspaceFileSelectable(entry: WorkspaceFileEntry): boolean {
-  return !entry.protected && entry.gitStatus !== "D";
+  return !entry.protected && entry.gitStatus !== "D" && !isExternalRootKey(entry.relativePath);
 }
 
 export function parentDirPath(relativePath: string): string {
@@ -87,7 +114,7 @@ function canRollUpDirectory(
   selectedSet: ReadonlySet<string>,
   ctx: TreeSelectionContext,
 ): boolean {
-  if (ctx.onlyChanged || !dirPath) return false;
+  if (ctx.onlyChanged || !dirPath || isExternalRootPath(dirPath, ctx.externalRoots)) return false;
   const dirEntry = findEntryByPath(dirPath, ctx);
   if (!dirEntry || dirEntry.kind !== "dir" || !isWorkspaceFileSelectable(dirEntry)) return false;
 
@@ -137,8 +164,16 @@ export function toggleWorkspaceFileSelection(
   nextChecked: boolean,
   ctx: TreeSelectionContext,
 ): string[] {
-  const collapsed = collapseSelectedPaths(selectedPaths);
-  if (!targetPath) return collapsed;
+  const collapsed = collapseSelectedPaths(
+    selectedPaths.filter((p) => !isExternalRootPath(p, ctx.externalRoots)),
+  );
+  if (
+    !targetPath ||
+    isExternalRootPath(targetPath, ctx.externalRoots) ||
+    isUnavailableExternalDescendant(targetPath, ctx.externalRoots)
+  ) {
+    return collapsed;
+  }
 
   const targetEntry = findEntryByPath(targetPath, ctx);
   if (targetEntry && !isWorkspaceFileSelectable(targetEntry)) {
@@ -266,7 +301,7 @@ export function getWorkspaceFileCheckState(
  */
 export function pruneSelectedPaths(
   selectedPaths: readonly string[],
-  ctx: Pick<TreeSelectionContext, "dirEntries" | "onlyChanged">,
+  ctx: Pick<TreeSelectionContext, "dirEntries" | "onlyChanged" | "externalRoots">,
 ): string[] {
   if (selectedPaths.length === 0) return [];
 
@@ -275,19 +310,43 @@ export function pruneSelectedPaths(
 
   if (ctx.onlyChanged) {
     const selectable = new Set(rootEntries.filter(isWorkspaceFileSelectable).map((e) => e.relativePath));
-    return collapseSelectedPaths(selectedPaths.filter((p) => selectable.has(p)));
+    return collapseSelectedPaths(
+      selectedPaths.filter(
+        (p) =>
+          !isExternalRootPath(p, ctx.externalRoots) &&
+          !isUnavailableExternalDescendant(p, ctx.externalRoots) &&
+          selectable.has(p),
+      ),
+    );
   }
 
-  const collapsed = collapseSelectedPaths(selectedPaths);
+  const collapsed = collapseSelectedPaths(
+    selectedPaths.filter((p) => !isExternalRootPath(p, ctx.externalRoots)),
+  );
   if (collapsed.length === 0) return collapsed;
+
+  const externalRootMap = new Map<string, WorkspaceExternalRootRef>();
+  for (const root of ctx.externalRoots ?? []) {
+    externalRootMap.set(root.relativePath, root);
+  }
 
   const kept: string[] = [];
   for (const path of collapsed) {
+    if (isExternalRootPath(path, ctx.externalRoots)) continue;
     const parts = path.split("/");
-    let dir = "";
+    const firstSeg = parts[0] ?? "";
+    const externalRoot = externalRootMap.get(firstSeg);
+    if (!externalRoot && isExternalRootKey(firstSeg)) {
+      continue;
+    }
+    if (externalRoot?.unavailable) {
+      continue;
+    }
+
+    let dir = externalRoot ? firstSeg : "";
     let valid = true;
-    for (let i = 0; i < parts.length; i += 1) {
-      const segPath = i === 0 ? parts[0] : `${dir}/${parts[i]}`;
+    for (let i = externalRoot ? 1 : 0; i < parts.length; i += 1) {
+      const segPath = dir ? `${dir}/${parts[i]}` : parts[i];
       const list = ctx.dirEntries[dir];
       if (!list) break;
       const found = list.find((e) => e.relativePath === segPath);
@@ -314,7 +373,7 @@ export function reconcilePendingTrashPaths<
   T extends { paths: string[]; dirtyConfirm?: unknown; filterScoped?: boolean },
 >(
   pending: T | null,
-  ctx: Pick<TreeSelectionContext, "dirEntries" | "onlyChanged">,
+  ctx: Pick<TreeSelectionContext, "dirEntries" | "onlyChanged" | "externalRoots">,
 ): T | null {
   if (!pending?.filterScoped) return pending;
   const nextPaths = pruneSelectedPaths(pending.paths, ctx);

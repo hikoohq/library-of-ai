@@ -14,6 +14,16 @@ const invalidPathChars = /[\x00-\x1f\x7f]/;
 export const containsTargetPath = (parent: string, child: string) => inside(pathKey(parent), pathKey(child));
 export const targetPathsOverlap = (a: string, b: string) => containsTargetPath(a, b) || containsTargetPath(b, a);
 
+export async function targetProtection(home: string, userHome = homedir()) {
+  const roots = await Promise.all([...workspaceSandboxProtectedPaths(home), join(userHome, '.gemini'), workspaceTmpLinkBase]
+    .map(path => canonicalSandboxPath(path).catch(() => resolve(path))));
+  const canonicalUserHome = await canonicalSandboxPath(userHome);
+  const protectedTarget = (path: string) => isWorkspaceVolumeRoot(path) || pathKey(path) === pathKey(canonicalUserHome) ||
+    path.split(sep).some(part => ['.git', '.hikoo'].includes(part.toLowerCase())) ||
+    roots.some(root => targetPathsOverlap(root, path));
+  return { roots, canonicalUserHome, protectedTarget };
+}
+
 export async function gitMarker(path: string) {
   const marker = await lstat(join(path, '.git')).catch(error => { if (!absent(error)) throw error; });
   return marker?.isDirectory() ? 'directory' : marker?.isFile() ? 'pointer' : undefined;
@@ -149,10 +159,8 @@ export async function inspectTargets(home: string, paths: string[], mode: Worksp
   storageParentDir?: string, runtime: Partial<VolumeFileSystem & { userHome: string }> = {}): Promise<WorkspaceInspectTargetsResult> {
   const fs: VolumeFileSystem = { stat: runtime.stat ?? stat, access: runtime.access ?? access, realpath: runtime.realpath ?? realpath };
   const userHome = runtime.userHome ?? homedir();
-  const [protectedRoots, locations, canonicalUserHome] = await Promise.all([
-    Promise.all([...workspaceSandboxProtectedPaths(home), join(userHome, '.gemini'), workspaceTmpLinkBase]
-      .map(path => canonicalSandboxPath(path).catch(() => resolve(path)))),
-    otherWorkspaceLocations(home, ''), canonicalSandboxPath(userHome),
+  const [{ canonicalUserHome, protectedTarget }, locations] = await Promise.all([
+    targetProtection(home, userHome), otherWorkspaceLocations(home, ''),
   ]);
   const registered = locations.flatMap(workspaceLocationPaths);
   const result: WorkspaceInspectTargetsResult = { normalizedTargets: [], warnings: [], errors: [] };
@@ -166,9 +174,7 @@ export async function inspectTargets(home: string, paths: string[], mode: Worksp
       const path = await fs.realpath(sourcePath);
       const info = await fs.stat(path);
       if (!info.isDirectory()) throw failedPrecondition('目标必须是目录。', { code: 'TARGET_NOT_DIRECTORY' });
-      if (isWorkspaceVolumeRoot(path) || pathKey(path) === pathKey(canonicalUserHome) ||
-          path.split(sep).some(part => ['.git', '.hikoo'].includes(part.toLowerCase())) ||
-          protectedRoots.some(root => targetPathsOverlap(root, path))) {
+      if (protectedTarget(path)) {
         throw failedPrecondition('目标与受保护的位置重叠。', { code: 'TARGET_PROTECTED' });
       }
       if (registered.some(root => targetPathsOverlap(root, path)))

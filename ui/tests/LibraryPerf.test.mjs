@@ -256,6 +256,7 @@ async function loadWorkspaceFilesPaneHarness() {
           "let activeBridge = null;",
           "export function __setBridge(b) { activeBridge = b; }",
           "const passthrough = ({ children, onClick, disabled }) => ({ type: 'Button', props: { children, onClick, disabled } });",
+          "export const ActionMenu = () => null;",
           "export const ActionableErrorNotice = () => null;",
           "export const Button = passthrough;",
           "export const canOfferSystemDefaultOpen = () => true;",
