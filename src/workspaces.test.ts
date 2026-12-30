@@ -1027,10 +1027,12 @@ test('export materializes a selected empty directory reached by an internal syml
   const base = await realpath(await temporary(t, tmpdir()));
   const root = join(base, 'workspace'), target = join(base, 'new export', 'nested');
   await mkdir(join(root, 'docs', 'empty'), { recursive: true });
+  await mkdir(join(root, 'plain'));
   await symlink(join('docs', 'empty'), join(root, 'emptyref'), 'dir');
   const exported = await exportWorkspace(root, join(base, 'home'), ['.'], target);
   assert.deepEqual(exported.skipped, []);
   assert.deepEqual(exported.files, ['emptyref']);
+  assert.deepEqual(await readdir(join(target, 'plain')), []);
   assert.equal(await realpath(join(target, 'emptyref')), join(target, 'docs', 'empty'));
   assert.deepEqual(await readdir(join(target, 'emptyref')), []);
   const conflict = join(base, 'conflict');
@@ -1859,7 +1861,7 @@ test('worktree isolates source and cache edits and protects dirty and registered
   const untrackedDir = join(tree.path, 'local-drafts');
   await mkdir(untrackedDir);
   await writeFile(join(untrackedDir, 'notes.txt'), 'Unsaved draft');
-  assert.deepEqual((await service.worktrees(selection)).find(row => row.path === tree.path)?.changes, []);
+  assert.deepEqual((await service.worktrees(selection)).find(row => row.path === tree.path)?.changes, ['local-drafts/notes.txt']);
   const blockedByDraft = (error: unknown) => {
     if (!isVortexError(error)) return false;
     assert.deepEqual(error.details?.dirtyWorktrees, [{ ...worktree, path: tree.path, files: ['local-drafts/notes.txt'] }]);

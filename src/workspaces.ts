@@ -824,7 +824,7 @@ export class Workspaces {
       });
       if (group) throw failedPrecondition('请先在如AI所书解绑项目组。', { code: 'WORKSPACE_GROUP_BOUND' });
       await requireRelayCleanup(root);
-      const blockers = cleanupBlockers(await this.active(entry.id), await listWorktrees(root, { includeUntracked: true }));
+      const blockers = cleanupBlockers(await this.active(entry.id), await listWorktrees(root, { strict: true }));
       if (blockers.activeSessions.length || blockers.dirtyWorktrees.length)
         throw failedPrecondition('工作区仍有活动会话或未提交的工作树改动。', blockers);
     }
