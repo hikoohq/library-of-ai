@@ -285,11 +285,11 @@ export async function snapshotRepoPaths({ document }: Pick<WorkspaceFileScope, '
 }
 
 export async function pruneWorkspaceMetadata(scope: WorkspaceFileScope, moved: string[],
-  previousPaths: Awaited<ReturnType<typeof snapshotRepoPaths>>) {
-  if (!moved.length) return [];
+  previousPaths: Awaited<ReturnType<typeof snapshotRepoPaths>>, externalMoves: string[] = []) {
+  if (!moved.length && !externalMoves.length) return [];
   const document = await readWorkspaceFile(scope.root);
   if (!document || document.id !== scope.entry.id) throw failedPrecondition('Workspace metadata changed.');
-  const removedPaths = moved.map(path => join(scope.root, path));
+  const removedPaths = [...moved.map(path => join(scope.root, path)), ...externalMoves];
   const isGone = (path: string) => lstat(path).then(() => false, error => {
     if (!ioMissing(error)) throw error;
     return true;
@@ -300,7 +300,7 @@ export async function pruneWorkspaceMetadata(scope: WorkspaceFileScope, moved: s
     const previous = previousPaths.get(repo.id);
     // Find the canonical parent of a missing path, including when the whole parent was moved.
     const path = previous?.path === repo.path ? previous.canonical : await canonicalSandboxPath(repo.path);
-    if (inside(scope.root, path) && removedPaths.some(removed => inside(removed, path)) && await isGone(path)) prunedRepoIds.push(repo.id);
+    if (removedPaths.some(removed => inside(removed, path)) && await isGone(path)) prunedRepoIds.push(repo.id);
     else repos.push(repo);
   }
   const clonedPaths = document.clonedPaths?.filter(entry => moved.every(path => !includesPath(path, entry.path)));

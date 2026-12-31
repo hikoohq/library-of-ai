@@ -322,6 +322,29 @@ test('external Trash protects the root and confirms dirty changes before moving 
   assert.equal(await readFile(join(repo, 'note.md'), 'utf8'), 'original');
 });
 
+test('trashing a nested external repo prunes only its registration and keeps other settings writable', async t => {
+  const { base, files, rootPath, rpc, list, call } = await externalFiles(t);
+  const doc = (await readWorkspaceFile(rootPath))!, path = join(files, 'ui');
+  await git(files, ['init', '-q', path]);
+  await writeWorkspaceFile(rootPath, { ...doc, repos: [...doc.repos, { id: 'ui', path }] });
+  const key = (await list({ shallow: true })).externalRoots!.find(row => row.path === files)!.relativePath + '/ui';
+  const child = createRequire(import.meta.url)('node:child_process') as typeof import('node:child_process');
+  const spawn = child.spawn;
+  t.mock.method(child, 'spawn', (cmd: string, args: string[], opts: import('node:child_process').SpawnOptions) =>
+    cmd === '/usr/bin/trash' || cmd === '/usr/bin/gio'
+      ? spawn(process.execPath, ['-e', 'require("node:fs").renameSync(...process.argv.slice(1))', args.at(-1)!, join(base, 'moved')], opts)
+      : spawn(cmd, args, opts));
+  const request = { paths: [key] };
+  const confirmation = await rpc('trash', request).catch(error => error);
+  assert.ok(isVortexError(confirmation) && confirmation.details?.code === 'GIT_DIRTY_CONFIRM_REQUIRED');
+  const result = await rpc<WorkspaceFilesTrashResponse>('trash', { ...request, confirmDirtyGit: true, confirmToken: confirmation.details.confirmToken });
+  assert.deepEqual(result.trashed, [key]);
+  assert.deepEqual(result.prunedRepoIds, ['ui']);
+  const repos = (await readWorkspaceFile(rootPath))!.repos;
+  assert.deepEqual(repos, doc.repos);
+  await call('workspaces.update', { workspaceId: doc.id, repos: repos.map(r => ({ ...r, defaultBranch: 'sample' })) });
+});
+
 test('external actions reject traversal, links and protected targets', async t => {
   const { files, rootPath, home, list, rpc } = await externalFiles(t);
   const doc = (await readWorkspaceFile(rootPath))!;

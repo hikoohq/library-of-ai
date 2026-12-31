@@ -479,23 +479,24 @@ export class WorkspaceFiles {
           code: 'GIT_DIRTY_CONFIRM_REQUIRED', confirmToken: token, dirtyRepos: risky.map(dirtyRepoDetail),
         } satisfies WorkspaceDirtyGitConfirmation);
       }
-      const previousPaths = groups.has(workspace) ? await snapshotRepoPaths(workspace) : undefined;
-      const localMoves: string[] = [];
+      const previousPaths = await snapshotRepoPaths(workspace);
+      const localMoves: string[] = [], externalMoves: string[] = [];
       for (const { scope, repos, item, path } of targets) {
         try {
           const warnings = await moveWorkspaceItem(this.service, scope, item.path, repos, item.identity);
           result.trashed.push(path);
           if (scope === workspace) localMoves.push(path);
+          else externalMoves.push(join(scope.root, item.path));
           result.freedBytes += item.bytes;
           for (const reason of warnings) result.skipped.push({ path, code: 'FAILED', kind: 'failed', reasonCode: 'FAILED', reason });
         } catch (error) { result.skipped.push({ path, ...trashFailure(error) }); }
       }
       if (!result.trashed.length && result.skipped.some(row => row.code === 'TRASH_UNAVAILABLE'))
         throw notSupported('系统废纸篓不可用。', { code: DETAIL_CODES.TRASH_UNAVAILABLE });
-      if (!previousPaths || !localMoves.length) return result;
-      try { result.prunedRepoIds = await pruneWorkspaceMetadata(workspace, localMoves, previousPaths); }
+      if (!result.trashed.length) return result;
+      try { result.prunedRepoIds = await pruneWorkspaceMetadata(workspace, localMoves, previousPaths, externalMoves); }
       catch {
-        for (const path of localMoves)
+        for (const path of result.trashed)
           result.skipped.push({ path, code: 'FAILED', kind: 'failed', reasonCode: 'FAILED', reason: '条目已移入废纸篓，工作区来源或仓库登记尚未同步。' });
       }
       return result;
