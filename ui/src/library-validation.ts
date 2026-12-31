@@ -7,9 +7,20 @@ export const MAX_WORKSPACE_NAME_LEN = 120;
 
 export type TextEol = "\r\n" | "\n";
 
-/** Detect whether a text file uses CRLF line endings so saving never silently rewrites CRLF to LF (#25). */
+/** Detect the dominant EOL style (`\r\n` only when CRLF outnumbers bare LF). */
 export function detectTextEol(content: string): TextEol {
-  return content.includes("\r\n") ? "\r\n" : "\n";
+  let crlf = 0;
+  let lf = 0;
+  for (let i = 0; i < content.length; i += 1) {
+    const ch = content.charCodeAt(i);
+    if (ch === 13 && content.charCodeAt(i + 1) === 10) {
+      crlf += 1;
+      i += 1;
+    } else if (ch === 10) {
+      lf += 1;
+    }
+  }
+  return crlf > lf ? "\r\n" : "\n";
 }
 
 /** Normalize text to LF for consistent `<textarea>` editing & dirty comparison. */
@@ -20,6 +31,62 @@ export function normalizeTextToLf(content: string): string {
 /** Restore the file's original EOL style before writing back to disk. */
 export function restoreTextEol(lfContent: string, eol: TextEol): string {
   return eol === "\r\n" ? lfContent.replace(/\n/g, "\r\n") : lfContent;
+}
+
+function splitLinesWithEol(raw: string): Array<{ text: string; eol: string }> {
+  const parts = raw.split(/(\r\n|\n|\r)/);
+  const lines: Array<{ text: string; eol: string }> = [];
+  for (let i = 0; i < parts.length; i += 2) {
+    lines.push({ text: parts[i] ?? "", eol: parts[i + 1] ?? "" });
+  }
+  return lines;
+}
+
+/**
+ * Restore EOLs from `originalRaw` into an LF-normalized editor draft:
+ * - Pure LF or pure CRLF files stay pure LF / pure CRLF.
+ * - Mixed-EOL files preserve each untouched line's original EOL and apply the
+ *   dominant EOL (`detectTextEol`) only to newly inserted line breaks.
+ */
+export function restoreTextEolFromOriginal(draftLf: string, originalRaw: string): string {
+  if (!originalRaw.includes("\r")) return draftLf;
+  const orig = splitLinesWithEol(originalRaw);
+  const hasNonCrlfBreak = orig.some((line) => line.eol !== "" && line.eol !== "\r\n");
+  if (!hasNonCrlfBreak) return draftLf.replace(/\n/g, "\r\n");
+
+  const draft = draftLf.split("\n");
+  const fallbackEol = detectTextEol(originalRaw);
+  const eols = new Array<string>(draft.length).fill("");
+
+  let prefix = 0;
+  const maxPrefix = Math.min(orig.length, draft.length);
+  while (prefix < maxPrefix && orig[prefix].text === draft[prefix]) {
+    eols[prefix] = orig[prefix].eol;
+    prefix += 1;
+  }
+
+  let suffix = 0;
+  const maxSuffix = Math.min(orig.length - prefix, draft.length - prefix);
+  while (
+    suffix < maxSuffix &&
+    orig[orig.length - 1 - suffix].text === draft[draft.length - 1 - suffix]
+  ) {
+    eols[draft.length - 1 - suffix] = orig[orig.length - 1 - suffix].eol;
+    suffix += 1;
+  }
+
+  const origMidCount = orig.length - prefix - suffix;
+  const draftMidCount = draft.length - prefix - suffix;
+  for (let i = 0; i < draftMidCount; i += 1) {
+    eols[prefix + i] = i < origMidCount ? orig[prefix + i].eol : fallbackEol;
+  }
+
+  let out = "";
+  for (let i = 0; i < draft.length; i += 1) {
+    out += draft[i];
+    if (i < draft.length - 1) out += eols[i] || fallbackEol;
+  }
+  return out;
 }
 
 /**

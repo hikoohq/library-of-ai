@@ -50,10 +50,8 @@ import {
   type DirectoryListingMeta,
 } from "../../../src/workspace-files-selection.js";
 import {
-  detectTextEol,
   normalizeTextToLf,
-  restoreTextEol,
-  type TextEol,
+  restoreTextEolFromOriginal,
 } from "../library-validation.js";
 import {
   EMPTY_BATCH_SELECTION,
@@ -171,7 +169,6 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
 
   const [editMode, setEditMode] = useState(false);
   const [editDraft, setEditDraft] = useState("");
-  const [fileEol, setFileEol] = useState<TextEol>("\n");
   const [saving, setSaving] = useState(false);
 
   const [pendingTrash, setPendingTrash] = useState<PendingTrashState | null>(null);
@@ -643,7 +640,6 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         setFileError(null);
         setEditMode(false);
         setEditDraft("");
-        setFileEol("\n");
         return;
       }
       if (!bridge) return;
@@ -657,7 +653,6 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         fileRootPathRef.current = null;
         setFileData(null);
         setEditDraft("");
-        setFileEol("\n");
       }
       activePathRef.current = relativePath;
       setActivePath(relativePath);
@@ -691,7 +686,6 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         fileDataRef.current = res;
         fileRootPathRef.current = loadRootPath;
         setFileData(res);
-        setFileEol(detectTextEol(rawText));
         setEditDraft(normalizeTextToLf(rawText));
         if (preserveEditMode && (res.kind !== "text" || !res.editable)) {
           setEditMode(false);
@@ -708,7 +702,6 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
         fileRootPathRef.current = null;
         setFileData(null);
         setEditDraft("");
-        setFileEol("\n");
         setEditMode(false);
         setFileError(err);
       } finally {
@@ -1030,7 +1023,6 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       setFileError(null);
       setEditMode(false);
       setEditDraft("");
-      setFileEol("\n");
     };
 
     if (!isSameWorkspace) {
@@ -1329,7 +1321,6 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
       setFileData(nextFile);
       setFileError(null);
       setFileLoading(false);
-      setFileEol("\n");
       setEditDraft("");
       setEditMode(true);
       dismissConflictToast();
@@ -1476,7 +1467,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     const saveRootPath = detailRootPathRef.current;
     setSaving(true);
     selfMutateUntilRef.current = Date.now() + 1500;
-    const wireContent = restoreTextEol(editDraft, fileEol);
+    const wireContent = restoreTextEolFromOriginal(editDraft, fileData.content ?? "");
     try {
       const saved = await bridge.invoke<WorkspaceFileWriteResponse>("workspaces.files.write", {
         workspaceId: saveWsId,
@@ -1547,7 +1538,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     } finally {
       setSaving(false);
     }
-  }, [bridge, detail.id, detail.rootMissing, dismissConflictToast, editDraft, editorDirty, fileData, fileEol, fileLoading, onStatus, openFile, saving, toast]);
+  }, [bridge, detail.id, detail.rootMissing, dismissConflictToast, editDraft, editorDirty, fileData, fileLoading, onStatus, openFile, saving, toast]);
 
   useEffect(() => {
     if (!saveEditorRef) return;

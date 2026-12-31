@@ -130,4 +130,31 @@ describe('library-of-ai file editing and export selection', () => {
       ['.hikoo'],
     );
   });
+
+  it('D4-01: preserves untouched LF/CRLF line endings when editing mixed-EOL scripts', async () => {
+    const modUrl = pathToFileURL(resolve(REPO_ROOT, 'ui/src/library-validation.ts')).href;
+    const mod = (await import(modUrl)) as {
+      detectTextEol: (text: string) => '\r\n' | '\n';
+      normalizeTextToLf: (text: string) => string;
+      restoreTextEolFromOriginal: (draftLf: string, originalRaw: string) => string;
+    };
+
+    const mixedScript = '#!/bin/sh\necho ok\n# win note\r\nexit 0\n';
+    assert.equal(mod.detectTextEol(mixedScript), '\n');
+    const edited = mod.normalizeTextToLf(mixedScript).replace('echo ok', 'echo hi');
+    assert.equal(
+      mod.restoreTextEolFromOriginal(edited, mixedScript),
+      '#!/bin/sh\necho hi\n# win note\r\nexit 0\n',
+    );
+
+    // Boundaries: inserting a line uses dominant LF without corrupting untouched CRLF; pure CRLF stays CRLF;
+    // adding/removing trailing newline keeps untouched lines intact.
+    const inserted = mod.normalizeTextToLf(mixedScript).replace('echo ok\n', 'echo ok\necho added\n');
+    assert.equal(
+      mod.restoreTextEolFromOriginal(inserted, mixedScript),
+      '#!/bin/sh\necho ok\necho added\n# win note\r\nexit 0\n',
+    );
+    assert.equal(mod.restoreTextEolFromOriginal('a\nb\nc\n', 'a\r\nb\r\n'), 'a\r\nb\r\nc\r\n');
+    assert.equal(mod.restoreTextEolFromOriginal('a\nb\nc\n', 'a\r\nb\nc'), 'a\r\nb\nc\n');
+  });
 });
