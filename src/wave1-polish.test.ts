@@ -131,6 +131,14 @@ describe('library-of-ai file editing and export selection', () => {
     );
   });
 
+  it('preserves mixed script line endings between two edits', async () => {
+    const { restoreTextEolFromOriginal: restore } = await import(pathToFileURL(resolve(REPO_ROOT, 'ui/src/library-validation.ts')).href);
+    const original = '#!/bin/sh\nif true\nthen\n# win\r\necho old\nfi\n';
+    const edited = '#!/bin/sh\n# added\nif true\nthen\n# win\r\necho new\nfi\n';
+    assert.equal(restore(edited.replace(/\r/g, ''), original), edited);
+    assert.equal(restore(original.replace(/\r/g, ''), edited), original);
+  });
+
   it('D4-01: preserves untouched LF/CRLF line endings when editing mixed-EOL scripts', async () => {
     const modUrl = pathToFileURL(resolve(REPO_ROOT, 'ui/src/library-validation.ts')).href;
     const mod = (await import(modUrl)) as {

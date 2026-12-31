@@ -75,10 +75,26 @@ export function restoreTextEolFromOriginal(draftLf: string, originalRaw: string)
     suffix += 1;
   }
 
-  const origMidCount = orig.length - prefix - suffix;
-  const draftMidCount = draft.length - prefix - suffix;
-  for (let i = 0; i < draftMidCount; i += 1) {
-    eols[prefix + i] = i < origMidCount ? orig[prefix + i].eol : fallbackEol;
+  // Match unchanged lines in order even when an insertion shifts the middle of the file.
+  const origEnd = orig.length - suffix, draftEnd = draft.length - suffix;
+  const positions = new Map<string, number[]>();
+  for (let i = origEnd - 1; i >= prefix; i -= 1) {
+    const text = orig[i].text;
+    const indices = positions.get(text) ?? [];
+    indices.push(i);
+    positions.set(text, indices);
+  }
+  let old = prefix, next = prefix;
+  for (let i = prefix; i <= draftEnd; i += 1) {
+    const indices = positions.get(draft[i]);
+    while (indices?.length && indices[indices.length - 1] < old) indices.pop();
+    const match = i === draftEnd ? origEnd : indices?.pop();
+    if (match === undefined) continue;
+    // Replacements keep their previous breaks, extra lines get the dominant EOL.
+    while (next < i) eols[next++] = old < match ? orig[old++].eol : fallbackEol;
+    if (i < draftEnd) eols[i] = orig[match].eol;
+    old = match + 1;
+    next = i + 1;
   }
 
   let out = "";
