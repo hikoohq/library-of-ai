@@ -31,8 +31,12 @@ export function normalizeExportExcludes(values: unknown): string[] {
 }
 
 function matchesExportExclude(local: string, rule: string): boolean {
-  if (rule.includes('/')) return local === rule || local.startsWith(rule + '/');
-  if (rule.startsWith('*.')) return basename(local).endsWith(rule.slice(1));
+  const slash = rule.lastIndexOf('/');
+  if (rule.startsWith('*.', slash + 1)) {
+    if (slash >= 0 && local.slice(0, local.lastIndexOf('/') + 1) !== rule.slice(0, slash + 1)) return false;
+    return basename(local).endsWith(rule.slice(slash + 2));
+  }
+  if (slash >= 0) return local === rule || local.startsWith(rule + '/');
   return local.split('/').includes(rule);
 }
 

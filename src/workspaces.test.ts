@@ -948,6 +948,19 @@ test('incomplete Git scans reach the Trash confirmation and disable the matching
   assert.equal(await readFile(join(repo, 'note.txt'), 'utf8'), 'unverified data');
 });
 
+test('export scopes extension wildcards to their selected directory', async t => {
+  const base = await realpath(await temporary(t, tmpdir()));
+  const root = join(base, 'workspace'), output = join(base, 'output');
+  for (const file of ['logs/task.log', 'logs/sub/task.log', 'other/task.log']) {
+    await mkdir(dirname(join(root, file)), { recursive: true });
+    await writeFile(join(root, file), file);
+  }
+  const result = await exportWorkspace(root, join(base, 'home'), ['.'], output, ['logs/*.log']);
+  assert.deepEqual(result.skipped, ['logs/task.log']);
+  await assert.rejects(lstat(join(output, 'logs/task.log')), { code: 'ENOENT' });
+  assert.deepEqual(result.files.sort(), [join('logs', 'sub', 'task.log'), join('other', 'task.log')]);
+});
+
 test('export filters sensitive paths and fences source and destination', async t => {
   const base = await realpath(await temporary(t, tmpdir()));
   const root = join(base, 'workspace'), home = join(root, 'home'), output = join(base, 'output');
