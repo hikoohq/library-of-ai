@@ -1,4 +1,4 @@
-import { getReactProps, withFakeDom as withSharedFakeDom } from "@hikoo-core/ai-weaver-ui/testing/dom";
+import { reactProps, domFixture, flushMicrotasks } from "@hikoo-core/ai-weaver-ui/testing/dom";
 import assert from "node:assert/strict";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
@@ -46,24 +46,12 @@ function loadBundle() {
   return cachedBundle;
 }
 
-function withFakeDom(fn) {
-  return withSharedFakeDom(async ({ doc, window: win, container }) => {
-    win.getComputedStyle = () => ({ overflowY: "visible", overflowX: "visible", maxWidth: "320px", getPropertyValue: () => "" });
-    const origCreate = doc.createElement.bind(doc);
-    doc.createElement = (tag) => {
-      const el = origCreate(tag);
-      el.getBoundingClientRect = () => ({ left: 900, top: 20, right: 932, bottom: 52, width: 32, height: 32 });
-      return el;
-    };
-    return fn({ doc, container });
-  });
-}
+const withFakeDom = domFixture({
+  window: { getComputedStyle: () => ({ overflowY: "visible", overflowX: "visible", maxWidth: "320px", getPropertyValue: () => "" }) },
+  setupElement(el) { el.getBoundingClientRect = () => ({ left: 900, top: 20, right: 932, bottom: 52, width: 32, height: 32 }); },
+});
 
-const reactProps = (el) => getReactProps(el) ?? {};
-const flush = async (n = 8) => {
-  for (let i = 0; i < n; i++) await Promise.resolve();
-  await new Promise((r) => setTimeout(r, 10));
-};
+const flush = (n = 8) => flushMicrotasks(n, 10);
 
 function makeDetail(overrides = {}) {
   return {

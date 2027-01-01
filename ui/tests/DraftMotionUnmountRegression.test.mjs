@@ -1,4 +1,4 @@
-import { getReactProps, installFakeDom } from "@hikoo-core/ai-weaver-ui/testing/dom";
+import { installFakeDom, trackMessageChannels, reactProps, recordAnimations } from "@hikoo-core/ai-weaver-ui/testing/dom";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -7,40 +7,6 @@ import { dirname, join } from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-
-function installMinimalDom(t, formShellClass) {
-  const { document, container, restore } = installFakeDom();
-  container.remove();
-  const animateCalls = [];
-  const noop = () => {};
-  const decorate = (el) => {
-    el.hasClass = (name) => el.classList.contains(name);
-    el.getBoundingClientRect = () => {
-      if (el.hasClass("sld-list-panel")) return { top: 40, left: 10, bottom: 540, right: 330, width: 320, height: 500 };
-      if (el.hasClass("paper-cardlist-cell")) return { top: 120, left: 20, bottom: 176, right: 320, width: 300, height: 56 };
-      if (el.hasClass(formShellClass)) return { top: 80, left: 360, bottom: 520, right: 960, width: 600, height: 440 };
-      return { top: 0, left: 0, bottom: 40, right: 200, width: 200, height: 40 };
-    };
-    el.animate = (keyframes, options) => {
-      let resolve;
-      const finished = new Promise((res) => { resolve = res; });
-      const entry = { el, keyframes, options, resolve };
-      animateCalls.push(entry);
-      return { finished, cancel: noop };
-    };
-    return el;
-  };
-  const origCreate = document.createElement.bind(document);
-  const origCreateNS = document.createElementNS.bind(document);
-  document.createElement = (tag) => decorate(origCreate(tag));
-  document.createElementNS = (ns, tag) => decorate(origCreateNS(ns, tag));
-  t.after(restore);
-  return { document, animateCalls };
-}
-
-function reactProps(el) {
-  return getReactProps(el) ?? {};
-}
 
 test("WorkspacesTab clears workspacesDirtyRef on parent-before-child unmount and animates Beat-3 FLIP ghost on create", async (t) => {
   const tmp = await mkdtemp(join(tmpdir(), "library-draft-motion-reg-"));
@@ -67,17 +33,23 @@ test("WorkspacesTab clears workspacesDirtyRef on parent-before-child unmount and
     },
   });
 
-  const OrigMessageChannel = globalThis.MessageChannel;
-  const openChannels = [];
-  globalThis.MessageChannel = class extends OrigMessageChannel {
-    constructor() { super(); openChannels.push(this); }
-  };
-  t.after(() => {
-    for (const ch of openChannels) { ch.port1.close(); ch.port2.close(); }
-    globalThis.MessageChannel = OrigMessageChannel;
-  });
+  trackMessageChannels(t);
 
-  const { document, animateCalls } = installMinimalDom(t, "library-create-shell");
+  const animateCalls = [];
+  const { document, container, restore } = installFakeDom({
+    setupElement(el) {
+      el.hasClass = (name) => el.classList.contains(name);
+      el.getBoundingClientRect = () => {
+        if (el.hasClass("sld-list-panel")) return { top: 40, left: 10, bottom: 540, right: 330, width: 320, height: 500 };
+        if (el.hasClass("paper-cardlist-cell")) return { top: 120, left: 20, bottom: 176, right: 320, width: 300, height: 56 };
+        if (el.hasClass("library-create-shell")) return { top: 80, left: 360, bottom: 520, right: 960, width: 600, height: 440 };
+        return { top: 0, left: 0, bottom: 40, right: 200, width: 200, height: 40 };
+      };
+      recordAnimations(el, animateCalls);
+    },
+  });
+  container.remove();
+  t.after(restore);
   const { React, act, createRoot, PaperToastProvider, UiBridgeProvider, WorkspacesTab } = require(outfile);
 
   const workspacesDirty = { dirty: false, label: "" };

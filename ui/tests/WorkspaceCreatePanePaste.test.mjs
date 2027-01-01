@@ -1,4 +1,10 @@
-import { getReactProps, installFakeDom } from "@hikoo-core/ai-weaver-ui/testing/dom";
+import {
+  installFakeDom,
+  trackMessageChannels,
+  reactProps,
+  triggerReactProp,
+  flushMicrotasks as flush,
+} from "@hikoo-core/ai-weaver-ui/testing/dom";
 import assert from "node:assert/strict";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -8,27 +14,9 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
-function installMinimalDom(t) {
-  const { document, window: win, restore } = installFakeDom();
-  win.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
-  win.requestAnimationFrame = (cb) => { cb(0); return 1; };
-  win.cancelAnimationFrame = () => {};
-  globalThis.requestAnimationFrame = win.requestAnimationFrame;
-  globalThis.cancelAnimationFrame = win.cancelAnimationFrame;
-  t.after(restore);
-  return { document };
-}
-
-function reactProps(el) {
-  return getReactProps(el) ?? {};
-}
-
 function setInput(el, value) {
   el.value = value;
-  const props = reactProps(el);
-  if (typeof props.onChange === "function") {
-    props.onChange({ target: el, currentTarget: el });
-  }
+  triggerReactProp(el, "onChange");
 }
 
 function pasteInput(el, text) {
@@ -46,16 +34,7 @@ function pasteInput(el, text) {
   return prevented;
 }
 
-function click(el) {
-  const props = reactProps(el);
-  if (typeof props.onClick === "function") {
-    props.onClick({ target: el, currentTarget: el, button: 0, preventDefault() {}, stopPropagation() {} });
-  }
-}
-
-async function flush() {
-  for (let i = 0; i < 6; i++) await Promise.resolve();
-}
+const click = (el) => triggerReactProp(el, "onClick");
 
 async function setupWorkspaceCreateHarness(t) {
   const tmpRoot = await mkdtemp(join(tmpdir(), "lib-ws-create-"));
@@ -88,18 +67,11 @@ async function setupWorkspaceCreateHarness(t) {
     },
   });
 
-  const OrigMessageChannel = globalThis.MessageChannel;
-  const channels = [];
-  globalThis.MessageChannel = class extends OrigMessageChannel {
-    constructor() { super(); channels.push(this); }
-  };
-  t.after(() => {
-    for (const ch of channels) { ch.port1.close(); ch.port2.close(); }
-    globalThis.MessageChannel = OrigMessageChannel;
-  });
+  trackMessageChannels(t);
 
   const { React, act, createRoot, PaperToastProvider, UiBridgeProvider, WorkspaceCreatePane } = require(outfile);
-  const { document } = installMinimalDom(t);
+  const { document, restore } = installFakeDom({ syncRaf: true, reducedMotion: true });
+  t.after(restore);
 
   async function renderPane(calls, { onInspect, chooseDirectory } = {}) {
     const container = document.createElement("div");

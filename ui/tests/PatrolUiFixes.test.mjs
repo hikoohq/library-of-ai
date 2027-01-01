@@ -1,4 +1,4 @@
-import { getReactProps, withFakeDom as withSharedFakeDom } from "@hikoo-core/ai-weaver-ui/testing/dom";
+import { reactProps, withFakeDom, flushMicrotasks } from "@hikoo-core/ai-weaver-ui/testing/dom";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -53,28 +53,7 @@ function loadBundle() {
   return cachedBundle;
 }
 
-function withFakeDom(fn) {
-  return withSharedFakeDom(async ({ doc, container }) => {
-    const focusedLog = [];
-    const wrapEl = (el) => {
-      const origFocus = el.focus.bind(el);
-      el.focus = () => { focusedLog.push({ id: el.id, tag: el.tagName }); origFocus(); };
-      el.select = () => {};
-      return el;
-    };
-    const origCreate = doc.createElement.bind(doc);
-    const origCreateNS = doc.createElementNS.bind(doc);
-    doc.createElement = (tag) => wrapEl(origCreate(tag));
-    doc.createElementNS = (ns, tag) => wrapEl(origCreateNS(ns, tag));
-    return fn({ doc, container, focusedLog });
-  });
-}
-
-const reactProps = (el) => getReactProps(el) ?? {};
-const flush = async (n = 8) => {
-  for (let i = 0; i < n; i++) await Promise.resolve();
-  await new Promise((r) => setTimeout(r, 10));
-};
+const flush = (n = 8) => flushMicrotasks(n, 10);
 
 function makeDetail() {
   return {
