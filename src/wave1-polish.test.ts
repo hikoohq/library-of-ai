@@ -139,6 +139,13 @@ describe('library-of-ai file editing and export selection', () => {
     assert.equal(restore(original.replace(/\r/g, ''), edited), original);
   });
 
+  it('keeps the shell conditional on LF when a blank line is inserted and a comment changes', async () => {
+    const { restoreTextEolFromOriginal: restore } = await import(pathToFileURL(resolve(REPO_ROOT, 'ui/src/library-validation.ts')).href);
+    const original = '#!/bin/sh\nif true; then\n\n# old\r\necho ok\nfi\n';
+    const edited = '#!/bin/sh\n\nif true; then\n\n# new\r\necho ok\nfi\n';
+    assert.equal(restore(edited.replace(/\r/g, ''), original), edited);
+  });
+
   it('D4-01: preserves untouched LF/CRLF line endings when editing mixed-EOL scripts', async () => {
     const modUrl = pathToFileURL(resolve(REPO_ROOT, 'ui/src/library-validation.ts')).href;
     const mod = (await import(modUrl)) as {
